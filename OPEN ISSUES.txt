@@ -1,25 +1,181 @@
-STARFIELD RT - OPEN ISSUES
-As of version 0.5.264 (2026-12-02). Mod name: Starlight - Starfield Ray Tracing (files renamed to Starlight.* in 0.5.264). Newest problems first within each group.
+STARLIGHT - OPEN ISSUES
+As of version 0.6.45 (2026-12-05). Mod name: Starlight - Starfield Ray Tracing (files renamed to Starlight.* in 0.5.264). Newest problems first within each group.
 Kept up to date with every version (see AGENTS.md). Closed items move to the "RECENTLY CLOSED" list at the
 bottom, with the version that fixed them.
 
 
 === BEING WORKED ON NOW ===
 
-1. Glass shows the game's baked cubemap reflections (display case, 2026-12-02) - FIX IN 0.5.260, CHECK IN GAME
-   - Cause: in any cell with water the game runs its Water pass every frame, and 0.5.235 paused the glass
-     cubemap removal (and with it the global probe removal) while that pass ran. So in such cells nothing
-     was removed all session (log: "0 blanked").
-   - 0.5.260 leaves alone only the few slots the water itself uses: cubemaps gone, but they blinked back
-     for single frames (clip 22:25), because it looked back 4 frames and the game reuses those slots.
-   - 0.5.261: same frame only: still blinking (clip 22:30); not the water after all.
-   - 0.5.262: this glass uses its own cubemap ("material cube"), which was only swapped when the glass bound
-     it; now it is blanked everywhere, like the shared one. Check: no blinking on the glass AND the water
-     doesn't flicker or turn black. Numpad 8 = glass swap off.
+- Garbage family 12 objects at the camera (0.8 m away, 30 m to 10 km "across", in and out every 50-100 ms) and
+  invisible family 6 panels on the ground. IN TEST (0.6.41): both left out of the RT scene.
+
+- Fixes from the 0.6.37 run, IN TEST (0.6.39): a 28 m glass-marked object blinking in and out (caused by
+  0.6.37; now judged once per frame), the player's gear popping its shadow at 3 m in third person (holds to
+  3.6 m now), and never-drawn family 6 stand-ins (27-98 m quads) shadowing the ground (now removed).
+
+- Strange shadows on New Atlantis floors (owner screenshots 21:45-21:47): a big angular shadow around the player and
+  a dark area in a polished floor. Cause: never-drawn ~16 m objects (material 314, see-through flags) floating 1-3 m
+  up, scored "drawn solid" because no glass is ever seen there. IN TEST (0.6.37): the not-drawn detector now
+  also removes such objects.
+
+- Dotted, wavy reflections on polished surfaces (owner video 21:12, metal counter material 482, rough 0.06-0.11).
+  Cause: the reflection ray offset came from a fixed, correlated screen pattern that RR kept as detail. IN TEST
+  (0.6.32): random per pixel + an even sequence per frame. Owner: much less noise; some swimming while moving
+  that settles.
+- Reflections moving in squares (owner video 21:18, copper panel material 460 reflecting off-screen walls): the
+  light cache was read from one 0.5 m cube per hit; 0.6.33 blends 4 cubes, but the owner still saw squares. Real
+  cause: the off-screen floor/cap copied the game's blocky screen-space reflection per pixel. IN TEST (0.6.34):
+  the game's value is averaged over the surrounding area first. Owner on 0.6.34: blocky flicker still there.
+- Dark "shadow" moving with the camera on a polished copper wall, with a blocky, flickering edge (owner
+  screenshot 21:29, material 407). Cause: the wall reflected a dark floor; on-screen parts took their real dark
+  colour, off-screen parts of the same objects were raised to the game's bright reflection (30x). IN TEST
+  (0.6.35): objects seen on screen in the last ~30 s are no longer raised. Probably the same cause as the
+  blocky flicker above. Owner on 0.6.35: less blocky but still heavy flicker standing still; the black
+  shadow now only shows on the reflected floor. Cause: the off-screen floor was lit from a light grid whose cells
+  were either black or missing (fill light, 10x too bright), flipping as cells expired. IN TEST (0.6.36): off-screen
+  hits on objects seen recently stay between 0.5x and 3x of their average colour on screen.
+
+- Leaf shadows blinking on the planter wall under the big New Atlantis tree (owner probes, 0.6.30; ~1 per second,
+  still camera, no scene change). IN TEST (0.6.31): the sun history ignores one-frame dropouts (~20% instead of
+  full). Cause of the dropouts still unknown: probe at a dark moment next.
+- Family 12 records switching solid <-> effect: moving ones IN TEST (0.6.38: the half-second hold now survives
+  moving; 0.6.36 soak record 53043 flipped 40 times).
+- (older note) Family 12 records switching solid <-> effect (0.6.30 soak: records 54143 / 54139, ~3.5 m, 56 m away, material
+  10/13/157/162 and mask 0x01 <-> 0x04 every few frames): they drop in and out of shadows. To look at next.
+- Giant overhead glass structures (443-887 m, 100-140 m up) switch glass/solid 2-3 times on first scoring:
+  bounce light and lamp pops below them (not sun shadows).
+
+- NPC shadows blinking between people in crowds (0.6.29 soak: 119 slot handovers in 600 frames, 542 characters
+  nearby, 128 slots). IN TEST (0.6.30): a slot stays with its character while they stay nearby; a newcomer only
+  takes the slot of someone much farther away. Check the [chars] "handed to another character" count.
+
+- Ground shadows blinking in the lower area (owner probes, 0.6.28; 425 sun pops in 20 s, camera still). Cause:
+  0.6.27's giant-block phantom check flipped several times a frame (a giant gets thousands of detector samples).
+  IN TEST (0.6.29): sun rays keep giant blocks as before (only GI, reflections and lamps drop phantom giants), and
+  the detector counts a giant at most once per frame. Check still-camera sun pops near (-710, 1690, -160).
+
+- Objects dropping out of RT for a frame (0.6.25 soak): the game sets a record's scale to 0 for 1-2 frames while
+  the object stays put (~60 times in 4 min within 60 m; trees ~60 m away), so its shadow vanished and came back.
+  IN TEST (0.6.26): the last scale is kept up to 8 frames; 0.6.30: 30 frames (19 objects ~43 m away were at
+  scale 0 longer during a detail swap). Check still-camera VANISHED pops and 'bad record' lines.
+- Giant ground block floating above the ground (0.6.25 probes, lower area near (-700, 1700, -160)): record 88920
+  (~256 m) 1.3-1.5 m above the visible ground; GI and reflection rays hit its top. 0.6.27: the phantom detector
+  removes giant blocks where the camera keeps seeing them in front of the drawn ground; 0.6.28 run: gone (probe
+  samples with our copy in front 88 -> 8-14). 0.6.29 keeps it for GI/reflections only (sun keeps the block).
+- Buildings switching glass/solid in batches (~110 in 4 min, 8-11 copies of one material at once). IN TEST
+  (0.6.27): each copy takes its material's verdict once, on entering the scene. Check soak "ray mask" lines.
+- Region shadow blinks (25-82%, up to 15 tiles, 1-2 frames) under foliage 19 m away with no listed scene change.
+  Likely the same scale drops beyond the journal's 60 m: IN TEST with 0.6.26's scale hold.
+
+- Flickering (owner, 0.6.13 run). 0.6.16 fixed the main cause (glass mask flips: 5-8k per 5 s -> 75-238).
+  Owner probed two remaining flickers on 0.6.16: one dominant lamp at a soft-shadow edge, lit or dark per frame.
+  0.6.17: two shadow rays for a lamp giving >= 35% of a pixel's lamp light; glass panels that flip twice stay
+  solid. Owner on 0.6.17: still flickering. The soak showed ~400 one-frame glass solid <-> see-through flips
+  with the camera still (material 117 panels, ~7 m, 8 m away), through the decal test, which 0.6.17's limiter
+  didn't cover. 0.6.18 closes that route. 0.6.18 run (New Atlantis): worked, the worst panel flipped 8 times
+  in ~4 min (was 166 in 40 s); CHURN is now mostly distant objects streaming in/out (switched mesh, joined).
+- Distant sun shadows shimmering in low sun (owner probes, 0.6.18: a roof 83 m away, sun 2.8 deg up). Cause:
+  the depth buffer reads ~1% too far (0.8 m at 83 m), so sun rays started inside the object's own RT copy.
+  0.6.19 starts them 1% closer (fRTDepthScale=0.99). CONFIRMED by the [depth] log: the world is drawn into
+  depth 0..0.99, the first-person view into 0.99..1. 0.6.21 applies it to GI, lamps, reflections, RR guides
+  and probes: CONFIRMED in game (far probes match within 0.1%). Still raw: the glass and water passes (their
+  standoff/decal margins were tuned with the offset); next to fix, carefully, watching the soak CHURN lines.
+- Grazing sun on coarse distant meshes (sun 3 deg up, 256 m distant-detail blocks 50-160 m away): the sun ray
+  hits the object's own copy 0.01-0.6 m out (soak probes). Likely more shimmer at sunrise and sunset. Idea: a
+  sun shadow terminator fix like the lamps' (0.6.5).
+- Noisy reflections on polished surfaces (owner: 0.6.19 metal panel, material 548, rough 0.06; 0.6.21 video of
+  an oval panel: smooth in the game, sparkling with RT; soak: ~20 reflection tiles doubling for 1-3 frames with
+  a still camera). 0.6.22 caps each polished pixel by its neighbours and keeps half of last frame's value
+  before RR (still-camera flickers 20 -> 4, but the owner's panel still sparkled). 0.6.23 adds specular
+  anti-aliasing: bumpy normal maps (sub-pixel bumps + DLSS jitter) widen the roughness (IN TEST: smooth glow
+  instead of dots; mirrors and glossy floors must stay sharp). Owner on 0.6.23: better than at first, leave it
+  for now. Later if needed: widen the RR roughness guide too.
+- Sun shadow blinking at seams between parts of one object (owner probes, crate 15 m away, 0.6.23): the contact
+  shadow took the neighbouring part (same placement, 1 cm away) as a blocker. 0.6.24 skips same-placement parts.
+  Owner on 0.6.24: "one was fixed".
+- Distant trees shimmer (owner probes on 0.6.24, New Atlantis plaza at dusk): every far probe landed on trees ~45 m
+  away (family 3, material 40, 528-6926 tris, alpha-tested leaf cards). With the camera still, the soak logged ~320
+  tile jumps in sun shadow, lamps, GI and reflections, spread over the view, none tied to a scene change. Leaves
+  that far are smaller than a pixel, so with the DLSS jitter each pixel sees leaf or background from frame to
+  frame, and every RT effect follows. The sun shadow pass keeps no history at all (fixed ray pattern + spatial
+  filter only), and the GI/reflection history checks drop history when the depth jumps. IN TEST (0.6.25): sun
+  shadow temporal filter (fSunShadowTemporal=0.2) and a 3x3 history search in GI/reflections. Check still-camera
+  soak pops, ghosting behind moving shadows, smearing on trees. Also: lamp reuse reads 0% outdoors because
+  there are only 0-2 lamps per tile (nothing beyond the always-traced list to reuse); not a bug.
+- Distant sun shadow band blinking (0.6.23 soak, 02:36): up to 17 tiles at once, 100-165 m away under the big
+  overhang, 2-4 frames, still camera, no scene change. Not understood yet; probe it if it shows again.
+- GI and lamp light at a few fixed spots dropping and creeping back (~20-25 frames apart, still camera): 0.6.25
+  soak shows two spots on the overhead structure alternating (one darker, the other brighter, same frame), so
+  most likely the game's blinking beacon lights. Reopen only if it shows where there are no such lights.
+- Reflection rays hitting foliage: our leaf shading was 1.2-65x brighter than the game's (one fixed green for every
+  plant). IN TEST (0.6.28): leaf colour and AO learned per vegetation material from the screen. Check reflected
+  trees and light bounced off hedges. If some leaves stay too bright, the rest is sun through canopy gaps.
+- PERF in crowds (0.6.21, 500+ characters nearby, 102k RT objects): ~20 fps rendered; GI 10.6 ms, RT lamps 7.8,
+  reflections 6.5, sun shadows 7.2. Look at what grows with the crowd (GI cache answered only 22-54% there).
+- Sun shadows skipped "no blur bindings" (0.6.21: 98/600, 0.6.22: 161/600): only while the DataMenu is open
+  at full size (3440x1440). Menu only; low priority.
+- Colour shift walking through a doorway (owner video, 0.6.18, New Atlantis shop with Sarah): the picture goes
+  from yellow to pink/magenta over ~0.7 s inside the room and back outside, mostly in the shadows. Probably the
+  game's own colour grading for that room, not RT: the soak thumbnails (our lit image, before the game's
+  post-processing) show no pink in that room at the same moment (01:49:01). To confirm: stand in the room and
+  press F8 (all RT off); if it stays pink, it is the game's.
+- PERF RT lamps 6.9-7.0 ms since 0.6.17's second shadow ray for a dominant lamp (was 3.4-6.5). Keep it only
+  if it visibly helps soft shadow edges; otherwise limit it to the brightest lamp or drop it.
+- Player body copies (records 1694/1725, 0.5 m away) "collapse" for a frame when their mesh slot switches
+  (soak CHAR lines). Harmless so far (the player is skipped by reflections); watch for a shadow blink.
+- RT sun shadows skipped on 116-600 of every 600 frames in some places ("PerSceneConstants not found"), so
+  sun shadows switched between RT and the game's own. 0.6.20 falls back to the scene table's copy of the
+  camera constants. To check: the log's "used the scene table's camera copy" vs "skipped" lines.
+
+- Painted decals on walls casting lamp shadows (owner, 0.6.3). 0.6.4 stops see-through-flagged decals (family 0,
+  e.g. material 1682) being promoted to solid. To check: the striped decal walls, close and from further back. If a
+  family 7 decal (video-screen family, materials 423/928) still leaves a shadow, probe the dark patch itself.
+  Owner (0.6.4): some decals fixed; will probe the others next run.
+- 0.7.0 "richer bounce light": step 1, sky light, is in 0.6.1 ([RT] bGISkyLight, Ctrl+Alt+Numpad 1 to compare).
+  To check: outdoors by day under overhangs and in doorways, indoors near windows (brighter, sky-tinted bounce light;
+  nothing too bright, blotchy or flickering), and no change where there's no sky. 0.6.1 made things more yellow in New
+  Atlantis (the sun's glow was learned); 0.6.2 leaves out the sky near the sun (test skipped). 0.6.3 adds the bounce
+  cache ([RT] bGILightCache): check rooms lit from one side, corners and ceilings, no glow or leaks through walls;
+  Ctrl+Alt+Numpad 1 now switches sky light and cache together. Owner: no visible difference from the cache (0.6.3).
+  0.6.5: reflections read the cache too ([RT] bReflectionLightCache) and a [gicache] log line shows how often it
+  answers: check it's non-zero, and that off-screen reflected things stay about as bright as on screen.
+  0.6.6 in game: works (cache answered 27-56%), owner sees no difference. 0.6.8: the cache also learns off screen
+  ([RT] bGICacheOffscreen, Ctrl+Alt+Numpad 5): check interiors for light leaking through walls, glowing corners or
+  breathing brightness, GPU time, and that [gicache] "cache answered" rises. 0.6.8 in game: it rose to 98%, but the
+  owner saw no difference with Ctrl+Alt+Numpad 5: learned light stayed in the cache ~10 s after switching off. 0.6.9:
+  Ctrl+Alt+Numpad 1 and 5 now empty the cache; wait 2-3 s after pressing before comparing.
+- Shadow terminator fix (0.6.5, [RT] bRTShadowTerminatorFix, Ctrl+Alt+Numpad 3): lamp-lit pipes, tanks, round pillars
+  should lose the jagged dark band at the edge of the light. Check nothing lights up on the side facing away. Lamps only
+  (the sun pass has no G-buffer normal).
+- 0.6.0 "every lamp shadowed" is RELEASED as 0.6.0 (2026-12-04). Owner's last run: "everything looked good"; Ultra lamp pass ~5.4 ms new vs ~6.4 ms old (rough). Checks still open: a clean speed number (hold each side 15+ s), Neon, lamps behind walls, grate rooms, flashlight and characters. History: step 1 is in 0.5.286: one sampled shadow ray
+  per pixel for the lamps outside the strongest few ([RT] bRTLampSampling, Ctrl+Alt+Numpad 2 to compare). To check:
+  lamp-heavy rooms (light through walls with it on vs off), new noise or speckles, frame rate. On Ultra no visible
+  difference (owner, 0.5.286): Ultra already shadows 8 lamps; test on Low/Medium. 0.5.287 adds reuse across frames
+  ([RT] bRTLampReuse, [lampreuse] log): less grain, check for shadows lagging behind moving people. Its first log lost 9 in
+  10 remembered lamps (the game reorders its lamp list); 0.5.288 matches them by position: confirmed working in the log
+  (2026-12-04: carried over 5-30%, dropped 0-1%); owner: "a few little differences, nothing big". 0.5.289 adds reuse
+  across neighbours ([RT] bRTLampSpatialReuse): owner "everything looking good" (2026-12-04). 0.5.290: presets
+  give fewer full shadow rays with sampling on (High 3, Ultra 4): compare PERF RT lamps on Ultra with Ctrl+Alt+Numpad 2,
+  and look for grainier or weaker shadows. Then the 0.6.0 checks (Neon, lamps behind walls, grate rooms, flashlight).
+
+- PARKED: exploding robot shadow (item 0 below): cause confirmed by the 0.5.279 log (pieces of the robot copy thrown 2-5 m
+  off the body while it's shot). PARKED by the owner (2026-12-03) after 0.5.285 still exploded. See item 0.
 
 
 === NEEDS CONFIRMING IN GAME (fixed, not yet checked) ===
 
+0. PARKED: exploding shadow when shooting a robot (still there in 0.5.285). Known: first person only, while
+   shooting; human enemies too, not just robots (owner, 0.5.285, 22:43); Alt+Numpad 2 (RT flashlight off) stops it,
+   as do Numpad 2 and Alt+Numpad 6. In the human fight the copies' shapes were fine (shadow hits 97%+ on the body). Ruled out by logs or tests:
+   a robot or muzzle-flash light (0.5.277/278), robot copy pieces thrown or jumping (caught since 0.5.282), your own
+   arms' tag (0.5.283), your gun within 1.2 m of the flashlight (0.5.285). Left to try: what the flashlight's
+   shadow rays actually hit while it explodes (log the flashlight's blockers of every hit group, not only
+   characters), or no character shadows from the flashlight at all. The firefight frame rate was fixed in 0.5.273.
+0c. With Alt+Numpad 2 (RT flashlight off) the flashlight blinks in and out (owner, 0.5.284). Debug key only.
+0b. The first-person player tag (TLAS log "first-person player parts") read 0 at times in first person (0.5.282 log);
+   it held in the 0.5.283 run. Watch it.
+1. Water with the 0.5.260-0.5.265 cubemap changes: the water's cubemap protection now expires after 100 ms
+   and the glass swap no longer pauses near water. Check visible water: no black water, no flicker.
 2. Detail-level flips no longer reach shadows (0.5.244): watch for a shadow that keeps its old shape
    for up to half a second after walking past.
 3. Contact shadows for the sun (0.5.243): watch for new speckles on floors and walls, at seams, rugs, decals.
@@ -54,7 +210,11 @@ bottom, with the version that fixed them.
 17. Tram very bright at night in Jemison: F8 fixes it, so RT causes it (beta blocker 11).
 18. Photo mode blurry and laggy (beta blocker 12).
 19. Video screens (family 7 flipbooks) don't light their surroundings or show in reflections properly
-    (beta blocker 5, parked).
+    (beta blocker 5, parked). 0.6.11: screens and glowing signs now light their surroundings through the RT lamp
+    pass (bScreenLights, Ctrl+Alt+Numpad 7). To check: Neon at night, cockpits, monitors; speckle or flicker near
+    screens, things lit far too bright, PERF RT lamps. Animated flipbook screens may still not count.
+    0.6.11 in game: no visible difference (list held a random 256 of up to 688; a cap removed most of the light).
+    0.6.12: best 64 near the camera, cap fixed. Recheck with Ctrl+Alt+Numpad 7.
 20. Thin-glass flicker under smoke on the Neon walkway (parked; Numpad 4 removes it).
 21. Reflections of off-screen objects: our lamp lighting at reflection hits ignores light channels
     (dialogue face lights can light walls) and metalness; a brightness cap hides the rest.
@@ -66,15 +226,47 @@ bottom, with the version that fixed them.
 
 23. RT water reflections (prototype, on, parked): barely noticeable; far water seems to reflect, near
     water not. To do: probe near water, use the game's own wave normals (Water pass texture found),
-    glass in front of water, water when thin glass is off. Working water reflections = version 0.6.0.
+    glass in front of water, water when thin glass is off. Working water reflections = a B bump.
 24. Flashlight settings (fade, brightness, shoulder offset) are fixed in the shader; could become ini
     settings or our own flashlight mod.
 25. North star (after the beta): every light shadowed (ReSTIR), emissive surfaces as lights, multi-bounce
     GI cache, sky light, one combined path tracer, better characters, lit fog and smoke.
-26. 1.0 requirement: per-effect settings in Gameplay Options (on/off and quality for each effect).
+26. Per-effect settings in Gameplay Options: On/Off for each effect done in 0.6.42 (owner: on and off only, no
+    per-effect quality). Needs an in-game check.
+
+
+=== PLANNED FEATURES (found in research; details in docs/PLAN.md "Planned features from research") ===
+Every idea found while researching goes here, so none is lost. P numbers stay fixed; done ones move to
+RECENTLY CLOSED with the version.
+
+P1. Screens and glowing signs as lights: WORKS (0.6.12, owner: visible in a few places, looks good). Later:
+    tweak brightness, video (flipbook) screens, and their light in reflections.
+P2. ReSTIR GI (IN TEST, 0.6.13-0.6.14; bGIRestir, Ctrl+Numpad 1): bounce light reuses its best samples from
+    last frame and neighbours. 0.6.13: runs cleanly but no visible difference (the 48-frame history hid it).
+    0.6.14: history 16 frames while on, so GI reacts ~3x faster. 0.6.15: bright small sources bounce more
+    (cap 16x instead of 4x, fGIRestirMaxBright). Check: reaction speed, noise when still, more bounce from
+    screens and sunlit patches, no flicker spots or drifting blobs (if so, try fGIRestirMaxBright=8).
+P3. Bounce cache quality: IN TEST (0.6.38): stored and fill light blended instead of switched, cells fade
+    out instead of vanishing, cells 6x off their neighbours ignored, faster reaction to big changes. The
+    0.6.33 4-cell blend already hides the grid, so no jittered lookups.
+P4. GI ray-length jitter: CHECKED (0.6.38), not needed: bounce rays reach 100 m, no visible ring.
+P5. Robust ray start offsets (instead of fixed nudges): fewer self-shadow specks and light leaks at contacts.
+P6. Both detail levels in RT during the game's detail swaps: no shadow pops when an object swaps detail level.
+P7. Fog and smoke lit and shadowed by RT lamps (light shafts that match RT shadows). Needs the game's fog
+    volume found first. After the beta.
+P8. Speed-ups for leaves and fences (opacity micromaps) and ray sorting (SER). Blocked: the game ships
+    D3D12 1.608, they need 1.619. NVAPI might allow micromaps anyway (unchecked).
+P9. Glass refraction: what is behind glass bends as through real glass. Big change; after 1.0.
 
 
 === PERFORMANCE ===
+
+26b. New Atlantis plaza (0.6.37 run): 23 fps with RT vs 56 with F8 off. RT passes ~26 ms: sun shadows 5.8,
+    bounce light 6.9, lamps 5.3, reflections 4.9 (300+ people around). IN TEST (0.6.40, part 1): sun shadows
+    send 2 rays first and only shadow edges get all 8; reflections from rough surfaces skip lamp shadow rays.
+    Part 1 measured: sun shadows 5.8 -> ~2 ms, plaza frame 43 -> 37-42 ms. IN TEST (0.6.41, part 2): bounce
+    light checks only the strongest lamp at its hits, and Ultra uses 3 bounce rays per block instead of 4.
+    Lamps (4-6 ms) are next if needed.
 
 27. RT costs about 9-22 ms of GPU time per frame (GI and reflections largest). Options when needed:
     fewer GI rays or lamp shadow rays at Ultra.
@@ -82,7 +274,7 @@ bottom, with the version that fixed them.
 29. The soak monitor itself costs ~2-3 ms CPU per frame (off for release).
 
 
-=== RELEASE / HOUSEKEEPING (beta 0.6 checklist) ===
+=== RELEASE / HOUSEKEEPING (beta checklist; the beta ships when the owner says, no fixed version since 2026-12-05) ===
 
 - Nexus page draft: text in "NEXUS DESCRIPTION.txt". To decide: bundle the Streamline/DLSS files or link to
   them (licence check, item below); push to GitHub before the page links to the source.
@@ -91,14 +283,33 @@ bottom, with the version that fixed them.
 31. Outdoor performance numbers for the Nexus page.
 32. Shipped ini: set [Soak] bSoakMonitor=0; decide what to do with debug keys (e.g. Alt+Numpad 2).
 33. Remove or quiet the temporary diagnostics before release: water survey and cube slot logs, the
-    lamp pass centre record and flashlight terms, the character lowest-point log.
+    lamp pass centre record and flashlight terms, the character lowest-point log, the [charshadow] log (0.5.278).
 34. Check what NVIDIA's licences allow us to bundle (Streamline is MIT; nvngx_* has its own terms).
 35. Tester feedback: the RTX 5090 tester build (zip in build/tester) is waiting to go out / come back.
-36. Not pushed to GitHub: everything after 0.5.242 (pushed 2026-12-01).
+36. GitHub (JerKnuts/Starlight) is current as of 0.6.45 (pushed 2026-12-05).
 
 
 === RECENTLY CLOSED (for reference) ===
 
+- Light poles throwing dark rectangles on the ground at both sides (the arms blocking the lamps inside them):
+  0.6.45, needs an in-game check.
+
+- Shadows vanishing 1-3 frames as objects left the scene as "bad record" during detail swaps (49 of 198 pops in
+  the 0.6.43 soak): 0.6.44, needs a soak to confirm.
+
+- One numpad key per effect (Numpad 0-5, plain on/off): 0.6.43.
+
+- Per-effect On/Off switches in Gameplay Options: added 0.6.42 (Reflections, Bounce Lighting, RT Lamps, Sun
+  Shadows, Glass Reflections, Ray Reconstruction).
+
+- [gicache] log line sometimes showing over 100%: fixed 0.6.7 (counter wrap was read as a reset).
+- All RT effects gone in 0.6.5 ("reflections are gone"): fixed 0.6.6. The new cache input pushed the GPU program
+  past the 64-slot root signature limit, so it failed to load; three constants now share one slot.
+- Black patches on rocks under the flashlight: 0.5.267-0.5.269 (confirmed 2026-12-03). The flashlight's shadow
+  ray hit the lit rock (and, far away, neighbouring rock pieces) right at its start; small allowances that grow
+  with distance.
+- Glass showing (then blinking) the game's baked cubemap reflections: 0.5.260-0.5.265 (confirmed 2026-12-02).
+  The water exceptions lasted all session and the game reuses descriptor slots, so the glass inherited them.
 - Red glare on glossy and metal surfaces under the flashlight: 0.5.259 (confirmed 2026-12-02). A pure red
   lamp 17-20 m away in another room fell under the 3% shadow-ray cut once the flashlight was on and lit
   desks through the walls; lamps are now weighed by what they really add (strongest colour, shine included).
@@ -123,8 +334,8 @@ bottom, with the version that fixed them.
   ("Soak <date time>.log") in the "Starlight Logs" folder next to it.
   Soak report: py -3 tools\soak_report.py "<soak log>" -> .md and .html next to the log.
 - Keys (NumLock ON): F8 all RT off/on | Numpad . probe (lamps, reflection ray, GI rays, lamp pass at the
-  centre) | Alt+Numpad . mark | Numpad 0 reflections | Numpad 1 GI | Numpad 2 RT lamps | Alt+Numpad 2 RT
-  flashlight off (debug) | Numpad 3 sun shadows | Numpad 4 thin glass | Numpad 8 glass cubemap swap |
+  centre) | Alt+Numpad . mark | Numpad 0 reflections | Numpad 1 GI | Ctrl+Alt+Numpad 1 GI sky light + bounce cache (0.6.1/0.6.3/0.6.5) | Ctrl+Alt+Numpad 3 lamp shadow terminator fix (0.6.5) | Ctrl+Alt+Numpad 5 cache learns off screen (0.6.8) | Numpad 2 RT lamps | Alt+Numpad 2 RT
+  flashlight off (debug) | Ctrl+Alt+Numpad 2 sampled shadows for the other lamps (0.5.286) | Numpad 3 sun shadows | Numpad 4 thin glass | Numpad 8 glass cubemap swap |
   Ctrl+Numpad 0 Ray Reconstruction | Ctrl+Numpad . everything off (then turn effects on one by one) | F7 overlay.
 - Isolating a problem: F8 first (RT or game?), then the effect keys one at a time, or Ctrl+Numpad . and switch
   effects back on one by one (finds problems caused by two effects together).

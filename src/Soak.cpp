@@ -333,6 +333,8 @@ namespace rt::soak
             case 0x08: return "screen";
             case 0x10: return "hidden (phantom/glow card)";
             case 0x20: return "window";
+            case 0x40: return "water";
+            case 0x80: return "hidden giant (sun only, 0.6.29)";
             default: return std::format("{:#x}", m);
             }
         }
@@ -1212,7 +1214,7 @@ namespace rt::soak
     }
 
     void NoteCharacterBounds(std::uint64_t frame, std::uint32_t instance, std::uint32_t mesh, std::uint32_t slot, float dist, const float ext[3],
-        std::uint32_t nonFinite)
+        std::uint32_t nonFinite, bool leftOut, float restSize)
     {
         if (!Enabled()) return;
         const auto now = Clock::now();
@@ -1254,8 +1256,10 @@ namespace rt::soak
                    : h.kind == kCharGain ? std::format("; it got its shadow copy {} frame(s) {}", ago < 0 ? -ago : ago, ago < 0 ? "later" : "earlier")
                                          : std::format("; slot event {} {} frame(s) {}", h.kind, ago < 0 ? -ago : ago, ago < 0 ? "later" : "earlier");
         }
-        if (pulled) recent += std::format("; the guard pulled {} vertices back in (the shadow kept its usual size)", pulled);
+        if (pulled) recent += std::format("; the guard acted {} times (vertices pulled back in + stretched triangles dropped, 0.5.270)", pulled);
         else recent += "; the guard did not act (no learned box yet, or it was off)";
+        if (leftOut) recent += std::format("; LEFT OUT of RT this frame (bind-pose size {:.1f} m, 0.5.272)", restSize);
+        else if (restSize >= 0.0f) recent += std::format("; kept (bind-pose size {:.1f} m)", restSize);
         const std::string text = std::format("#{} frame {}: character instance {} (mesh {}, slot {}, {:.1f} m away): {}{}", id, frame, instance, mesh, slot, dist, what, recent);
         Write("CHAR", text);
         Keep("CHAR", text);

@@ -6,6 +6,7 @@
 #include <d3d12.h>
 
 #include <cstdint>
+#include <string>
 
 namespace rt
 {
@@ -45,6 +46,11 @@ namespace rt
     // reflection Flags bit 21, probe ProbeFlags bit 0).
     bool RigidLod1();
     bool ToggleRigidLod1();
+    // 0.5.271: firefight diagnostics (BuildInstances AlphaTest bits 7-8): 1 = characters left out of the RT scene
+    // (Alt+Numpad 6), 2 = rigid objects next to a character copy in the record list left out (Alt+Numpad 9).
+    std::uint32_t SceneLeaveOut();
+    bool ToggleSceneLeaveOut(std::uint32_t bit);  // returns the new state of that bit
+    std::string DescribeGuard(std::uint32_t instance);  // 0.5.281: the copy guard's state for a character instance (log)
 
     void SetBlasSettings(const BlasSettings& s);
     void RequestSkinDump();  // 0.5.52: log the game's records of every skinned character copy (Numpad . probe)

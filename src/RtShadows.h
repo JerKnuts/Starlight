@@ -14,6 +14,13 @@ namespace rt
         float maxDistance = 2000.0f; // ray length, world units
         float biasBase = 0.05f;
         float biasPerUnit = 0.002f;
+        // 0.6.19: [RT] fRTDepthScale: the depth buffer puts surfaces ~1% further from the camera than our RT copy of them
+        // (probes: 6.79 vs 6.72 m ... 173.7 vs 172.1 m; 1/d fits 1.0105 / depth, as if the game drew into a 0..0.99 depth
+        // range). The sun ray starts at depth point x this, on our copy instead of inside it. 1 = off.
+        float depthScale = 0.99f;
+        // 0.6.25: [RT] fSunShadowTemporal: weight of the new frame in the sun shadow history (0.2 = about 5 frames; 0 or 1 =
+        // no history). Calms shimmering shadows on distant foliage and other sub-pixel detail.
+        float temporalBlend = 0.2f;
         // 0.1.30: soft shadows (cone-traced rays + penumbra-aware filter)
         bool  soft = true;
         int   rays = 4;              // shadow rays per pixel

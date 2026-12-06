@@ -9,6 +9,7 @@
 #include "DeviceHooks.h"
 #include "generated/BuildInstancesCS.h"  // compiled from shaders/BuildInstances.hlsl
 #include "generated/SkinVerticesCS.h"     // 0.2.32: compiled from shaders/SkinVertices.hlsl
+#include "generated/SkinCullStretchedCS.h"  // 0.5.270: same file, entry CullStretched
 #include "generated/CopyGeometryCS.h"    // 0.1.34: compiled from shaders/CopyGeometry.hlsl
 #include "GpuTimer.h"
 #include "Reflections.h"  // 0.2.63: ForgetReflectionInputs
@@ -18,6 +19,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -690,6 +692,7 @@ namespace rt
         {
             ComPtr<ID3D12RootSignature> rootSig;
             ComPtr<ID3D12PipelineState> pso;
+            ComPtr<ID3D12PipelineState> psoCull;  // 0.5.270: SkinVertices.hlsl CullStretched (stretched-triangle guard)
             bool                        failed = false, ready = false;
             SkinSlot                    slots[kSkinSlotsMax];
             ComPtr<ID3D12Resource>      cands;                 // UAV
@@ -756,7 +759,7 @@ namespace rt
         static_assert(kSkinStateB == 8192 + 128 * 176, "SkinVertices.hlsl kStateB assumes 128 slots");
         constexpr std::uint64_t kSkinBoundsOff = kSkinStateB + kSkinSlotsMax * 32;  // 0.5.208: SkinVertices.hlsl kBoundsOff
         static_assert(kSkinBoundsOff == 8192 + 128 * 176 + 128 * 32, "SkinVertices.hlsl kBoundsOff assumes 128 slots");
-        constexpr std::uint64_t kSkinStateBytes = kSkinBoundsOff + 2 * 4096;  // + two banks of per-slot bounds (32 B per slot)
+        constexpr std::uint64_t kSkinStateBytes = kSkinBoundsOff + 6 * 4096;  // 0.5.282: + two banks of last posed-box centres;  // + two banks of per-slot bounds (32 B per slot); 0.5.272: + two banks of bind-pose bounds
         // 0.5.208: the soak monitor's read-back of those bounds, one ring slot per frame, with the slot assignment of that frame
         struct SkinBounds
         {
@@ -768,9 +771,19 @@ namespace rt
             bool                   failed = false;
         } g_skinBounds;
         // 0.5.215: the shadow copy guard's learned boxes, per (instance, mesh): object-space min/max averaged over normal frames.
-        struct GuardBox { float mn[3]{}, mx[3]{}; std::uint32_t n = 0; std::uint64_t last = 0; };
+        struct GuardBox { float mn[3]{}, mx[3]{}; std::uint32_t n = 0; std::uint64_t last = 0;
+            float hi = 0.0f; std::uint32_t nHi = 0;  // 0.5.275: + normal size (largest span of good frames, slow decay)
+            std::uint64_t lastDrop = 0;             // 0.5.276: last frame the GPU left this copy out (kept out for kDropHold frames)
+            float pmn[3]{}, pmx[3]{}; std::uint32_t nP = 0; };  // 0.5.280: where its parts normally sit (union of good frames)
+        constexpr std::uint32_t kGuardLearn = 10;   // 0.5.276: good frames before the normal size counts (0.5.275: 20)
+        constexpr std::uint64_t kDropHold = 30;     // 0.5.276: frames a caught copy stays out (~0.5 s)
+        // 0.5.276: constants 10/11 of both skin dispatches: the learned normal size (floored at 2 cm: a part that is normally
+        // collapsed to a point, as the hidden damage pieces of a robot, counted as "not learned" in 0.5.275), and the hold flag.
+        void GuardConstants(std::uint32_t instance, std::uint32_t mesh, std::uint64_t frame, UINT* c);
         std::unordered_map<std::uint64_t, GuardBox> g_guardBoxes;
+        std::mutex g_guardLock;  // 0.5.281: DescribeGuard (lamp pass log) may run on another thread than UpdateSkinned's learning
         std::uint64_t g_guardPulled = 0, g_guardFrames = 0, g_guardLastLog = 0;
+        std::uint64_t g_copiesDropped = 0;  // 0.5.272: copy-frames left out by the exploded-copy check
         struct SkinDumpRow { std::uint32_t slot, instance, mesh, verts, tris; float dist; };
         struct SkinDump
         {
@@ -812,6 +825,9 @@ namespace rt
                 REX::WARN("Starlight: skinning pipeline failed");
                 return false;
             }
+            pd.CS = { g_SkinCullStretchedCS, sizeof(g_SkinCullStretchedCS) };  // 0.5.270: optional (the guard is skipped without it)
+            if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g_skin.psoCull))))
+                REX::WARN("Starlight: stretched-triangle guard pipeline unavailable");
             g_skin.cands = CreateGpuBuffer(device, kSkinCandBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             if (!g_skin.cands) return false;
             g_skin.slotState = CreateGpuBuffer(device, kSkinStateBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);  // 0.5.50 (+ last-move frame at 4096, 0.5.51)
@@ -865,6 +881,28 @@ namespace rt
                 g_charEvents.pop_front();
         }
 
+        void GuardConstants(std::uint32_t instance, std::uint32_t mesh, std::uint64_t frame, UINT* c)
+        {
+            const auto it = g_guardBoxes.find((std::uint64_t(instance) << 32) | mesh);
+            if (it == g_guardBoxes.end()) return;
+            const GuardBox& gb = it->second;
+            if (gb.nHi >= kGuardLearn) {
+                const float hi = (std::max)(gb.hi, 0.02f);
+                std::memcpy(&c[10], &hi, 4);
+            }
+            if (gb.lastDrop && frame <= gb.lastDrop + kDropHold) {
+                const float one = 1.0f;
+                std::memcpy(&c[11], &one, 4);
+            }
+            if (gb.nP >= kGuardLearn) {  // 0.5.280: the learned box, int16 cm pairs (CullStretched: GuardMinZ..GuardMaxZ)
+                auto q = [](float m) { return static_cast<std::uint32_t>(static_cast<std::uint16_t>(static_cast<std::int16_t>(std::clamp(m * 100.0f, -32000.0f, 32000.0f)))); };
+                c[12] = q(gb.pmn[0]) | (q(gb.pmn[1]) << 16);
+                c[13] = q(gb.pmn[2]) | (q(gb.pmx[0]) << 16);
+                c[14] = q(gb.pmx[1]) | (q(gb.pmx[2]) << 16);
+                c[15] = 1u;
+            }
+        }
+
         // Before the instance pass: pick slots from the read-back candidates, skin them and build their BLASes, and
         // fill this frame's slot table. Records compute work (the caller resets the root signature afterwards).
         void UpdateSkinned(ID3D12Device5* device5, ID3D12GraphicsCommandList4* list4, D3D12_GPU_DESCRIPTOR_HANDLE table,
@@ -883,6 +921,7 @@ namespace rt
                 static std::uint64_t s_feetLog = 0;
                 const bool feetLog = frame - s_feetLog >= 600;
                 std::unordered_map<std::uint32_t, std::pair<float, float>> feet;  // instance -> (lowest z, distance)
+                std::unique_lock guardLock(g_guardLock);  // 0.5.281
                 for (std::uint32_t s = 0; s < 128; ++s) {
                     if (g_skinBounds.inst[ring][s] == ~0u) continue;
                     std::int32_t e[8];
@@ -906,13 +945,56 @@ namespace rt
                             }
                             ++gb.n;
                         }
+                        // 0.5.275: the copy's normal size for the exploded-copy check (CullStretched, GuardMinX). The largest span of
+                        // its good frames: collapsed frames (small) don't pull it down, as they did to the 0.5.215 box. Frames the GPU
+                        // left out, or with broken positions, don't count; once learned, a frame far over it doesn't either.
+                        {
+                            std::int32_t bnd[8];
+                            std::memcpy(bnd, bank + 8192 + s * 32, 32);
+                            const bool leftOut = static_cast<std::uint32_t>(bnd[0]) == stamp && bnd[7] != 0;  // 1 caught, 2 held
+                            if (leftOut && bnd[7] == 1) gb.lastDrop = f;
+                            if (!leftOut && nonFinite == 0 && e[1] <= e[4] && size > 0.0f) {
+                                if (gb.nHi < kGuardLearn) { gb.hi = (std::max)(gb.hi, size); ++gb.nHi; }
+                                else if (size <= gb.hi * 1.5f + 0.5f) gb.hi = (std::max)(gb.hi * 0.998f, size);
+                                // 0.5.280: where its parts sit. Learned from frames inside the not-yet-learned column (as the GPU
+                                // tests it), then grown only by frames within 0.5 m of the box, so a piece drifting away can't
+                                // drag the box along with it.
+                                const float pmn[3] = { e[1] / 100.0f, e[2] / 100.0f, e[3] / 100.0f }, pmx[3] = { e[4] / 100.0f, e[5] / 100.0f, e[6] / 100.0f };
+                                const bool bindOk = static_cast<std::uint32_t>(bnd[0]) == stamp && bnd[1] <= bnd[4];
+                                const float rest = bindOk ? (std::max)({ bnd[4] - bnd[1], bnd[5] - bnd[2], bnd[6] - bnd[3] }) / 100.0f : 0.0f;
+                                const bool inColumn = rest > 2.5f || ((std::max)({ std::fabs(pmn[0]), std::fabs(pmx[0]), std::fabs(pmn[1]), std::fabs(pmx[1]) }) <= 3.0f &&
+                                                                      pmn[2] >= -1.5f && pmx[2] <= 5.0f);
+                                if (gb.nP < kGuardLearn) {
+                                    if (inColumn) {
+                                        for (int a = 0; a < 3; ++a) {
+                                            gb.pmn[a] = gb.nP == 0 ? pmn[a] : (std::min)(gb.pmn[a], pmn[a]);
+                                            gb.pmx[a] = gb.nP == 0 ? pmx[a] : (std::max)(gb.pmx[a], pmx[a]);
+                                        }
+                                        ++gb.nP;
+                                    }
+                                } else {
+                                    bool nearBox = true;
+                                    for (int a = 0; a < 3; ++a) nearBox = nearBox && pmn[a] >= gb.pmn[a] - 0.5f && pmx[a] <= gb.pmx[a] + 0.5f;
+                                    if (nearBox)
+                                        for (int a = 0; a < 3; ++a) { gb.pmn[a] = (std::min)(gb.pmn[a], pmn[a]); gb.pmx[a] = (std::max)(gb.pmx[a], pmx[a]); }
+                                }
+                            }
+                        }
                         gb.last = f;
                         g_guardPulled += pulled;
                         if (pulled) ++g_guardFrames;
                     }
                     if (soak::Enabled() && soak::GetSettings().characterSizes)
+                    {
+                        // 0.5.272: the bind-pose bounds bank of the same frame; dword 7 = 1 when CullStretched left the copy out
+                        std::int32_t bnd[8];
+                        std::memcpy(bnd, bank + 8192 + s * 32, 32);
+                        const bool bindOk = static_cast<std::uint32_t>(bnd[0]) == stamp && bnd[1] <= bnd[4];
+                        const float rest = bindOk ? (std::max)({ bnd[4] - bnd[1], bnd[5] - bnd[2], bnd[6] - bnd[3] }) / 100.0f : -1.0f;
+                        if (bindOk && bnd[7] != 0) ++g_copiesDropped;
                         soak::NoteCharacterBounds(f, g_skinBounds.inst[ring][s], g_skinBounds.mesh[ring][s], s, g_skinBounds.dist[ring][s],
-                            ext, static_cast<std::uint32_t>(e[7]));
+                            ext, static_cast<std::uint32_t>(e[7]), bindOk && bnd[7] != 0, rest);
+                    }
                     if (feetLog && e[1] <= e[4]) {
                         auto [it, added] = feet.try_emplace(g_skinBounds.inst[ring][s], e[3] / 100.0f, g_skinBounds.dist[ring][s]);
                         if (!added) it->second.first = (std::min)(it->second.first, e[3] / 100.0f);
@@ -930,9 +1012,11 @@ namespace rt
                 g_skinBounds.frame[ring] = 0;
                 if (g_guardBoxes.size() > 8192)  // characters not seen for a minute
                     std::erase_if(g_guardBoxes, [frame](const auto& kv) { return kv.second.last + 3600 < frame; });
+                guardLock.unlock();
                 if (frame - g_guardLastLog >= 600 && g_guardPulled) {
                     g_guardLastLog = frame;
-                    REX::INFO("Starlight: [chars] shadow copy guard: {} vertices pulled back in {} copy-frames so far", g_guardPulled, g_guardFrames);
+                    REX::INFO("Starlight: [chars] shadow copy guard: {} vertices pulled back in / stretched triangles dropped in {} copy-frames so far; "
+                              "{} exploded copy-frames left out", g_guardPulled, g_guardFrames, g_copiesDropped);
                 }
             }
             for (auto& s : g_skin.slots) s.builtThisFrame = false;
@@ -1033,6 +1117,16 @@ namespace rt
             g_charStats.maxCands = (std::max)(g_charStats.maxCands, static_cast<std::uint32_t>(cands.size()));
             std::uint32_t over = 0;
             float overNearest = 0.0f;
+            // 0.6.30: every candidate that holds a slot keeps it (refreshed below), and a newcomer with no free slot takes the
+            // slot of the farthest holder only if that one is much farther (over 1.5 x + 5 m). Before, the loop stopped at the
+            // first candidate without a slot, so farther holders were never refreshed, went stale after 30 frames and were
+            // handed to someone else: 119 handovers in 600 frames with 542 characters nearby (0.6.29 soak), each one a
+            // character shadow vanishing and another appearing.
+            float slotDist[kSkinSlotsMax];
+            for (std::uint32_t i = 0; i < slotCount; ++i) slotDist[i] = -1.0f;  // -1: its instance is not a candidate this frame
+            for (const auto& c : cands)
+                for (std::uint32_t i = 0; i < slotCount; ++i)
+                    if (g_skin.slots[i].instance == c.instance) { slotDist[i] = c.dist; break; }
             for (const auto& c : cands) {
                 SkinSlot* hit = nullptr;
                 std::uint32_t prevInst = ~0u;  // 0.5.185
@@ -1043,13 +1137,24 @@ namespace rt
                 if (!hit) {
                     for (std::uint32_t i = 0; i < slotCount; ++i) {
                         auto& s = g_skin.slots[i];
-                        if (s.instance == ~0u || s.lastSeen + kSkinStaleFrames < frame) { prevInst = s.instance; fresh = true; hit = &s; hit->instance = ~0u; break; }
+                        if (s.instance == ~0u || (slotDist[i] < 0.0f && s.lastSeen + kSkinStaleFrames < frame)) {
+                            prevInst = s.instance; fresh = true; hit = &s; hit->instance = ~0u; slotDist[i] = c.dist; break;
+                        }
                     }
                 }
-                if (!hit) {  // all slots busy with nearer instances
-                    over = static_cast<std::uint32_t>(cands.size() - static_cast<std::size_t>(&c - cands.data()));
-                    overNearest = c.dist;
-                    break;
+                if (!hit) {
+                    std::uint32_t farSlot = ~0u;
+                    for (std::uint32_t i = 0; i < slotCount; ++i)
+                        if (slotDist[i] > c.dist * 1.5f + 5.0f && (farSlot == ~0u || slotDist[i] > slotDist[farSlot])) farSlot = i;
+                    if (farSlot != ~0u) {
+                        auto& s = g_skin.slots[farSlot];
+                        prevInst = s.instance; fresh = true; hit = &s; hit->instance = ~0u; slotDist[farSlot] = c.dist;
+                    }
+                }
+                if (!hit) {  // all slots busy with instances not much farther
+                    if (!over) overNearest = c.dist;
+                    ++over;
+                    continue;
                 }
                 const std::uint32_t oldMesh = hit->mesh;
                 const std::uint32_t slotIdx = static_cast<std::uint32_t>(hit - g_skin.slots);
@@ -1065,7 +1170,7 @@ namespace rt
                     if (prevInst != ~0u) {
                         ++g_charStats.handovers;
                         soak::CharEvent(soak::kCharHandover, c.dist, c.instance, 0, hit->mesh);  // 0.5.205; 0.5.207: + distance; 0.5.210: + who
-                        NoteChar(frame, std::format("slot {}: instance {} (mesh {}, {} verts, {:.1f} m) takes over from instance {} (not near for {} frames)",
+                        NoteChar(frame, std::format("slot {}: instance {} (mesh {}, {} verts, {:.1f} m) takes over from instance {} (gone for {} frames, or much farther: 0.6.30)",
                             slotIdx, c.instance, hit->mesh, hit->vcount, c.dist, prevInst, kSkinStaleFrames));
                     } else {
                         ++g_charStats.gains;
@@ -1232,11 +1337,32 @@ namespace rt
                 UINT c[16] = { s->instance, s->mesh, s->vcount, transformCount, s->icount, s->firstIndex, slot,
                                static_cast<UINT>(frame + 1), dumpNow ? 1u : 0u };  // 0.5.51: frame never 0; 0.5.53: dump
                 if (g_settings.skinGuard) c[9] = 1u;  // 0.5.215; 0.5.217: the shader takes the box from the mesh's bind-pose size
+                if (g_settings.skinGuard) GuardConstants(s->instance, s->mesh, frame, c);  // 0.5.275/0.5.276
                 list4->SetComputeRoot32BitConstants(0, 16, c, 0);
                 list4->SetComputeRootUnorderedAccessView(6, s->vb->GetGPUVirtualAddress());
                 list4->SetComputeRootUnorderedAccessView(7, s->ib->GetGPUVirtualAddress());
                 rt::DredMark(list4, L"SFRT Blas skin #3");
                 list4->Dispatch(((std::max)(s->vcount, s->icount) + 63) / 64, 1, 1);
+            }
+            // 0.5.270: stretched-triangle guard (CullStretched), after every slot's skinning: robot parts in a firefight
+            // exploded into room-sized triangles and every RT pass slowed down 10-20x (see the shader).
+            if (g_settings.skinGuard && g_skin.psoCull && !active.empty()) {
+                D3D12_RESOURCE_BARRIER ub{};
+                ub.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;  // all UAV writes above (positions, indices, slot state)
+                list4->ResourceBarrier(1, &ub);
+                list4->SetPipelineState(g_skin.psoCull.Get());
+                for (auto* s : active) {
+                    const UINT slot = static_cast<UINT>(s - g_skin.slots);
+                    UINT c[16] = { s->instance, s->mesh, s->vcount, transformCount, s->icount, s->firstIndex, slot,
+                                   static_cast<UINT>(frame + 1), 0u, 1u };
+                    GuardConstants(s->instance, s->mesh, frame, c);  // 0.5.275/0.5.276: learned normal size, hold
+                    list4->SetComputeRoot32BitConstants(0, 16, c, 0);
+                    list4->SetComputeRootUnorderedAccessView(6, s->vb->GetGPUVirtualAddress());
+                    list4->SetComputeRootUnorderedAccessView(7, s->ib->GetGPUVirtualAddress());
+                    rt::DredMark(list4, L"SFRT Blas skin cull #3b");
+                    list4->Dispatch((s->icount / 3 + 63) / 64, 1, 1);
+                }
+                list4->ResourceBarrier(1, &ub);
             }
             if (dumpNow) {  // 0.5.53
                 D3D12_RESOURCE_BARRIER sb{};
@@ -1286,7 +1412,7 @@ namespace rt
                     D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
                     D3D12_RESOURCE_DESC rd{};
                     rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-                    rd.Width = 8192;
+                    rd.Width = 16384;  // 0.5.272: + bind-pose bounds banks
                     rd.Height = rd.DepthOrArraySize = rd.MipLevels = 1;
                     rd.SampleDesc.Count = 1;
                     rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -1305,7 +1431,7 @@ namespace rt
                     sb.Transition = { g_skin.slotState.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                         D3D12_RESOURCE_STATE_COPY_SOURCE };
                     list4->ResourceBarrier(1, &sb);
-                    list4->CopyBufferRegion(g_skinBounds.rb[ring].Get(), 0, g_skin.slotState.Get(), kSkinBoundsOff, 8192);
+                    list4->CopyBufferRegion(g_skinBounds.rb[ring].Get(), 0, g_skin.slotState.Get(), kSkinBoundsOff, 16384);
                     std::swap(sb.Transition.StateBefore, sb.Transition.StateAfter);
                     list4->ResourceBarrier(1, &sb);
                     for (std::uint32_t s = 0; s < 128; ++s) g_skinBounds.inst[ring][s] = ~0u;
@@ -1681,7 +1807,7 @@ namespace rt
             const float cull = perScene ? static_cast<float>((std::max)(g_settings.tlasCullDistance, 0)) : 0.0f;
             UINT consts[16]{ instances, records, static_cast<UINT>(lods.sizeBytes / 20), meshCount, 0, materialCount,
                 (g_settings.alphaTest ? 1u : 0u) | (g_settings.glassSeparate ? 2u : 0u) | (RigidLod1() ? 4u : 0u) |
-                    (diag && g_tlas.lodPrev ? 8u : 0u) | (journal && g_tlas.lodPrev ? 32u : 0u) | (hold && g_tlas.lodPrev ? 64u : 0u), vegCount, 0u, limit, 0u, 0u,
+                    (diag && g_tlas.lodPrev ? 8u : 0u) | (journal && g_tlas.lodPrev ? 32u : 0u) | (hold && g_tlas.lodPrev ? 64u : 0u) | (SceneLeaveOut() << 7), vegCount, 0u, limit, 0u, 0u,
                 skinOn ? (std::min)(static_cast<UINT>((std::max)(g_settings.skinSlots, 0)), static_cast<UINT>(kSkinSlotsMax)) : 0u };
             std::memcpy(&consts[10], &cull, 4);
             const float skinRadius = skinOn ? g_settings.skinRadius : 0.0f;
@@ -1946,6 +2072,24 @@ namespace rt
         }
         (void)any;
         return true;
+    }
+    namespace { std::atomic<std::uint32_t> g_leaveOut{ 0 }; }  // 0.5.271: bit 0 characters, bit 1 character-linked rigid objects
+    std::uint32_t SceneLeaveOut() { return g_leaveOut.load(std::memory_order_relaxed) & 3u; }
+    bool ToggleSceneLeaveOut(std::uint32_t bit) { return (g_leaveOut.fetch_xor(bit) & bit) == 0; }
+
+    // 0.5.281: for the [charshadow] far-hit line: every learned box of this instance (one per mesh). Called on the render
+    // thread, as UpdateSkinned, so no lock.
+    std::string DescribeGuard(std::uint32_t instance)
+    {
+        std::string out;
+        std::lock_guard lock(g_guardLock);
+        for (const auto& [key, gb] : g_guardBoxes) {
+            if (static_cast<std::uint32_t>(key >> 32) != instance) continue;
+            out += std::format("{}mesh {}: normal size {:.2f} m ({} frames), parts sit in ({:.2f}, {:.2f}, {:.2f})..({:.2f}, {:.2f}, {:.2f}) ({} frames{}), last left out frame {}",
+                out.empty() ? "" : " | ", static_cast<std::uint32_t>(key), gb.hi, gb.nHi, gb.pmn[0], gb.pmn[1], gb.pmn[2], gb.pmx[0], gb.pmx[1], gb.pmx[2],
+                gb.nP, gb.nP >= kGuardLearn ? ", learned" : ", not learned", gb.lastDrop);
+        }
+        return out.empty() ? "no copy of it known (not a skinned copy, or its slot is gone)" : out;
     }
     namespace { std::atomic<bool> g_rigidLod1{ true }; }  // 0.5.184
     bool RigidLod1() { return g_rigidLod1.load(std::memory_order_relaxed); }

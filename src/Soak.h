@@ -112,7 +112,7 @@ namespace rt::soak
 
     // 0.5.208: a character shadow copy's object-space size this frame (from SkinVertices.hlsl).
     void NoteCharacterBounds(std::uint64_t frame, std::uint32_t instance, std::uint32_t mesh, std::uint32_t slot, float dist,
-        const float ext[3], std::uint32_t nonFinite);
+        const float ext[3], std::uint32_t nonFinite, bool leftOut = false, float restSize = -1.0f);  // 0.5.272: + left out, bind-pose size
 
     // 0.5.208: where the player is and which menus are open (read on the game's main thread).
     struct GameState

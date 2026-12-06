@@ -3,6 +3,7 @@
 Light master (ESM + ESL flags, like Creation Kit output) with:
   GLOB SFRT_RayTracing      - read by the SFSE plugin every 30 frames (0.5.92: replaces the two quality globals)
   GPOF SFRT_GPO_RayTracing  - Ray Tracing: Off / On (default On); quality comes from Starlight.ini
+  GPOF/GLOB SFRT_GPO_<Effect> / SFRT_<Effect> - 0.6.42: one Off / On option per effect (Reflections .. Ray Reconstruction)
   GPOG SFRT_Options                                 - the "Starlight" group in the menu
   QUST SFRT_OptionsQuest (start game enabled)       - script SFRT_OptionsQuest copies the options into the globals
 
@@ -33,6 +34,20 @@ IDS = {
     "SFRT_GPO_RTQuality": 0x01000808,
     "SFRT_RTQuality": 0x01000809,
 }
+# 0.6.42: one On/Off option per effect (GPOF id, GLOB id); the plugin reads the globals by EditorID.
+EFFECTS = [
+    ("Reflections", "Reflections", "Ray-traced reflections on floors, metal and water. Off uses the game's own reflections."),
+    ("BounceLight", "Bounce Lighting", "Ray-traced bounce light (global illumination): light reflected off walls and floors "
+                                       "into the room. Off uses the game's own ambient light."),
+    ("LampShadows", "RT Lamps", "Lamps and lights shaded and shadowed with rays. Off uses the game's own lamp lighting."),
+    ("SunShadows", "Sun Shadows", "Ray-traced sun and moon shadows. Off uses the game's own shadow maps."),
+    ("GlassReflections", "Glass Reflections", "Ray-traced reflections on windows and glass. Off uses the game's own glass."),
+    ("RayReconstruction", "Ray Reconstruction", "DLSS Ray Reconstruction (NVIDIA RTX only, with DLSS on). Off uses the normal "
+                                                "DLSS denoising; ray-traced effects look noisier."),
+]
+for i, (key, _, _) in enumerate(EFFECTS):
+    IDS["SFRT_GPO_" + key] = 0x01000810 + 2 * i
+    IDS["SFRT_" + key] = 0x01000811 + 2 * i
 QUALITY_LEVELS = ["Low", "Medium", "High", "Ultra"]
 QUALITY_DEFAULT = 4  # Ultra (0.5.157)
 
@@ -100,31 +115,35 @@ def build():
                    "Quality of every ray-traced effect. Low and Medium are faster; Ultra traces reflections at every "
                    "pixel and GI with more rays. Has no effect while Ray Tracing is Off.",
                    QUALITY_LEVELS, [1, 2, 3, 4], QUALITY_DEFAULT)
+    effects = [gpof("SFRT_GPO_" + key, name, desc + " Has no effect while Ray Tracing is Off.") for key, name, desc in EFFECTS]
     gpog = record("GPOG", IDS["SFRT_Options"], [
         sub("EDID", zstr("SFRT_Options")),
         sub("NNAM", zstr("Starlight - Ray Tracing")),
         sub("BNAM", b"\0"),
-        sub("GOGL", struct.pack("<II", IDS["SFRT_GPO_RayTracing"], IDS["SFRT_GPO_RTQuality"])),
+        sub("GOGL", struct.pack("<%dI" % (2 + len(EFFECTS)), IDS["SFRT_GPO_RayTracing"], IDS["SFRT_GPO_RTQuality"],
+                                *[IDS["SFRT_GPO_" + k] for k, _, _ in EFFECTS])),
     ])
     quest = record("QUST", IDS["SFRT_OptionsQuest"], [
         sub("EDID", zstr("SFRT_OptionsQuest")),
-        sub("VMAD", vmad_quest("SFRT_OptionsQuest", ["SFRT_GPO_RayTracing", "SFRT_RayTracing", "SFRT_GPO_RTQuality", "SFRT_RTQuality"])),
+        sub("VMAD", vmad_quest("SFRT_OptionsQuest", ["SFRT_GPO_RayTracing", "SFRT_RayTracing", "SFRT_GPO_RTQuality", "SFRT_RTQuality"]
+                               + [p + k for k, _, _ in EFFECTS for p in ("SFRT_GPO_", "SFRT_")])),
         sub("FULL", zstr("Starlight Options")),
         sub("DNAM", bytes.fromhex("110100000000000000000000")),  # start game enabled, run once (as the CK writes)
         sub("NEXT", b""),
         sub("ANAM", struct.pack("<I", 0)),
     ])
     groups = [
-        group("GLOB", [glob("SFRT_RayTracing", DEFAULT_LEVEL), glob("SFRT_RTQuality", QUALITY_DEFAULT)]),
+        group("GLOB", [glob("SFRT_RayTracing", DEFAULT_LEVEL), glob("SFRT_RTQuality", QUALITY_DEFAULT)]
+                      + [glob("SFRT_" + k, DEFAULT_LEVEL) for k, _, _ in EFFECTS]),
         group("QUST", [quest]),
-        group("GPOF", [option, quality]),
+        group("GPOF", [option, quality] + effects),
         group("GPOG", [gpog]),
     ]
-    count = 6  # GLOB x2, QUST, GPOF x2, GPOG records
+    count = 6 + 2 * len(EFFECTS)  # GLOB x2, QUST, GPOF x2, GPOG + a GLOB and a GPOF per effect
     header = record("TES4", 0, [
-        sub("HEDR", struct.pack("<fII", 0.96, count, 0x01000810)),
+        sub("HEDR", struct.pack("<fII", 0.96, count, 0x01000820)),
         sub("CNAM", zstr("JerKnuts")),
-        sub("SNAM", zstr("Starlight: Ray Tracing on/off and quality in Gameplay Options.")),
+        sub("SNAM", zstr("Starlight: Ray Tracing on/off, quality and per-effect on/off in Gameplay Options.")),
         sub("MAST", zstr("Starfield.esm")),
         sub("BNAM", zstr("Main")),
         sub("INCC", struct.pack("<I", 0)),

@@ -54,7 +54,7 @@ For a release run, also do the routine once at High and once at Ultra (Gameplay 
 
 ## The soak run (0.5.205)
 
-For the 0.6.0 gate: an hour of normal play on Ultra with the soak monitor on (`[Soak] bSoakMonitor=1`, the default in the dev ini).
+For the 0.8.0 (beta) gate: an hour of normal play on Ultra with the soak monitor on (`[Soak] bSoakMonitor=1`, the default in the dev ini).
 
 1. Play normally: Neon, New Atlantis, outdoors, a few save/loads, fast travel, menus, photo mode, a screenshot, alt-tab. Half the time with Frame Generation on, half off.
 2. Stand still or walk slowly for a few seconds now and then, in places with lots of shadows: the pop watcher only judges frames where the screen holds still.

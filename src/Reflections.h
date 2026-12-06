@@ -47,6 +47,10 @@ namespace rt
         bool  offscreenProbeFloor = true;  // 0.5.32: off-screen reflection hits never darker than the game's probe
         float localLightScale = 0.5f;   // 0.2.58: their brightness (0.5.194: 0.5)
         int   localShadowRays = 4;      // 0.2.58: shadow rays per hit (first lights that contribute)
+        bool  rtLampSampling = true;    // 0.5.286: [RT] bRTLampSampling: one sampled shadow ray for the other lamps (0.6.0)
+        bool  rtLampReuse = true;       // 0.5.287: [RT] bRTLampReuse: that pick carries over to the next frame (temporal reuse)
+        bool  rtLampSpatial = true;     // 0.5.289: [RT] bRTLampSpatialReuse: and from neighbouring pixels (spatial reuse)
+        int   lampShadowsSampled = -1;  // 0.5.290: full lamp shadow rays while sampling is on (quality preset; -1 = localShadowRays)
         // 0.3.0: RT diffuse GI (replaces the game's indirect diffuse, GatherIndirect SV_Target0)
         int   giMode = 1;               // 0 off, 1 on, 2 debug: GI light alone on grey surfaces
         float giStrength = 0.85f;       // 0.5.142 (was 1.0); output scale (1 = physical); 0.5.46: was 2 (light surfaces came out white)
@@ -57,6 +61,15 @@ namespace rt
         int   giTraceScale = 2;         // 1 = a ray per pixel, 2 = one per 2x2 pixels
         int   giRays = 1;               // 0.4.8: rays per trace cell (Ultra: 2)
         float screenGlowBoost = 2.0f;   // 0.5.144: GI light from self-lit surfaces (screens, signs) x this ([RT] fScreenGlowBoost)
+        bool  giLightCache = true;      // 0.6.3: [RT] bGILightCache: GI hits read a world-space cache of GI light (multi-bounce)
+        bool  terminatorFix = true;     // 0.6.5: [RT] bRTShadowTerminatorFix: lamp shadows skip the object's own facets where light grazes a curved surface
+        bool  reflLightCache = true;    // 0.6.5: [RT] bReflectionLightCache: off-screen reflection hits read the GI light cache too
+        float giRestirHistory = 16.0f;  // 0.6.14: [RT] iGIRestirHistoryFrames: frames blended while ReSTIR GI is on (faster to react)
+        float giRestirMaxBright = 16.0f;  // 0.6.15: [RT] fGIRestirMaxBright: cap on one GI ray's light while ReSTIR GI is on (x exposure white; 4 = old)
+        bool  giRestir = true;          // 0.6.13: [RT] bGIRestir: ReSTIR GI (bounce-light rays reuse each other's samples)
+        bool  giCacheOffscreen = true;  // 0.6.8: [RT] bGICacheOffscreen: GI rays hitting off screen teach the cache (one more bounce ray)
+        bool  screenLights = true;      // 0.6.11: [RT] bScreenLights: screens and glowing signs light their surroundings (RT lamp pass, shadowed)
+        bool  giSkyLight = true;        // 0.6.1: [RT] bGISkyLight: escaping GI rays take the sky in their direction (learned from screen)
         float giScreenLight = 1.0f;     // 0.3.3: light taken from last frame's image at GI hits (0 = off, 1 = physical)
         bool  reflTemporal = true;      // 0.3.4: temporal accumulation of RT reflections
         float emissiveScale = 1.0f;     // 0.3.6: material emission at ray hits (0 = off)
@@ -173,6 +186,12 @@ namespace rt
     bool ToggleLocalLights();
     float CycleLocalLights();  // 0.5.192: Numpad 5, 100% -> 50% -> 25% -> off
     float LocalLightScaleNow();
+    bool ToggleGiSky();  // 0.6.1: debug: GI sky light (0.6.3: and light cache) on/off (Ctrl+Alt+Numpad 1)
+    bool ToggleTerminatorFix();  // 0.6.5: debug: lamp shadow terminator fix on/off (Ctrl+Alt+Numpad 3)
+    bool ToggleScreenLights();  // 0.6.11: debug: screens and signs as lights on/off (Ctrl+Alt+Numpad 7)
+    bool ToggleGiRestir();  // 0.6.13: debug: ReSTIR GI on/off (Ctrl+Numpad 1)
+    bool ToggleCacheOffscreen();  // 0.6.8: debug: the light cache learning off screen on/off (Ctrl+Alt+Numpad 5)
+    bool ToggleLampSampling();  // 0.5.286: debug: sampled shadow ray for the other lamps on/off (Ctrl+Alt+Numpad 2)
     bool ToggleSkipFlashlight();  // 0.5.254: debug: leave the flashlight out of the RT lamps (Alt+Numpad 2)  // 0.5.206: overlay (0 = off)
     bool ToggleOffscreenProbeFloor();  // 0.5.32: Ctrl+Numpad 5
     // 0.2.62: F8: the next thin-glass pass logs what it hits at the screen centre (instance + material record).

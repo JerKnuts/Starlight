@@ -112,7 +112,10 @@ void main(uint3 tid : SV_DispatchThreadID)
         uv = (float2((sample - 1) % GridX, (sample - 1) / GridX) + 0.5f) / float2(GridX, GridY);
     const float depth = Depth[min(uint2(uv * float2(depthSize)), depthSize - 1)];
     const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
-    const float4 h = ndc.x * PerSceneRows[13] + ndc.y * PerSceneRows[14] + max(depth, 1e-7f) * PerSceneRows[15] + PerSceneRows[16];
+    // 0.6.21: world depths are 0..0.99 (viewport depth range), first person 0.99..1: stretch world depths back to 0..1, as
+    // the GI, lamp and reflection passes now do. The probe then reports where those passes put the surface.
+    const float depthN = depth < 0.99f ? depth / 0.99f : depth;
+    const float4 h = ndc.x * PerSceneRows[13] + ndc.y * PerSceneRows[14] + max(depthN, 1e-7f) * PerSceneRows[15] + PerSceneRows[16];
     const float3 posRel = h.xyz / h.w;
     const float dist = length(posRel);
     const float3 world = posRel + PerSceneRows[0].xyz;
@@ -128,7 +131,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     primary.TMin = 0.4f;  // 0.5.207: past the player's own first-person body (the soak monitor's probes kept hitting it 1-3 cm out)
     primary.TMax = 100000.0f;
     RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> pq;
-    pq.TraceRayInline(Scene, RAY_FLAG_NONE, 0x03, primary);  // 0.5.60: solid + glass, as the sun shadow pass (0x04 effect volumes excluded)
+    pq.TraceRayInline(Scene, RAY_FLAG_NONE, 0x83, primary);  // 0.6.29: + giant phantoms  // 0.5.60: solid + glass, as the sun shadow pass (0x04 effect volumes excluded)
     pq.Proceed();
     const bool pHit = pq.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
     Out.Store(o + 4, pHit ? 1u : 0u);
@@ -166,7 +169,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     sun.TMax = 100000.0f;
     // 0.1.25: alpha-aware closest hit, logging the alpha-tested candidates along the way.
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> sq;
-    sq.TraceRayInline(Scene, RAY_FLAG_NONE, 0x03, sun);  // 0.5.60: as the sun shadow pass
+    sq.TraceRayInline(Scene, RAY_FLAG_NONE, 0x83, sun);  // 0.6.29: + giant phantoms (sun keeps them)  // 0.5.60: as the sun shadow pass
     uint candidates = 0;
     while (sq.Proceed())
     {

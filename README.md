@@ -1,10 +1,10 @@
-# Starlight - Starfield Ray Tracing 0.5.264
+﻿# Starlight - Starfield Ray Tracing 0.6.45
 
 _Called "Starfield RT" (StarfieldRT.dll, GitHub repository StarfieldRT) before 0.5.264._
 
 An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global illumination** to Starfield, with optional **DLSS Ray Reconstruction**. It needs a DXR 1.1 GPU.
 
-> **Status: development build, beta (0.6.0) in preparation.** Every effect works in game. The remaining work is soak-test fixes, performance and packaging. See [docs/PLAN.md](docs/PLAN.md) for the plan and [HANDOFF.md](HANDOFF.md) for where work stands right now.
+> **Status: development build, beta coming when it is ready.** Every effect works in game. Current work: more features (richer bounce light), fixes, performance, then packaging. See [docs/PLAN.md](docs/PLAN.md) for the plan and [HANDOFF.md](HANDOFF.md) for where work stands right now.
 
 ## What works
 
@@ -12,18 +12,19 @@ An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global ill
 |---|---|---|
 | Sun shadows | Ray-traced, soft (several rays toward the sun's disc plus a penumbra filter), alpha-tested foliage and fences. They replace the game's shadow cascades | Numpad 3 |
 | Reflections | Glossy RT reflections at every roughness, replacing the game's cubemaps. Lit by the sun, the game's lamps and emissive surfaces | Numpad 0 cycles off / on / debug views |
-| Thin glass | RT reflections on windows and other see-through surfaces, with a smoke filter | Numpad 4 |
-| RT lamps | Every lamp is lit by rays; the 8 strongest per pixel (Ultra) get ray-traced soft shadows | Numpad 2 compares with the game's lamps |
-| GI | One-bounce diffuse GI, with material emission and last frame's lighting at hits | Numpad 1 cycles on / debug / off |
-| DLSS Ray Reconstruction | NVIDIA's AI denoiser runs in place of DLSS-SR whenever DLSS is on. Works with Frame Generation | Ctrl+Numpad 0 pauses it |
+| Thin glass | RT reflections on windows and other see-through surfaces, with a smoke filter | Numpad 4 (Ctrl = debug colours) |
+| RT lamps | Every lamp is lit by rays and every lamp the game shadows casts ray-traced soft shadows (0.6.0: the strongest few with a full shadow ray, the rest sampled and reused across frames and neighbours) | Numpad 2 compares with the game's lamps; Ctrl+Alt+Numpad 2 compares old and new lamp shadows |
+| GI | One-bounce diffuse GI, with material emission and last frame's lighting at hits | Numpad 1 (Ctrl+Numpad 5 = debug view) |
+| DLSS Ray Reconstruction | NVIDIA's AI denoiser runs in place of DLSS-SR whenever DLSS is on. Works with Frame Generation | Numpad 5 (or Ctrl+Numpad 0) |
 
+- **Numpad 0-5** switch one effect each on / off (0.6.43): reflections, GI, RT lamps, sun shadows, thin glass, Ray Reconstruction. NumLock must be on.
 - **F8** switches every RT effect off and back on, to compare with the game.
 - Every hotkey shows a short message on screen. The full key map is at the top of `Starlight.ini`.
 
 **Known limits:**
 - The beta blockers in [docs/PLAN.md](docs/PLAN.md) are still open: VRAM over long sessions, some wrong distant shadows, a bright tram at night, and photo mode.
 - Video screens don't yet cast light.
-- Only the strongest lamps per pixel are shadowed.
+- Lamp shadows from weaker lamps are sampled, so they can be slightly grainy until Ray Reconstruction settles them.
 
 ## Requirements
 
@@ -40,9 +41,10 @@ An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global ill
 
 ## Settings
 
-- **In game:** Settings > Gameplay Options > **Starlight - Ray Tracing** has two options. Both apply live, are saved with the game, and need `Starlight.esm`.
+- **In game:** Settings > Gameplay Options > **Starlight - Ray Tracing** has these options. They apply live, are saved with the game, and need `Starlight.esm`.
   - **Ray Tracing** (On / Off; Off is the same as F8).
   - **Ray Tracing Quality** (Low / Medium / High / Ultra).
+  - One On / Off switch per effect: **Reflections**, **Bounce Lighting**, **RT Lamps**, **Sun Shadows**, **Glass Reflections**, **Ray Reconstruction**. An effect switched Off stays off through quality changes, F8 and Ray Tracing Off/On.
 - **Everything else:** `Starlight.ini`, next to the DLL. Every setting is explained in the file. The quality levels (`iReflectionQuality`, `iShadowQuality`) set the individual values unless they are `-1` (custom).
 
 ## Logs and reporting problems
@@ -114,7 +116,7 @@ In `tools/`, run with `py -3 -I` on a PIX C++ export (`pixtool open-capture <cap
 
 ## Versioning
 
-`1.0.0` is the public launch. `0.B.0` marks a big step, such as the beta (0.6.0), and every other change bumps the last number. The rules are in [AGENTS.md](AGENTS.md), and the history is in [CHANGELOG.md](CHANGELOG.md).
+`1.0.0` is the public launch. `0.B.0` marks a big step, such as a finished phase, and every other change bumps the last number. The rules are in [AGENTS.md](AGENTS.md), and the history is in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

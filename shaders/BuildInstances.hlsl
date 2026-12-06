@@ -74,6 +74,7 @@ RWByteAddressBuffer LodPrev : register(u5);
 static const uint kHoldFrames = 120;   // keep the old mesh at most 2 s while the new one's BLAS is built
 // 0.5.244: a switch to another mesh that HAS a BLAS waits until the game has asked for it this many frames in a row.
 static const uint kSwapDwell = 30;
+static const uint kScaleHoldFrames = 30;  // 0.6.26: keep the last scale this many frames when a record's scale reads 0. 0.6.30: 8 -> 30 (0.6.29 soak: 19 objects of material 692 ~43 m away read scale 0 for longer during a detail swap and left the scene, shadows and all)
 static const uint kStickyFrames = 30;  // a change of kind (effect or not) must last 0.5 s
 
 // 0.5.205: soak monitor scene journal (AlphaTest bit 5). Per record (rigid, first 2^19) the last frame's state is kept in
@@ -237,6 +238,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     bool glowCard = false, screen = false;  // 0.5.121
     bool window = false;  // 0.5.142
     bool fam12 = false;   // 0.5.153: family 12 (phantom detector mode 2)
+    bool fam6 = false;    // 0.6.39: family 6 (stand-ins and occluder quads; phantom detector mode 2)
     bool water = false;   // 0.5.236: water tiles get mask 0x40 (RT water reflections find the surface with it)
     uint flags = kTriangleCullDisable;
     bool terrain = false;  // 0.5.186
@@ -252,11 +254,42 @@ void main(uint3 tid : SV_DispatchThreadID)
         s = asfloat(Instances.Load(ib + 44));
         const uint bones = Instances.Load(ib + 4) >> 24;
         rigidRec = bones == 0u;
+        // 0.6.26: scale hold. The game sets a record's scale to 0 for a frame or two now and then while the object stays put
+        // (0.6.25 soak: ~60 such drops within 60 m in 4 minutes, trees ~60 m away among them, "left the RT scene (bad
+        // record)", ~0 m across, then back). Each drop took the object out of the RT scene for that frame, so its shadow
+        // VANISHED and came back (45 of the 58 sun pops were vanishings, many with a still camera). LodPrev +20 bits 16-31
+        // keep the last good scale (half), bits 2-7 count the frames it has been held; the place hash at +24 must match.
+        if ((AlphaTest & 64u) != 0u && id < kLodRecords && rigidRec && all(isfinite(t)) && all(abs(t) < 1.0e6f))
+        {
+            const uint2 sh = LodPrev.Load2(id * 32u + 20u);
+            const uint held = (sh.x >> 2) & 63u;
+            if (s > 0.0f && s < 1000.0f)
+            {
+                const uint s16 = f32tof16(s);
+                if ((sh.x >> 16) != s16 || held != 0u)
+                    LodPrev.Store(id * 32u + 20u, (sh.x & 0xFF03u) | (s16 << 16));
+            }
+            else if (!(s > 0.0f) && (sh.x >> 16) != 0u && held < kScaleHoldFrames)  // 0.6.44: also negative / NaN (was == 0)
+            {
+                const uint place = Pcg(asuint(int(round(t.x * 4.0f))) ^ Pcg(asuint(int(round(t.y * 4.0f))) ^ Pcg(asuint(int(round(t.z * 4.0f))))));
+                if (sh.y == place)
+                {
+                    s = f16tof32(sh.x >> 16);
+                    LodPrev.Store(id * 32u + 20u, (sh.x & 0xFFFFFF03u) | ((held + 1u) << 2));
+                }
+            }
+        }
         const uint mesh = Lods.Load(id * 4 * 20 + 4);
         watchMesh = mesh;
         const float qq = dot(q, q);
         // 0.2.12: also reject absurd positions (half-written records during loads): |t| over 1e6 units.
-        valid = mesh < MeshCount && abs(qq - 1.0f) < 0.01f && s > 0.0f && s < 1000.0f && all(isfinite(t)) &&
+        // 0.6.44: a rigid object that traces LOD entry 1 (vegetation, or every rigid object with stable detail on) no longer
+        // needs entry 0's mesh to be valid: the rigid branch checks the mesh it uses, and its scene hold keeps the last traced
+        // mesh when that one is bad. The 0.6.43 soak: 49 of 198 sun pops were objects leaving / rejoining as "bad record"
+        // while the game swapped their detail level (record 35677: mesh 13672 -> 20652 -> 13672, out for 3 frames, a
+        // 13-tile shadow vanishing next to a light pole the owner probed).
+        const bool usesEntry1 = bones == 0u && ((Lods.Load(id * 80) & 0x1Fu) == 3u || (AlphaTest & 4u) != 0u);
+        valid = (mesh < MeshCount || usesEntry1) && abs(qq - 1.0f) < 0.01f && s > 0.0f && s < 1000.0f && all(isfinite(t)) &&
                 all(abs(t) < 1.0e6f);
         if (valid && bones != 0)
         {
@@ -356,7 +389,11 @@ void main(uint3 tid : SV_DispatchThreadID)
                 }
                 else if (valid && (blas.x | blas.y) != 0u)
                 {
-                    LodPrev.Store4(id * 32u + 16u, uint4(useMesh + 1u, same ? hs.y : 0u, place, 0u));
+                    // 0.6.38: an object that moved but kept its mesh keeps the +20 state (sticky kind, material verdict, scale
+                    // hold). Clearing it on every move left moving objects without the sticky kind: the 0.6.36 soak, record
+                    // 53043 (family 12, a 3.5 m moving object cycling materials 21, 155, 22, 110, 94) switched effect <-> solid
+                    // every 6-8 frames (19 + 21 times), a lamp and GI pop each time. A new object in the slot has another mesh.
+                    LodPrev.Store4(id * 32u + 16u, uint4(useMesh + 1u, (same || hs.x == useMesh + 1u) ? hs.y : 0u, place, 0u));
                 }
                 else if (same && hs.x != 0u && hs.x - 1u < MeshCount && hs.w < kHoldFrames)
                 {
@@ -429,7 +466,13 @@ void main(uint3 tid : SV_DispatchThreadID)
             // 0.5.241: 3 m (was 1.5). Va'ruun'kai soak runs: the gun's parts (records 68913-68917) swung out to 1.7-1.9 m in
             // animations, lost the player tag and cast shadows / showed in reflections for a moment: "hit group 0 -> 1" and back
             // next to pops, 10-12 times a run. Still needs a player copy standing at the camera, so third person is unaffected.
-            if (valid && SkinRadius > 0.0f && length(t - PerSceneRows[0].xyz) < 3.0f)  // SkinRadius > 0: camera bound
+            // 0.6.39: hysteresis. In third person the player's gear (records 52813-52822, material 1645) stood right at 3.0 m
+            // from the camera and switched hit group 0 <-> 1 104 times in the 0.6.37 soak, its shadow popping each time. A
+            // record tagged last frame (LodPrev +20 bit 15) keeps the tag out to 3.6 m.
+            const bool hasPrev = (AlphaTest & 64u) != 0u && id < kLodRecords;
+            const uint pst = hasPrev ? LodPrev.Load(id * 32u + 20u) : 0u;
+            const float playerReach = (pst & 0x8000u) != 0u ? 3.6f : 3.0f;
+            if (valid && SkinRadius > 0.0f && length(t - PerSceneRows[0].xyz) < playerReach)  // SkinRadius > 0: camera bound
             {
                 for (uint i = 0; i < SkinSlotCount; ++i)
                 {
@@ -445,6 +488,8 @@ void main(uint3 tid : SV_DispatchThreadID)
                     }
                 }
             }
+            if (hasPrev && ((pst & 0x8000u) != 0u) != (hitGroup == 1u))
+                LodPrev.Store(id * 32u + 20u, (pst & ~0x8000u) | (hitGroup == 1u ? 0x8000u : 0u));
             // 0.2.3: distance culling (k bounds the half-extent; sqrt(3) k covers the box corners).
             if (valid && CullDistance > 0.0f && length(t - PerSceneRows[0].xyz) - k * 1.7320508f > CullDistance)
             {
@@ -500,13 +545,17 @@ void main(uint3 tid : SV_DispatchThreadID)
             // 17, 1496 tris) around a room. Every reflection ray hit it 0.2-0.4 m out (a noisy ceiling), and it cast sun
             // shadows 0.26 m above the floor. Family 12's real screens use content materials (72 and up).
             effect = effect || ((AlphaTest & 2u) && type == 12u && material >= 1u && material < 32u);
+            // 0.6.41: family 6 is traced by nothing. Every family 6 record in the soak logs is a never-drawn stand-in: quads
+            // 27-100 m across (materials 3, 4, 5) met in front of the real ground (43 and 201 sweep samples), sun pops, and
+            // a >150 m stand-in at Cydonia. 0.6.39's phantom route left the ones that partly lie on the ground.
+            effect = effect || ((AlphaTest & 2u) && type == 6u);
             // 0.5.216: sticky kind. A few family-12 objects' stable detail level itself switches material (7 <-> 84) every few
             // frames; a new kind (effect or not) now has to last kStickyFrames before it counts.
             if ((AlphaTest & 64u) != 0u && id < kLodRecords)
             {
                 const uint st = LodPrev.Load(id * 32u + 20u);
                 bool keep = (st & 2u) != 0u ? (st & 1u) != 0u : effect;
-                uint run = (st >> 8) & 0xFFu;
+                uint run = (st >> 8) & 0x1Fu;  // 0.6.27: 5 bits (bits 13-14: material verdict at entry)
                 if (effect != keep)
                 {
                     run = run + 1u;
@@ -516,7 +565,7 @@ void main(uint3 tid : SV_DispatchThreadID)
                 {
                     run = 0u;
                 }
-                LodPrev.Store(id * 32u + 20u, (keep ? 1u : 0u) | 2u | (run << 8));
+                LodPrev.Store(id * 32u + 20u, (st & 0xFFFFE0FCu) | (keep ? 1u : 0u) | 2u | (run << 8));  // 0.6.26: keep the scale hold bits; 0.6.27: and 13-15
                 effect = keep;
             }
             // 0.5.121: glowing cards and screens. Probe on the Jemison/MAST walkway: a long hard sun shadow came from two
@@ -525,6 +574,16 @@ void main(uint3 tid : SV_DispatchThreadID)
             glowCard = glass && Materials.Load(material * 288 + 16) != 0u;  // emission flags set
             screen = (AlphaTest & 2u) && type == 7u;
             fam12 = (AlphaTest & 2u) && type == 12u;
+            fam6 = (AlphaTest & 2u) && type == 6u;
+            // 0.6.41: a family 12 record at the camera (origin within 1.5 m) with a size over 30 m is garbage: records 53213
+            // (material 103) and 62660 (material 185), 0.8 m from the camera, read 30 m to 9.8 km across, changing every
+            // frame, and dropped in and out of the scene every 50-100 ms ("too big"): a giant object around the camera
+            // whenever it was in. Left out like an oversized instance.
+            if (fam12 && valid && length(t - PerSceneRows[0].xyz) < 1.5f && k * 1.7320508f > 30.0f)
+            {
+                valid = false;
+                why = 4u;
+            }
             // 0.5.228: water surfaces (family 12 built-in material 38: the 41.6 m water tiles, mesh 1928, on every soak log).
             // The game draws water in its own forward pass (no shadow, not in the G-buffer); as a solid RT object it shadowed
             // and darkened the lake bed's GI and reflections, and the phantom detector kept flipping it in and out (GI pops
@@ -597,10 +656,26 @@ void main(uint3 tid : SV_DispatchThreadID)
     // kept by GlassScoreUpdate): a new copy is solid from its first frame instead of turning solid a moment later.
     const uint mb = glass ? Lods.Load(id * 80) : 0u;  // entry 0's bucket, as the classification (0.5.221)
     const uint mkey = ((mb & 0x1Fu) << 15) | ((mb >> 13) & 0x7FFFu);
-    const bool drawnSolid = glass && (UseSolidBits & 1u) != 0u && id < (1u << 19) &&
-        ((((SolidBits.Load((id >> 5) * 4u) >> (id & 31u)) & 1u) != 0u) ||
-         ((((SolidBits.Load((1u << 19) / 8u + (mkey >> 5) * 4u) >> (mkey & 31u)) & 1u) != 0u) &&
-          (((SolidBits.Load((1u << 19) / 8u + 131072u + (id >> 5) * 4u) >> (id & 31u)) & 1u) == 0u)));  // 0.5.227: not a known see-through copy
+    const bool solidBound = glass && (UseSolidBits & 1u) != 0u && id < (1u << 19);
+    const bool recSolid = solidBound && ((SolidBits.Load((id >> 5) * 4u) >> (id & 31u)) & 1u) != 0u;
+    const bool knownSeeThrough = solidBound && ((SolidBits.Load((1u << 19) / 8u + 131072u + (id >> 5) * 4u) >> (id & 31u)) & 1u) != 0u;  // 0.5.227
+    bool matSolid = solidBound &&
+        ((SolidBits.Load((1u << 19) / 8u + (mkey >> 5) * 4u) >> (mkey & 31u)) & 1u) != 0u &&
+        ((SolidBits.Load((1u << 19) / 8u + 131072u + (1u << 19) / 8u + (mkey >> 5) * 4u) >> (mkey & 31u)) & 1u) == 0u;  // 0.6.16: not mixed
+    // 0.6.27: the material's verdict is taken once, when the copy enters the scene (LodPrev +20 bit 13 = taken, bit 14 = solid),
+    // and only the copy's own score changes it after that. The 0.6.25 soak: copies not scored yet (far or off screen) all
+    // followed their material's bit, so when it changed they switched together, e.g. 11 copies of material 162 34-312 m away
+    // turning solid in one frame, 8 of material 116 turning glass in another: ~110 such switches in 4 minutes, each moving
+    // GI, lamp light and reflections around those buildings. The bits clear when the object moves (the scene hold's place).
+    if (solidBound && (AlphaTest & 64u) != 0u && id < kLodRecords)
+    {
+        const uint st = LodPrev.Load(id * 32u + 20u);
+        if ((st & 0x2000u) == 0u)
+            LodPrev.Store(id * 32u + 20u, st | 0x2000u | (matSolid ? 0x4000u : 0u));
+        else
+            matSolid = (st & 0x4000u) != 0u;
+    }
+    const bool drawnSolid = recSolid || (matSolid && !knownSeeThrough);
     // 0.5.134: an object the game doesn't draw (phantom bit) gets mask 0x10: no shadow, reflection or GI ray traces it,
     // only the sun pass's phantom detector (mask 0x11), which clears the bit once the game draws it again.
     // 0.5.153: UsePhantomBits 2 = only family 12 objects (never-drawn panes in front of the Jemison window, materials 10,
@@ -610,11 +685,44 @@ void main(uint3 tid : SV_DispatchThreadID)
     // floor everywhere (visible 0, blocking 57-69 sun samples per probe grid), its front faces shadowed the floor in big
     // angular patches, and the floor's reflection rays hit it (HDR 0.08-0.10 vs the game's 0.6-0.7). The detector marks a
     // tile only where the camera keeps seeing it in front of what the game draws; tiles lying on the real ground stay.
-    const bool phantom = (UsePhantomBits == 1u || (UsePhantomBits == 2u && (fam12 || terrain))) && (hitGroup == 0u || hitGroup == 3u) && id < (1u << 19) &&
+    // 0.6.27: and giant blocks (hit group 3). 0.6.25 probes (lower New Atlantis area near (-700, 1700)): a 256 m distant-detail
+    // block (record 88920, mesh 19962, material 2428) lay 1.3-1.5 m above the ground the game draws, over most of the view.
+    // Sun rays already pass its back faces, but GI and reflection rays hit its top (the floor reflected it, GI bounced off
+    // it). Where the camera keeps meeting it in front of what the game draws, it is now taken out like a ground tile.
+    // 0.6.39: and family 6. Every family 6 record in the soak logs is a never-drawn stand-in: 2- and 4-triangle quads 27 and
+    // 98 m across met in front of what the game draws (201 sweep samples, 3 sun pops in the 0.6.37 soak), and a >150 m
+    // stand-in at Cydonia (0.5.188). A drawn one would be met at its drawn depth and stay.
+    // 0.6.37: and glass-tagged objects (material flags not plain solid). Two never-drawn ~16 m objects of material 314 (flags
+    // 0x13; instances 52920 and 54271, meshes 14917 and 871) floated 1-2.7 m above a New Atlantis floor. Having no glass
+    // coverage anywhere, they had scored "drawn solid" (mask 0x03): a big angular sun shadow around the player, lamp shadows,
+    // and a dark patch in the polished floor's reflection. The detector already counted them (visible 0, blocking 30-40
+    // samples per probe grid) but mode 2 couldn't take them out. A glass pane the game draws is met at its drawn depth.
+    const bool phantom = (UsePhantomBits == 1u || (UsePhantomBits == 2u && (fam12 || fam6 || terrain || hitGroup == 3u || glass))) && (hitGroup == 0u || hitGroup == 3u) && id < (1u << 19) &&
                          ((PhantomBits.Load((id >> 5) * 4u) >> (id & 31u)) & 1u) != 0u;
-    const uint mask = (AlphaTest & 2u) ? (effect ? 0x04u : water ? 0x40u : glowCard ? 0x10u : phantom ? 0x10u : window ? 0x20u : drawnSolid ? 0x03u : glass ? 0x02u : screen ? 0x08u : 0x01u) : 0xFFu;  // 0.2.44, 0.2.64 effects
+    // 0.6.29: a giant block (not a ground tile or family 12) taken out this way gets mask 0x80 instead: GI, reflection and
+    // lamp rays still skip it, but sun rays (mask 0x83) keep it as before 0.6.27. The 0.6.28 soak near (-710, 1690): sun
+    // pops 425 in 20 s vs 55 in 10 s on 0.6.25 with the camera still; probes showed 128 m blocks (records 32485, 32525,
+    // never drawn) shadowing the ground 3-11 m away. Each covers so much of the screen that the detector met it thousands
+    // of times a frame, so its bit flipped several times a frame and its shadow patches blinked.
+    const uint giantPhantom = (hitGroup == 3u && !terrain && !fam12) ? 0x80u : 0x10u;
+    const uint mask = (AlphaTest & 2u) ? (effect ? 0x04u : water ? 0x40u : glowCard ? 0x10u : phantom ? giantPhantom : window ? 0x20u : drawnSolid ? 0x03u : glass ? 0x02u : screen ? 0x08u : 0x01u) : 0xFFu;  // 0.2.44, 0.2.64 effects
     if ((AlphaTest & 32u) != 0u && rigidRec)
         JournalNote(id, t, k, jMesh + 1u, mask | (hitGroup << 8));  // 0.5.205: soak journal
+    // 0.5.271: firefight diagnostics. Robots in a fight slowed every ray pass 10-30x (soak 20.24 / 20.35); these leave a
+    // suspect out of the RT scene so the owner can watch the frame time change. Bit 7 (Alt+Numpad 6): every skinned copy
+    // (characters). Bit 8 (Alt+Numpad 9): every rigid object whose record sits within 64 records of a character copy
+    // (weapons, robot parts, and maybe the shots they spawn), at any distance.
+    if ((AlphaTest & 128u) != 0u && (hitGroup == 2u || (hitGroup == 1u && !rigidRec)))
+        return;
+    if ((AlphaTest & 256u) != 0u && rigidRec && hitGroup != 2u)
+    {
+        [loop] for (uint i = 0; i < SkinSlotCount; ++i)
+        {
+            const uint sid = SkinSlots.Load(i * 4);
+            if (sid < InstanceRecords && (sid > id ? sid - id : id - sid) <= 64u)
+                return;
+        }
+    }
     uint slot;
     Counter.InterlockedAdd(0, 1u, slot);
     if (slot >= Limit)

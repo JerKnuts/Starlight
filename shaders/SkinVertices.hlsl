@@ -47,6 +47,12 @@ static const uint  kFrozenFrames = 60;
 // 0.5.208: soak monitor: each slot's object-space bounds (cm, int) in two banks by frame parity, 32 B per slot:
 // stamp (Frame), min xyz, max xyz, count of non-finite positions. Thread 0 resets the other bank's entry for next frame.
 static const uint  kBoundsOff = 8192u + 128u * 176u + 128u * 32u;
+// 0.5.272: each slot's bind-pose bounds (cm, int), after the two bounds banks, also two banks by frame parity, 32 B per slot:
+// stamp, min xyz, max xyz, unused. CullStretched compares this frame's posed size with it (kBindOff in Blas.cpp).
+static const uint  kBindOff = kBoundsOff + 2u * 4096u;
+// 0.5.282: each slot's posed-box centre of its last frame (CullStretched), two banks by frame parity, 32 B per slot:
+// frame, instance, mesh, 0, centre xyz (m), 0.
+static const uint  kJumpOff = kBindOff + 2u * 4096u;
 static const float kFrozenRadius = 6.0f;
 
 static const uint kBindlessBase = 32768;
@@ -58,6 +64,7 @@ uint LoadU16(ByteAddressBuffer b, uint byteAddr)
 }
 
 float3 SkinVertex(uint v);
+float3 BindPosition(uint v, out bool preSkinned);
 
 [numthreads(64, 1, 1)]
 void main(uint3 tid : SV_DispatchThreadID)
@@ -118,6 +125,9 @@ void main(uint3 tid : SV_DispatchThreadID)
         const uint nb = kBoundsOff + ((Frame + 1u) & 1u) * 4096u + Slot * 32u;
         SlotState.Store4(nb, uint4(Frame + 1u, 0x7FFFFFFFu, 0x7FFFFFFFu, 0x7FFFFFFFu));
         SlotState.Store4(nb + 16u, uint4(0x80000000u, 0x80000000u, 0x80000000u, 0u));
+        const uint nbb = kBindOff + ((Frame + 1u) & 1u) * 4096u + Slot * 32u;  // 0.5.272
+        SlotState.Store4(nbb, uint4(Frame + 1u, 0x7FFFFFFFu, 0x7FFFFFFFu, 0x7FFFFFFFu));
+        SlotState.Store4(nbb + 16u, uint4(0x80000000u, 0x80000000u, 0x80000000u, 0u));
     }
     if (v >= VertexCount)
         return;
@@ -146,6 +156,22 @@ void main(uint3 tid : SV_DispatchThreadID)
         o = 0.0f.xxx;  // 0.5.215: never a NaN into a BLAS build
     }
     Out.Store3(v * 12, asuint(o));
+    if (!frozen && GuardOn != 0u)  // 0.5.272: bind-pose bounds (for the exploded-copy check in CullStretched)
+    {
+        bool pre;
+        const float3 bp = BindPosition(v, pre);
+        if (all(isfinite(bp)))
+        {
+            const uint bb = kBindOff + (Frame & 1u) * 4096u + Slot * 32u;
+            const int3 qb = int3(clamp(bp * 100.0f, -2.0e9f, 2.0e9f));
+            SlotState.InterlockedMin(bb + 4u, qb.x);
+            SlotState.InterlockedMin(bb + 8u, qb.y);
+            SlotState.InterlockedMin(bb + 12u, qb.z);
+            SlotState.InterlockedMax(bb + 16u, qb.x);
+            SlotState.InterlockedMax(bb + 20u, qb.y);
+            SlotState.InterlockedMax(bb + 24u, qb.z);
+        }
+    }
     if (!frozen)  // 0.5.208
     {
         const uint b = kBoundsOff + (Frame & 1u) * 4096u + Slot * 32u;
@@ -231,4 +257,164 @@ float3 SkinVertex(uint v)
     if (!all(isfinite(o)) || dot(o, o) > 50.0f * 50.0f)
         o = 0.0f;
     return o;
+}
+
+// 0.5.270: the same bind-pose position SkinVertex starts from (before the bones). preSkinned = the copy takes the game's own
+// skinned output (nothing to compare against).
+float3 BindPosition(uint v, out bool preSkinned)
+{
+    const uint mb = Mesh * 52;
+    const bool fromLod = Lods.Load(Instance * 80 + 4) == Mesh;
+    const uint posHandle = fromLod ? Lods.Load(Instance * 80 + 8) : Meshes.Load(mb);
+    const bool x2 = (posHandle & 0x40000000u) != 0;
+    preSkinned = fromLod && x2;
+    float scale = asfloat(Meshes.Load(mb + 48)) * (x2 ? 2.0f : 1.0f);
+    if (!isfinite(scale) || abs(scale) > 1.0e3f)
+        scale = 0.0f;
+    ByteAddressBuffer vb = ResourceDescriptorHeap[kBindlessBase + (posHandle & 0x3FFFu)];
+    const uint a = ((posHandle >> 6) & 0xFFFF00u) + v * 6;
+    return float3(int(LoadU16(vb, a) << 16) >> 16, int(LoadU16(vb, a + 2) << 16) >> 16, int(LoadU16(vb, a + 4) << 16) >> 16) * scale;
+}
+
+// 0.5.270: stretched-triangle guard, one thread per triangle, run after main() for the same slot. In a firefight with robots
+// the copies of their broken-off parts "exploded" (soak 2026-12-03 20.24: parts usually 0.2-0.7 m across spanning 4-24 m):
+// some vertices followed bones the game no longer updates, so thousands of long thin triangles crossed the room. Every ray
+// that passed near them (reflections, GI, lamps, even the one plain ray of the guides pass: 0.5 -> 33 ms) had to test them:
+// RT went from 17 ms to 400 ms a frame. The vertex box guard didn't catch them (they stayed inside their mesh's bind-pose
+// box). Bones move limbs but don't stretch them: a triangle with an edge more than twice its rest length plus 0.5 m is
+// garbage, and is collapsed onto its first vertex (a degenerate triangle is skipped by the BLAS build and by rays).
+static const float kMaxJump = 0.6f;  // 0.5.282: m a part's box centre may move per frame
+static const float kMaxDisplace = 2.5f;  // 0.5.281: m a vertex may move from its bind-pose position
+static const float kAwayMargin = 1.0f;  // 0.5.280: m a copy may reach outside its learned box before it's left out
+[numthreads(64, 1, 1)]
+void CullStretched(uint3 tid : SV_DispatchThreadID)
+{
+    const uint tri = tid.x;
+    if (tri >= IndexCount / 3u || GuardOn == 0u)
+        return;
+    // 0.5.282: a part that jumps. The 0.5.281 log's far hits: robot parts 0.45-0.8 m big whose position, over 10 frames,
+    // spread across a 4 x 4 x 4 m area around the body, so their learned "normal area" (0.5.280) was that whole area, and
+    // they sat less than 2.5 m from their rest pose (0.5.281) at any moment. A body part's box can't move metres between
+    // two frames in object space (the character walking or turning moves the instance, not the copy): its centre moving
+    // more than kMaxJump per frame since the last one we saw means wrong bones. Left out like an exploded copy (and held).
+    bool jumped = false;
+    {
+        const uint b = kBoundsOff + (Frame & 1u) * 4096u + Slot * 32u;
+        const int4 pa = asint(SlotState.Load4(b)), pb = asint(SlotState.Load4(b + 16u));
+        if (pa.x == int(Frame) && pa.y <= pb.x)
+        {
+            const float3 c = (float3(pa.yzw) + float3(pb.xyz)) * 0.005f;
+            const uint4 l0 = SlotState.Load4(kJumpOff + ((Frame + 1u) & 1u) * 4096u + Slot * 32u);
+            const float3 lc = asfloat(SlotState.Load3(kJumpOff + ((Frame + 1u) & 1u) * 4096u + Slot * 32u + 16u));
+            const uint gap = Frame - l0.x;  // frames since that record (copies aren't always rebuilt every frame)
+            if (l0.y == Instance && l0.z == Mesh && gap >= 1u && gap <= 3u && all(isfinite(lc)))
+                jumped = length(c - lc) > kMaxJump * float(gap);
+            if (tri == 0u)
+            {
+                SlotState.Store4(kJumpOff + (Frame & 1u) * 4096u + Slot * 32u, uint4(Frame, Instance, Mesh, jumped ? 1u : 0u));
+                SlotState.Store4(kJumpOff + (Frame & 1u) * 4096u + Slot * 32u + 16u, uint4(asuint(c), 0u));
+            }
+        }
+    }
+    const uint3 idx = OutIndices.Load3(tri * 12u);
+    bool preSkinned;
+    const float3 b0 = BindPosition(idx.x, preSkinned);
+    if (preSkinned)
+        return;
+    if (jumped)
+    {
+        OutIndices.Store3(tri * 12u, uint3(0u, 0u, 0u));
+        if (tri == 0u)
+            SlotState.Store(kBindOff + (Frame & 1u) * 4096u + Slot * 32u + 28u, 1u);  // caught: the CPU holds it out ~0.5 s
+        return;
+    }
+    // 0.5.276: a copy caught in the last ~0.5 s stays out (GuardMinY = 1, set on the CPU): the owner's recording (one robot,
+    // shot at) showed the broken shadow lasting several frames, and frames between catches that passed the tests showed it.
+    if (GuardMinY > 0.5f)
+    {
+        OutIndices.Store3(tri * 12u, uint3(0u, 0u, 0u));
+        if (tri == 0u)  // 2 = held out: the CPU doesn't learn from it, and (unlike 1 = caught) it doesn't renew the hold
+            SlotState.Store(kBindOff + (Frame & 1u) * 4096u + Slot * 32u + 28u, 2u);
+        return;
+    }
+    // 0.5.272: the whole copy, when its posed size this frame is far beyond its bind-pose size. 0.5.270/0.5.271 fights
+    // (soak 20.46): robot copies "exploded" dozens of times a second, pieces usually 0.1-0.7 m spread over 2-10 m (once 48 m)
+    // as scattered islands, with no single stretched edge for the check below to catch. Owner: the robots' shadows got huge
+    // and freaked out while the game slowed down; with characters left out of RT (Alt+Numpad 6) the frame time stayed flat.
+    // A posed copy more than 1.5x its bind-pose extent + 0.75 m (on its longest axis) is left out for this frame: every
+    // triangle collapses. Bounds are complete here (UAV barrier after main()). A frozen copy writes no bounds: skipped.
+    {
+        const uint b = kBoundsOff + (Frame & 1u) * 4096u + Slot * 32u;
+        const uint bb = kBindOff + (Frame & 1u) * 4096u + Slot * 32u;
+        const int4 pa = asint(SlotState.Load4(b)), pb = asint(SlotState.Load4(b + 16u));
+        const int4 ba = asint(SlotState.Load4(bb)), bz = asint(SlotState.Load4(bb + 16u));
+        if (pa.x == int(Frame) && ba.x == int(Frame) && pa.y <= pb.x && ba.y <= bz.x)
+        {
+            const float posed = float(max(pb.x - pa.y, max(pb.y - pa.z, pb.z - pa.w))) * 0.01f;
+            const float rest = float(max(bz.x - ba.y, max(bz.y - ba.z, bz.z - ba.w))) * 0.01f;
+            // 0.5.273: garbage positions. The 0.5.272 fight (soak 21.05) showed the exploded robot copies' bind-pose boxes were
+            // exactly 2, 4 or 8 m cubes for parts usually 0.1-0.8 m: every axis filled the whole int16 range (+-32767 x scale),
+            // i.e. the position stream held random numbers (a buffer the game freed or reused once the robot broke apart).
+            // Random positions make a cube of random triangles: the worst case for ray traversal, and the exploding shadow.
+            // A real mesh reaches the end of the range on one axis at most, not on all six faces.
+            const uint mbk = Mesh * 52;
+            const uint ph = Lods.Load(Instance * 80 + 4) == Mesh ? Lods.Load(Instance * 80 + 8) : Meshes.Load(mbk);
+            const float range = abs(asfloat(Meshes.Load(mbk + 48))) * (((ph & 0x40000000u) != 0u) ? 2.0f : 1.0f) * 32767.0f * 100.0f;  // cm
+            // 0.5.274: 50% (was 85%). The 0.5.273 fight (soak 21.09): 44 garbage copies left out, but others with bind boxes of
+            // 1.9-7.6 m (usual 0.1-1.3 m, posed the same size) were kept: their random data didn't reach 85% of the range on
+            // every face. A real part sits away from its mesh's origin on at least one axis (a body stands on it; an arm
+            // or a plate hangs off the torso), so half the range in all six directions is still never a real mesh.
+            const float edge = range * 0.5f;
+            const bool garbage = isfinite(range) && range > 1.0f &&
+                float(ba.y) < -edge && float(ba.z) < -edge && float(ba.w) < -edge &&
+                float(bz.x) > edge && float(bz.y) > edge && float(bz.z) > edge;
+            // 0.5.275: + far over the copy's own normal size, learned on the CPU from its good frames (GuardMinX, 0 = not yet).
+            // The 0.5.274 fight (soak 21.14) still let ~60 exploded copies through: parts usually 0.0-0.7 m posed at 2-17 m with
+            // bind boxes the same size but not filling the range (wrong data rather than random), so neither test above saw them.
+            const bool overNormal = GuardMinX > 0.0f && posed > GuardMinX * 2.0f + 0.75f;
+            // 0.5.280: pieces thrown away from the body. The 0.5.279 log ([charshadow], fight at 22:05): while the robots were
+            // shot, up to two thirds of the pixels their copies shadowed were hit 2-4+ m outside a 2 m column on the copy's
+            // feet (samples 5.3 m sideways, 4.5 m up). A piece moved by a wrong bone keeps its size, so the size tests above
+            // let it through. Object space has the character's feet at the origin.
+            //  - learned: where this copy's parts normally sit (GuardMinZ..GuardMaxZ: its usual box, int16 cm pairs, learned on
+            //    the CPU from good frames; asuint(GuardMaxZ) bit 0 = learned). More than kAwayMargin outside it: left out.
+            //  - not learned yet, and a character-sized part (bind-pose size up to 2.5 m): outside a column 3 m to each side
+            //    and from 1.5 m below the feet to 5 m above them: left out.
+            const float3 pmn = float3(pa.yzw) * 0.01f, pmx = float3(pb.xyz) * 0.01f;
+            bool away = false;
+            if ((asuint(GuardMaxZ) & 1u) != 0u)
+            {
+                const uint u0 = asuint(GuardMinZ), u1 = asuint(GuardMaxX), u2 = asuint(GuardMaxY);
+                const float3 lmn = float3(int(u0 << 16) >> 16, int(u0) >> 16, int(u1 << 16) >> 16) * 0.01f;
+                const float3 lmx = float3(int(u1) >> 16, int(u2 << 16) >> 16, int(u2) >> 16) * 0.01f;
+                const float margin = max(kAwayMargin, 0.5f * max(lmx.x - lmn.x, max(lmx.y - lmn.y, lmx.z - lmn.z)));
+                away = any(pmn < lmn - margin) || any(pmx > lmx + margin);
+            }
+            else if (rest <= 2.5f)
+            {
+                away = max(max(abs(pmn.x), abs(pmx.x)), max(abs(pmn.y), abs(pmx.y))) > 3.0f || pmn.z < -1.5f || pmx.z > 5.0f;
+            }
+            if (garbage || overNormal || away || posed > rest * 1.5f + 0.75f)
+            {
+                OutIndices.Store3(tri * 12u, uint3(0u, 0u, 0u));
+                if (tri == 0u)
+                    SlotState.Store(bb + 28u, 1u);  // "copy left out this frame" for the soak monitor
+                return;
+            }
+        }
+    }
+    const float3 b1 = BindPosition(idx.y, preSkinned), b2 = BindPosition(idx.z, preSkinned);
+    const float3 p0 = asfloat(Out.Load3(idx.x * 12u)), p1 = asfloat(Out.Load3(idx.y * 12u)), p2 = asfloat(Out.Load3(idx.z * 12u));
+    const float3 rest = float3(length(b1 - b0), length(b2 - b1), length(b0 - b2));
+    const float3 now = float3(length(p1 - p0), length(p2 - p1), length(p0 - p2));
+    // 0.5.281: a vertex far from its own bind-pose position. The 0.5.280 fight still showed pieces 2-4 m off the body (up
+    // to half the shadow): copies that joined mid-fight learned their usual box while already broken. No learning here:
+    // in object space (feet at the origin) bones turn limbs about the body, so a vertex moves at most ~2 m from where the
+    // bind pose has it (an arm swung all the way round); a piece thrown off the body moves further.
+    const float disp = max(length(p0 - b0), max(length(p1 - b1), length(p2 - b2)));
+    if (all(now <= rest * 2.0f + 0.5f) && !(disp > kMaxDisplace))
+        return;
+    OutIndices.Store2(tri * 12u + 4u, uint2(idx.x, idx.x));
+    // counted with the vertex guard's (high half of the bounds entry's last dword): the soak monitor's "the guard acted"
+    SlotState.InterlockedAdd(kBoundsOff + (Frame & 1u) * 4096u + Slot * 32u + 28u, 0x10000u);
 }

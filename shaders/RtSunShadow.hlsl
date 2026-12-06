@@ -9,7 +9,7 @@ RaytracingAccelerationStructure Scene : register(t0, space1);  // our TLAS (root
 // 0.2.44 tagged glass/effects as mask 0x02; 0.2.50: sun shadows hit everything again (only reflections skip 0x02).
 // 0.5.60: except effect volumes (mask 0x04: LOD dword 0 = material 0, haze/smoke boxes and other invisible effect meshes,
 // 16 m boxes over the Jemison plaza): they cast big solid sun shadows on open walkways where nothing visible stood.
-static const uint kSolidMask = 0x03u;
+static const uint kSolidMask = 0x83u;  // 0.6.29: + 0x80, giant blocks the phantom detector took out (GI and reflections only)
 Texture2D<float>                Depth : register(t0);          // engine depth (blur table +0)
 RWTexture2D<unorm float>        Mask  : register(u0);          // engine contact shadow mask (blur table +2)
 // 0.1.23: alpha test. Scene records (root SRVs) plus bindless engine streams and textures (SM 6.6 heap).
@@ -26,6 +26,10 @@ RWByteAddressBuffer             Vis         : register(u1, space1);
 // 0.5.134: phantom detector. [0, 64 KB): 1 bit per instance record, "the game doesn't draw it" (read by the TLAS build:
 // such objects get mask 0x10, traced by nothing but this detector). [64 KB, +4 B per record): phantom samples in a row.
 RWByteAddressBuffer             Phantom     : register(u2, space1);
+// 0.6.25: sun shadow history (Denoise). [0, 512): two 256 B camera headers (row 0, rows 5..8: last frame's camera and
+// view-projection), one per frame parity; [512, ...): two planes of Extent.x x Extent.y x 8 B: half visibility, float
+// distance from the camera (<= 0: sky / none).
+RWByteAddressBuffer             SunHist     : register(u3, space1);
 
 cbuffer PerScene : register(b0)
 {
@@ -54,6 +58,8 @@ cbuffer Params : register(b2)
     uint   Frame;         // 0.1.30: frame counter (rotates the sampling pattern)
     uint   SoftFlags;     // 0.1.30: bit 0 = soft shadows (pass 1 writes Vis, pass 2 writes Mask); bits 8..15 = max blur radius px;
                           // 0.2.2: bits 16..19 = soft trace scale (2 = one sample per 2x2 pixels)
+    float  DepthScale;    // 0.6.19: depth point x this = our RT copy's surface (the depth buffer reads ~1% too far)
+    float  TemporalBlend; // 0.6.25: weight of this frame in the sun shadow history (0 = no history); SoftFlags bit 29 = history usable
 };
 
 #define RT_RIGID_LOD1 ((AlphaFlags >> 9) & 1u)  // 0.5.184
@@ -93,6 +99,20 @@ static uint g_shellInst = 0xFFFFFFFFu;
 static bool g_pixelOnChar = false;
 // 0.5.243: the object the camera ray hit at this pixel (the shaded surface itself), or 0xFFFFFFFF.
 static uint g_pixelInst = 0xFFFFFFFFu;
+// 0.6.24: the shaded object's placement (object-to-world). Objects are built from several parts (separate instances with
+// the same placement): a crate's frame and its panels. Where two parts meet or overlap, the camera ray picked one or the
+// other from frame to frame (DLSS jitter), and the contact shadow took the other part, 1 cm away, as a blocker: the seam
+// shadow blinked (owner probes 02:36, instances 30877 / 30874, identical placement, sun ray "blocked 0.01 m from the
+// surface"). The contact shadow now skips every part with the shaded object's placement.
+static float3x4 g_pixelXf = (float3x4)0;
+static bool g_pixelXfValid = false;
+bool SamePlacement(float3x4 m)
+{
+    if (!g_pixelXfValid)
+        return false;
+    const float3x4 d = abs(m - g_pixelXf);
+    return dot(d[0] + d[1] + d[2], 1.0f.xxxx) < 1e-3f;
+}
 
 // 0.5.242: contact shadow from characters. The sun ray starts BiasBase (0.1 m) toward the sun from the ground, and skips
 // characters within kCharSelf 0.2 m of its start (so a character doesn't speckle its own body): together they cut the
@@ -145,7 +165,7 @@ bool ContactShadow(float3 pw, float3 dir, float viewDist)
         if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
             continue;
         const uint hg = q.CandidateInstanceContributionToHitGroupIndex();
-        if (hg == 1u || hg == 3u || q.CandidateInstanceID() == g_pixelInst)
+        if (hg == 1u || hg == 3u || q.CandidateInstanceID() == g_pixelInst || SamePlacement(q.CandidateObjectToWorld3x4()))
             continue;
         if (++c > 16)
         {
@@ -159,7 +179,7 @@ bool ContactShadow(float3 pw, float3 dir, float viewDist)
     if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
         return false;
     const uint hg = q.CommittedInstanceContributionToHitGroupIndex();
-    return q.CommittedInstanceID() != g_pixelInst && hg != 1u && hg != 3u;
+    return q.CommittedInstanceID() != g_pixelInst && hg != 1u && hg != 3u && !SamePlacement(q.CommittedObjectToWorld3x4());
 }
 
 float3 ShadowRayOrigin(float3 posRel, float viewDist, float3 toSun, out bool fromTlas)
@@ -167,6 +187,7 @@ float3 ShadowRayOrigin(float3 posRel, float viewDist, float3 toSun, out bool fro
     g_shellInst = 0xFFFFFFFFu;
     g_pixelOnChar = false;
     g_pixelInst = 0xFFFFFFFFu;
+    g_pixelXfValid = false;
     const float3 cam = PerSceneRows[0].xyz;
     const float3 dir = posRel / viewDist;
     // 0.5.176: search only around the depth distance, and skip plain glass (mask 0x02: the game doesn't write it to depth).
@@ -209,14 +230,19 @@ float3 ShadowRayOrigin(float3 posRel, float viewDist, float3 toSun, out bool fro
     {
         const float t = pq.CommittedRayT();
         g_pixelOnChar = pq.CommittedInstanceContributionToHitGroupIndex() == 2u;  // 0.5.242
-        if (abs(t - viewDist) < tol) g_pixelInst = pq.CommittedInstanceID();  // 0.5.243
+        if (abs(t - viewDist) < tol)
+        {
+            g_pixelInst = pq.CommittedInstanceID();  // 0.5.243
+            g_pixelXf = pq.CommittedObjectToWorld3x4();  // 0.6.24
+            g_pixelXfValid = true;
+        }
         // 0.5.179: hit clearly in front of the depth point: the depth point is inside this object.
         if (t < viewDist - (0.02f + viewDist * 0.002f))
             g_shellInst = pq.CommittedInstanceID();
         if (SoftFlags & (1u << 28))
         {
             fromTlas = false;  // 0.5.177: start at the depth point (default since 0.5.178)
-            return cam + posRel + toSun * (BiasBase + viewDist * BiasPerUnit);
+            return cam + posRel * DepthScale + toSun * (BiasBase + viewDist * BiasPerUnit);  // 0.6.19: x DepthScale
         }
         if (abs(t - viewDist) < tol)
         {
@@ -225,7 +251,7 @@ float3 ShadowRayOrigin(float3 posRel, float viewDist, float3 toSun, out bool fro
         }
     }
     fromTlas = false;
-    return cam + posRel + toSun * (BiasBase + viewDist * BiasPerUnit);
+    return cam + posRel * DepthScale + toSun * (BiasBase + viewDist * BiasPerUnit);  // 0.6.19: x DepthScale
 }
 
 // ---- 0.1.30 soft shadows ----
@@ -371,7 +397,7 @@ void PhantomSample(uint2 q, uint2 p, uint2 size, uint2 depthSize, float3 posRel,
     r.TMin = 0.05f;
     r.TMax = viewDist * 1.05f + 0.5f;
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> dq;
-    dq.TraceRayInline(Scene, (AlphaFlags & 1u) ? RAY_FLAG_NONE : RAY_FLAG_FORCE_OPAQUE, 0x11u, r);
+    dq.TraceRayInline(Scene, (AlphaFlags & 1u) ? RAY_FLAG_NONE : RAY_FLAG_FORCE_OPAQUE, 0x91u, r);  // 0.6.29: + 0x80 (giant phantoms)
     uint cands = 0;
     while (dq.Proceed())
     {
@@ -395,6 +421,39 @@ void PhantomSample(uint2 q, uint2 p, uint2 size, uint2 depthSize, float3 posRel,
         return;  // characters and the player: their copies lag the game's pose
     const float t = dq.CommittedRayT();
     const uint word = (inst >> 5) * 4u, bit = 1u << (inst & 31u), ca = 65536u + inst * 4u;
+    // 0.6.29: giant blocks and ground tiles (hit group 3) cover much of the screen and get thousands of samples a frame:
+    // the +1/-2 count crossed 16 and 0 several times a frame and the bit flickered. Their count moves once per frame (the
+    // first sample of the frame; the frame number sits above the count, bits 8-31), so the 2/3 rule works over frames.
+    // 0.6.39: every object now, not only hit group 3. 0.6.37 let the detector take out glass-tagged objects, and a 28 m one
+    // (record 58188, material 555, 55-60 m away) met hundreds of samples a frame and switched 0x10 <-> 0x03 every 0.1-0.2 s.
+    if (true)
+    {
+        const bool seen = abs(t - viewDist) < max(0.15f, viewDist * 0.05f);
+        if (!seen)
+        {
+            if (t >= viewDist * 0.9f - 0.25f)
+                return;
+            const int o3[4][2] = { { 3, 0 }, { -3, 0 }, { 0, 3 }, { 0, -3 } };
+            [unroll] for (uint k3 = 0; k3 < 4; ++k3)
+                if (ViewDistAt(int2(p) + int2(o3[k3][0], o3[k3][1]), size, depthSize) < (t + max(0.15f, t * 0.05f)) / 0.9f + 0.25f)
+                    return;
+        }
+        const uint stamp = ((Frame & 0xFFFFFFu) | 1u) << 8;  // never 0, so a fresh counter takes its first sample
+        const uint cur = Phantom.Load(ca);
+        if ((cur & 0xFFFFFF00u) == stamp)
+            return;
+        uint n = cur & 0xFFu;
+        n = seen ? (n > 2u ? n - 2u : 0u) : min(n + 1u, 32u);
+        uint orig;
+        Phantom.InterlockedCompareExchange(ca, cur, stamp | n, orig);
+        if (orig != cur)
+            return;
+        if (n == 0u)
+            Phantom.InterlockedAnd(word, ~bit);
+        else if (n >= 16u)
+            Phantom.InterlockedOr(word, bit);
+        return;
+    }
     // 0.5.139: hysteresis. A phantom sample adds 1 (up to 32), a visible one takes 2 off; the bit sets at 16 and clears
     // only at 0. Was: one visible sample reset everything. Roof glass panes over the New Atlantis spaceport (family 13,
     // 16 triangles, not tagged as glass) are seen through almost everywhere (phantom), but where a pane lies on its frame
@@ -404,7 +463,7 @@ void PhantomSample(uint2 q, uint2 p, uint2 size, uint2 depthSize, float3 posRel,
     {
         uint prev;
         Phantom.InterlockedAdd(ca, 0xFFFFFFFEu, prev);  // -2
-        if (prev <= 2u || prev >= 0x80000000u)
+        if (prev <= 2u || prev >= 256u)  // 0.6.29: or a giant's stamped count
         {
             Phantom.Store(ca, 0u);
             Phantom.InterlockedAnd(word, ~bit);
@@ -423,6 +482,11 @@ void PhantomSample(uint2 q, uint2 p, uint2 size, uint2 depthSize, float3 posRel,
                 return;
         uint prev;
         Phantom.InterlockedAdd(ca, 1u, prev);
+        if (prev >= 256u)
+        {
+            Phantom.Store(ca, 1u);  // 0.6.29: a giant's stamped count (record reused): start over
+            return;
+        }
         if (prev >= 32u && prev < 0x80000000u)
             Phantom.InterlockedAdd(ca, 0xFFFFFFFFu);  // cap at 32
         if (prev + 1u >= 16u && prev < 0x80000000u)
@@ -518,8 +582,9 @@ void main(uint3 tid : SV_DispatchThreadID)
     }
 
     // 0.5.242: contact shadow at characters' feet (see CharContactShadow), not on the characters themselves.
-    const bool charContact = !g_pixelOnChar && (CharContactShadow(PerSceneRows[0].xyz + posRel, toSun, viewDist) ||
-                                                ContactShadow(PerSceneRows[0].xyz + posRel, toSun, viewDist));  // 0.5.243
+    // 0.6.19: from the depth point x DepthScale (on our copy, not ~1% inside it)
+    const bool charContact = !g_pixelOnChar && (CharContactShadow(PerSceneRows[0].xyz + posRel * DepthScale, toSun, viewDist) ||
+                                                ContactShadow(PerSceneRows[0].xyz + posRel * DepthScale, toSun, viewDist));  // 0.5.243
     if (!soft)
     {
         float t;
@@ -536,7 +601,33 @@ void main(uint3 tid : SV_DispatchThreadID)
     const float noise = InterleavedGradientNoise(float2(p));
     const uint rays = clamp(Rays, 1u, 16u);
     float lit = 0.0f, blockerSum = 0.0f, blockers = 0.0f;
-    for (uint i = 0; i < rays; ++i)
+    // 0.6.40: performance. Two rays to opposite edges of the sun's disc first; when they agree, the pixel is fully lit or
+    // fully shadowed and the rest would only repeat it. Only penumbra pixels (they disagree) trace the full set. New
+    // Atlantis plaza on Ultra (8 rays, full resolution): the sun pass took 5.8 ms of a 43 ms frame.
+    bool settled = false;
+    if (rays >= 4u)
+    {
+        float tp[2];
+        bool bp[2];
+        [unroll] for (uint k = 0; k < 2; ++k)
+        {
+            const float phi = noise * 6.28318531f + float(k) * 3.14159265f;
+            const float2 d = float2(cos(phi), sin(phi)) * 0.9f * SunTanRadius;
+            bp[k] = TraceSun(origin, normalize(toSun + tangent * d.x + bitangent * d.y), selfGap, tp[k]);
+        }
+        if (bp[0] == bp[1])
+        {
+            settled = true;
+            if (bp[0])
+            {
+                blockerSum = (tp[0] + tp[1]) * 0.5f * float(rays);
+                blockers = float(rays);
+            }
+            else
+                lit = float(rays);
+        }
+    }
+    for (uint i = 0; i < rays && !settled; ++i)
     {
         // Vogel (golden-angle) disc, rotated by the per-pixel noise.
         const float r = sqrt((i + 0.5f) / rays);
@@ -595,12 +686,23 @@ void Denoise(uint3 tid : SV_DispatchThreadID)
         return;
     if (Mode == 3 && p.x >= int(size.x) / 2)
         return;
+    if (TemporalBlend > 0.0f && all(p == int2(0, 0)))  // 0.6.25: this frame's camera, for next frame's history lookup
+    {
+        const uint wHead0 = (Frame & 1u) * 256u;
+        SunHist.Store4(wHead0, asuint(PerSceneRows[0]));
+        [unroll] for (uint r9 = 0; r9 < 4; ++r9)
+            SunHist.Store4(wHead0 + 16u + r9 * 16u, asuint(PerSceneRows[5 + r9]));
+    }
 
     // 0.2.2: this pixel's own depth (pass 1 may have traced at lower resolution).
     const float2 uv = (float2(p) + 0.5f) / float2(size);
     const float depth = Depth[min(uint2(uv * float2(depthSize)), depthSize - 1)];
     if (depth <= 0.0f)
+    {
+        if (TemporalBlend > 0.0f)  // 0.6.25: no history here
+            SunHist.Store2(512u + (Frame & 1u) * (Extent.x * Extent.y * 8u) + (uint(p.y) * Extent.x + uint(p.x)) * 8u, uint2(0u, 0u));
         return;  // sky
+    }
     const float2 ndc0 = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
     const float4 h = ndc0.x * PerSceneRows[13] + ndc0.y * PerSceneRows[14] + depth * PerSceneRows[15] + PerSceneRows[16];
     const float dist = length(h.xyz / h.w);
@@ -630,6 +732,18 @@ void Denoise(uint3 tid : SV_DispatchThreadID)
         if (s.vis < 1.0f && diff < dist * 0.05f + 0.1f) { bSum += s.blocker; bN += 1.0f; }
     }
     float result = w0 > 1e-4f ? vis0 / w0 : bestVis;
+    // 0.6.25: the range of this frame's samples on this surface (3x3 low-resolution), for the history clamp below.
+    float vmin = result, vmax = result;
+    [unroll] for (int ny = -1; ny <= 1; ++ny)
+    [unroll] for (int nx = -1; nx <= 1; ++nx)
+    {
+        const VisSample s = LoadVis(base + int2(nx, ny), lowSize);
+        if (s.blocker >= 0.0f && abs(s.dist - dist) < dist * 0.05f + 0.1f)
+        {
+            vmin = min(vmin, s.vis);
+            vmax = max(vmax, s.vis);
+        }
+    }
 
     const float maxRadius = float(max((SoftFlags >> 8) & 0xFFu, 1u));  // full-resolution pixels
     // World size of one full-resolution pixel at this distance: the angle between neighbouring view rays.
@@ -667,6 +781,65 @@ void Denoise(uint3 tid : SV_DispatchThreadID)
             }
             result = sum / wsum;
         }
+    }
+    // 0.6.25: temporal filter. The sun shadow kept no history: each frame stood alone. Distant trees (owner probes, New
+    // Atlantis plaza, ~45 m) have leaves smaller than a pixel, so with the DLSS jitter a pixel saw leaf or background from
+    // frame to frame and its shadow followed: ~90 sun shadow pops and blinks in a few minutes with a still camera. Each
+    // pixel now finds where it was last frame and averages the history samples around that spot (3x3) that lie at the
+    // same distance (so a pixel that flips between leaf and background still finds its own kind), clamps that to the
+    // range of this frame's nearby samples (a real change, e.g. a moving shadow, comes through at once) and blends.
+    if (TemporalBlend > 0.0f && Mode != 3)
+    {
+        const uint planeBytes = Extent.x * Extent.y * 8u;
+        const uint par = Frame & 1u;
+        const uint rHead = (par ^ 1u) * 256u;
+        const uint wPlane = 512u + par * planeBytes, rPlane = 512u + (par ^ 1u) * planeBytes;
+        const float3 posRel = h.xyz / h.w * DepthScale;
+        const float myDist = length(posRel);
+        float hsum = 0.0f, hw = 0.0f, hraw = 0.0f;
+        const float cur = result;  // 0.6.31: this frame's value before the history, kept for next frame's clamp
+        if (SoftFlags & (1u << 29))
+        {
+            const float3 pr = PerSceneRows[0].xyz + posRel - asfloat(SunHist.Load3(rHead));
+            const float4 clip = pr.x * asfloat(SunHist.Load4(rHead + 16u)) + pr.y * asfloat(SunHist.Load4(rHead + 32u)) +
+                                pr.z * asfloat(SunHist.Load4(rHead + 48u)) + asfloat(SunHist.Load4(rHead + 64u));
+            if (clip.w > 1e-4f)
+            {
+                const float2 uvp = float2(clip.x / clip.w * 0.5f + 0.5f, 0.5f - clip.y / clip.w * 0.5f);
+                if (all(uvp >= 0.0f) && all(uvp < 1.0f))
+                {
+                    const float want = length(pr);
+                    const float tol = want * 0.02f + 0.05f;
+                    const int2 c = int2(uvp * float2(size));
+                    [unroll] for (int hy = -1; hy <= 1; ++hy)
+                    [unroll] for (int hx = -1; hx <= 1; ++hx)
+                    {
+                        const int2 q = clamp(c + int2(hx, hy), int2(0, 0), int2(size) - 1);
+                        const uint2 e = SunHist.Load2(rPlane + (uint(q.y) * Extent.x + uint(q.x)) * 8u);
+                        const float hd = asfloat(e.y);
+                        if (hd > 0.0f && abs(hd - want) < tol)
+                        {
+                            const float w = (hx == 0 && hy == 0) ? 2.0f : 1.0f;
+                            hsum += f16tof32(e.x & 0xFFFFu) * w;
+                            hraw += f16tof32(e.x >> 16) * w;
+                            hw += w;
+                        }
+                    }
+                }
+            }
+        }
+        if (hw > 0.0f)
+        {
+            // 0.6.31: the clamp range also covers last frame's own samples (before its history). A blocker that drops out
+            // for one frame no longer resets the history: owner probes (0.6.30, the planter wall under the big New Atlantis
+            // tree, 17-22 m) saw the canopy's shadow blink there with a still camera, the soak logged 5-tile blinks 34-66% deep
+            // every ~1 s with no scene change. A one-frame change now shows at TemporalBlend (20%); one that lasts two frames
+            // comes through in full on the second.
+            const float pr0 = hraw / hw;
+            const float hist = clamp(hsum / hw, min(vmin, pr0) - 0.05f, max(vmax, pr0) + 0.05f);
+            result = saturate(lerp(hist, result, TemporalBlend));
+        }
+        SunHist.Store2(wPlane + (uint(p.y) * Extent.x + uint(p.x)) * 8u, uint2(f32tof16(result) | (f32tof16(cur) << 16), asuint(myDist)));  // 0.6.31: + raw value
     }
     Mask[p] = SunOut(Mask[p], result);  // 0.5.106
 }

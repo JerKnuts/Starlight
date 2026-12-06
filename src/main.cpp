@@ -447,6 +447,54 @@ namespace
                   "Ray Reconstruction paused", why);
     }
 
+    // 0.6.42: per-effect On/Off in Gameplay Options (Starlight.esm globals SFRT_Reflections .. SFRT_RayReconstruction).
+    // Off keeps that effect off under the master Ray Tracing switch, F8 and quality changes; On puts it back to its normal
+    // on state. While everything is off (menu Ray Tracing Off or F8) a change is remembered and applied when RT comes back.
+    enum MenuEffect { kMeRefl, kMeGi, kMeLamps, kMeSun, kMeGlass, kMeRr, kMeCount };
+    constexpr const char* kMeGlobal[kMeCount] = { "SFRT_Reflections", "SFRT_BounceLight", "SFRT_LampShadows", "SFRT_SunShadows",
+        "SFRT_GlassReflections", "SFRT_RayReconstruction" };
+    constexpr const char* kMeName[kMeCount] = { "Reflections", "Bounce Lighting", "RT Lamps", "Sun Shadows", "Glass Reflections",
+        "Ray Reconstruction" };
+    std::atomic<RE::TESGlobal*> g_optEffect[kMeCount]{};
+    std::atomic<bool> g_menuEffectOn[kMeCount]{ true, true, true, true, true, true };
+    struct { bool hide = true, sharp = true, skip = true, saved = false; } g_glassTweaks;  // the glass tweaks before Glass Off
+
+    void SetMenuEffect(int e, bool on)
+    {
+        switch (e) {
+        case kMeRefl: rt::SetReflectionModeRaw(on ? 5 : 0); break;
+        case kMeGi: rt::SetGiModeRaw(on ? 1 : 0); break;
+        case kMeLamps: rt::SetDirectLightsRaw(on ? 1 : 0); break;
+        case kMeSun:
+            rt::SetSunShadowsLive(on ? -1 : 0);  // -1 = the quality's mode
+            if (on && rt::CurrentSunMode() == 0) rt::SetSunShadowsLive(g_baseSun.mode ? g_baseSun.mode : 2);
+            break;
+        case kMeGlass:
+            rt::SetThinGlassMode(on ? 1 : 0);
+            // The glass tweaks hide the game's own glass reflection; without RT glass that would leave glass with none.
+            if (!on) {
+                if (!g_glassTweaks.saved) g_glassTweaks = { g_hideGlassProbe.load(), g_sharpGlass.load(), g_skipThickGlassLayer.load(), true };
+                g_hideGlassProbe = false;
+                g_sharpGlass = false;
+                g_skipThickGlassLayer = false;
+            } else if (g_glassTweaks.saved) {
+                g_hideGlassProbe = g_glassTweaks.hide;
+                g_sharpGlass = g_glassTweaks.sharp;
+                g_skipThickGlassLayer = g_glassTweaks.skip;
+                g_glassTweaks.saved = false;
+            }
+            break;
+        case kMeRr: rt::SetRrPaused(!on); break;
+        default: break;
+        }
+    }
+
+    void ApplyMenuEffectOffs()
+    {
+        for (int e = 0; e < kMeCount; ++e)
+            if (!g_menuEffectOn[e].load()) SetMenuEffect(e, false);
+    }
+
     void ApplyQuality(int reflQuality, int shadowQuality, const char* source)
     {
         rt::BlasSettings blas = g_baseBlas;
@@ -476,11 +524,15 @@ namespace
             refl.hitShadows = reflQuality >= 3;  // 0.5.92: High and Ultra only (was Medium too)
             // 0.4.8: GI and RT lamps follow the reflection level too. Ultra = everything at full quality.
             constexpr int kGiScale[5] = { 2, 4, 2, 2, 2 };        // 0.5.88: ultra 1 -> 2 (23 ms of the 66); 0.5.92: low/medium 4x4; 0.5.93: medium back to 2x2 (4x4 saved ~1 ms but looked blotchy and crawled)
-            constexpr int kGiRays[5] = { 1, 1, 1, 2, 4 };       // 0.5.89: more rays per cell (noise); GI was 2.5 ms on Ultra
+            constexpr int kGiRays[5] = { 1, 1, 1, 2, 3 };       // 0.5.89: more rays per cell (noise); GI was 2.5 ms on Ultra; 0.6.41: ultra 4 -> 3 (ReSTIR GI reuses samples; GI 7-8.5 ms in the New Atlantis plaza)
             constexpr int kLampShadows[5] = { 2, 1, 2, 4, 8 };  /* 0.5.92: medium 4 -> 2, low 2 -> 1 */    // 0.5.88: 16 -> 8 (the lamp pass caps at 8 anyway)
             refl.giTraceScale = kGiScale[reflQuality];
             refl.giRays = kGiRays[reflQuality];
             refl.localShadowRays = kLampShadows[reflQuality];
+            // 0.5.290 (0.6.0 step 5): with the sampled lamp shadows on (bRTLampSampling), fewer lamps need a full shadow ray:
+            // the sampled ray, reused across frames and neighbours, covers the rest. High 4 -> 3, Ultra 8 -> 4.
+            constexpr int kLampShadowsSampled[5] = { 2, 1, 2, 3, 4 };
+            refl.lampShadowsSampled = kLampShadowsSampled[reflQuality];
         }
         if (shadowQuality >= 0) {  // High = the 0.2.x defaults
             constexpr int kRays[5] = { 0, 1, 2, 4, 8 };
@@ -512,10 +564,11 @@ namespace
         REX::INFO("Starlight: quality ({}): reflections {} (on {}, 1 ray per {}x{}, length {}, hit shadows {}, characters {} within {}), "
                   "GI 1 cell per {}x{} with {} ray(s), lamp shadows {}, shadows {} (mode {}, {} rays, length {}), RT scene range {}", source,
             kLevel[reflQuality + 1], refl.startOn, refl.traceScale, refl.traceScale, refl.maxDistance, refl.hitShadows, blas.skinSlots,
-            blas.skinRadius, refl.giTraceScale, refl.giTraceScale, refl.giRays, refl.localShadowRays, kLevel[shadowQuality + 1], sun.mode,
+            blas.skinRadius, refl.giTraceScale, refl.giTraceScale, refl.giRays, refl.rtLampSampling && refl.lampShadowsSampled >= 0 ? (std::min)(refl.localShadowRays, refl.lampShadowsSampled) : refl.localShadowRays, kLevel[shadowQuality + 1], sun.mode,
             sun.rays, sun.maxDistance, blas.tlasCullDistance);
         REX::INFO("Starlight: RT scene: objects smaller than {:.4f} (radius / distance) left out", blas.tlasMinAngle);
         if (g_baselineOff.load() || g_masterOff.load()) ApplyBaselineOff(source);  // 0.5.28; 0.5.77: + F8 off
+        else ApplyMenuEffectOffs();  // 0.6.42: the quality sets every effect on again; keep the menu's Off ones off
     }
 
     // 0.2.36: Gameplay Options (Starlight.esm). Its quest script copies the two options into these globals on every
@@ -537,9 +590,15 @@ namespace
         auto* q = RE::TESForm::LookupByEditorID<RE::TESGlobal>("SFRT_RTQuality");
         if (rt) {
             g_optQuality = q;  // may be missing with an older Starlight.esm
+            std::string effects;
+            for (int e = 0; e < kMeCount; ++e) {  // 0.6.42: per-effect On/Off (missing with an older Starlight.esm)
+                auto* g = RE::TESForm::LookupByEditorID<RE::TESGlobal>(kMeGlobal[e]);
+                g_optEffect[e] = g;
+                effects += std::format("{}{} {}", e ? ", " : "", kMeName[e], g ? std::format("{}", g->GetValue()) : std::string("missing"));
+            }
             g_optRt = rt;
-            REX::INFO("Starlight: Gameplay Options found (Starlight.esm, main thread): Ray Tracing {}, quality {}", rt->GetValue(),
-                q ? q->GetValue() : -1.0f);
+            REX::INFO("Starlight: Gameplay Options found (Starlight.esm, main thread): Ray Tracing {}, quality {}; {}", rt->GetValue(),
+                q ? q->GetValue() : -1.0f, effects);
         }
         g_optLookupQueued = false;
     }
@@ -582,6 +641,44 @@ namespace
                 const int r = g_iniReflQuality < 0 ? g_iniReflQuality : ql;
                 const int s = g_iniShadowQuality < 0 ? g_iniShadowQuality : ql;
                 if (r != g_appliedRefl || s != g_appliedShadow) ApplyQuality(r, s, "Gameplay Options");
+            }
+        }
+        // 0.6.42: per-effect On/Off. Acted on when a value changes (first read: only an Off does something, so the ini's
+        // choices stand until the menu says otherwise).
+        static int lastEffect[kMeCount]{ 1, 1, 1, 1, 1, 1 };
+        for (int e = 0; e < kMeCount; ++e) {
+            RE::TESGlobal* g = g_optEffect[e].load();
+            if (!g) continue;
+            const float ev = g->GetValue();
+            if (!(ev >= -0.01f && ev <= 1.01f)) continue;
+            const int eon = static_cast<int>(std::lround(ev));
+            if (eon == lastEffect[e]) continue;
+            lastEffect[e] = eon;
+            g_menuEffectOn[e] = eon != 0;
+            const bool allOff = g_masterOff.load() || g_baselineOff.load();
+            REX::INFO("Starlight: Gameplay Options: {} {}{}", kMeName[e], eon ? "On" : "Off", allOff ? " (applied when Ray Tracing is back on)" : "");
+            rt::soak::SettingsSnapshot(std::format("Gameplay Options: {} {}", kMeName[e], eon ? "On" : "Off"));
+            if (!allOff) {
+                SetMenuEffect(e, eon != 0);
+            } else {  // what F8 / the Ray Tracing option restores
+                MasterState& m = g_masterSaved;
+                switch (e) {
+                case kMeRefl: m.refl = eon ? 5 : 0; break;
+                case kMeGi: m.gi = eon; break;
+                case kMeLamps: m.lamps = eon; break;
+                case kMeSun: m.sun = eon ? (g_baseSun.mode ? g_baseSun.mode : 2) : 0; break;
+                case kMeGlass:
+                    m.glass = eon;
+                    if (eon && g_glassTweaks.saved) {
+                        m.hideGlassProbe = g_glassTweaks.hide;
+                        m.sharpGlass = g_glassTweaks.sharp;
+                        m.skipThickGlass = g_glassTweaks.skip;
+                        g_glassTweaks.saved = false;
+                    }
+                    break;
+                case kMeRr: m.rrPaused = !eon; break;
+                default: break;
+                }
             }
         }
         const int on = static_cast<int>(std::lround(v));
@@ -648,6 +745,13 @@ namespace
         sun.maxDistance = static_cast<float>(GetPrivateProfileIntW(L"RT", L"iSunRayLength", 2000, ini.c_str()));
         sun.biasBase = static_cast<float>(GetPrivateProfileIntW(L"RT", L"iSunBiasCm", 10, ini.c_str())) / 100.0f;
         sun.biasPerUnit = static_cast<float>(GetPrivateProfileIntW(L"RT", L"iSunBiasPerKm", 2, ini.c_str())) / 1000.0f;
+        {
+            wchar_t dsBuf[32]{};  // 0.6.19
+            GetPrivateProfileStringW(L"RT", L"fRTDepthScale", L"0.99", dsBuf, 32, ini.c_str());
+            sun.depthScale = (std::clamp)(static_cast<float>(_wtof(dsBuf)), 0.9f, 1.1f);
+            GetPrivateProfileStringW(L"RT", L"fSunShadowTemporal", L"0.2", dsBuf, 32, ini.c_str());  // 0.6.25
+            sun.temporalBlend = (std::clamp)(static_cast<float>(_wtof(dsBuf)), 0.0f, 1.0f);
+        }
         sun.soft = GetPrivateProfileIntW(L"RT", L"bSoftShadows", 1, ini.c_str()) != 0;
         sun.rays = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iSunShadowRays", 4, ini.c_str()));
         sun.maxBlurPx = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iSoftShadowMaxBlur", 4, ini.c_str()));
@@ -785,6 +889,16 @@ namespace
             refl.giTraceScale = (std::clamp)(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGITraceScale", 2, ini.c_str())), 1, 4);  // 0.5.92: 4 allowed
             refl.giRays = (std::clamp)(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGIRays", 1, ini.c_str())), 1, 8);  // 0.4.8
             g_giKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGIKey", VK_NUMPAD1, ini.c_str()));
+            refl.giSkyLight = GetPrivateProfileIntW(L"RT", L"bGISkyLight", 1, ini.c_str()) != 0;  // 0.6.1
+            refl.giLightCache = GetPrivateProfileIntW(L"RT", L"bGILightCache", 1, ini.c_str()) != 0;  // 0.6.3
+            refl.reflLightCache = GetPrivateProfileIntW(L"RT", L"bReflectionLightCache", 1, ini.c_str()) != 0;  // 0.6.5
+            refl.giCacheOffscreen = GetPrivateProfileIntW(L"RT", L"bGICacheOffscreen", 1, ini.c_str()) != 0;  // 0.6.8
+            refl.giRestir = GetPrivateProfileIntW(L"RT", L"bGIRestir", 1, ini.c_str()) != 0;  // 0.6.13
+            refl.giRestirHistory = static_cast<float>(GetPrivateProfileIntW(L"RT", L"iGIRestirHistoryFrames", 16, ini.c_str()));  // 0.6.14
+            GetPrivateProfileStringW(L"RT", L"fGIRestirMaxBright", L"16", buf, 32, ini.c_str());  // 0.6.15
+            refl.giRestirMaxBright = static_cast<float>(_wtof(buf));
+            refl.screenLights = GetPrivateProfileIntW(L"RT", L"bScreenLights", 1, ini.c_str()) != 0;  // 0.6.11
+            refl.terminatorFix = GetPrivateProfileIntW(L"RT", L"bRTShadowTerminatorFix", 1, ini.c_str()) != 0;  // 0.6.5
             GetPrivateProfileStringW(L"RT", L"fGIScreenLight", L"1.0", buf, 32, ini.c_str());  // 0.3.3
             refl.giScreenLight = static_cast<float>(_wtof(buf));
             GetPrivateProfileStringW(L"RT", L"fScreenGlowBoost", L"2.0", buf, 32, ini.c_str());  // 0.5.144
@@ -810,6 +924,9 @@ namespace
             refl.waterReplace = static_cast<float>(_wtof(buf));
             GetPrivateProfileStringW(L"RT", L"fRTLampGrateSoftness", L"0.012", buf, 32, ini.c_str());  // 0.5.234
             refl.rtLampAlphaRadius = static_cast<float>(_wtof(buf));
+            refl.rtLampSampling = GetPrivateProfileIntW(L"RT", L"bRTLampSampling", 1, ini.c_str()) != 0;  // 0.5.286
+            refl.rtLampReuse = GetPrivateProfileIntW(L"RT", L"bRTLampReuse", 1, ini.c_str()) != 0;  // 0.5.287
+            refl.rtLampSpatial = GetPrivateProfileIntW(L"RT", L"bRTLampSpatialReuse", 1, ini.c_str()) != 0;  // 0.5.289
             g_rtLampKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iRTLampKey", VK_NUMPAD2, ini.c_str()));
             g_reflBrighterKey = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iReflectionBrighterKey", VK_ADD, ini.c_str()));
             g_reflDarkerKey = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iReflectionDarkerKey", VK_SUBTRACT, ini.c_str()));
@@ -1183,7 +1300,8 @@ namespace
     void HideGlassProbe(D3D12_GPU_DESCRIPTOR_HANDLE table)
     {
         constexpr std::uint32_t kProbeEntry = 7;
-        if (IsWaterTable(table)) return;  // 0.5.233: shared with the water: keep its cubemap
+        // 0.5.265: no longer skips every table the water ever bound (kept for the session, while the game reuses table
+        // addresses for other draws, the glass among them); WaterSlotRecent below covers a slot shared in the same frame.
         rt::BufferView v{};
         const bool found = rt::LookupGpuTableAny(table, kProbeEntry, v) && v.texture;
         const bool isArray = found && v.viewDim == D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
@@ -1292,7 +1410,7 @@ namespace
             if (g_waterTables.size() >= 8192) g_waterTables.clear();
             fresh = g_waterTables.insert(table.ptr).second;
         }
-        if (fresh) rt::ProtectFromCubemapBlanking(cpu0.ptr, kSpan);
+        rt::ProtectFromCubemapBlanking(cpu0.ptr, kSpan);  // 0.5.265: every bind (the protection now expires after 100 ms)
         auto* device = GetEngineDevice();
         if (!device) return;
         std::lock_guard lock(g_blackCubeLock);
@@ -1838,6 +1956,24 @@ namespace
     }
     void STDMETHODCALLTYPE H_RSSetViewports(L* l, UINT n, const D3D12_VIEWPORT* v)
     {
+        // 0.6.19: log each new viewport depth range once (up to 16): is the world drawn into 0..0.99 (see fRTDepthScale)?
+        if (n > 0 && v && (v[0].MinDepth != 0.0f || v[0].MaxDepth != 1.0f)) {
+            static std::atomic<int> s_ranges{ 0 };
+            static std::mutex s_rangeMutex;
+            static std::vector<std::pair<float, float>> s_seen;
+            thread_local std::pair<float, float> t_last{ -1.0f, -1.0f };
+            const std::pair<float, float> r{ v[0].MinDepth, v[0].MaxDepth };
+            if (r != t_last && s_ranges.load(std::memory_order_relaxed) < 16) {
+                t_last = r;
+                std::lock_guard lk(s_rangeMutex);
+                if (std::find(s_seen.begin(), s_seen.end(), r) == s_seen.end() && s_seen.size() < 16) {
+                    s_seen.push_back(r);
+                    s_ranges = static_cast<int>(s_seen.size());
+                    REX::INFO("Starlight: [depth] the game set a viewport with depth range {:.6f}..{:.6f} ({:.0f}x{:.0f})",
+                        r.first, r.second, v[0].Width, v[0].Height);
+                }
+            }
+        }
         if (t_collectDsvs && n > 0 && v && t_passViewports.size() < 16) t_passViewports.push_back(v[0]);  // 0.5.163
         if (n > 0 && v) StateFor(l).viewport = v[0];
         Orig<void(STDMETHODCALLTYPE*)(L*, UINT, const D3D12_VIEWPORT*)>(kRSSetViewports)(l, n, v);
@@ -2383,6 +2519,7 @@ namespace
     // applying for any reason, the game's own shadows come back instead of full sunlight.
     std::atomic<std::uint64_t>     g_sunAppliedFrame{ ~0ull };
     std::atomic<std::uint32_t>     g_sunSkipped{ 0 };
+    std::atomic<std::uint32_t>     g_sunSceneCopy{ 0 };  // 0.6.20: frames the scene table's camera copy stood in for the sun pass
     std::atomic<const char*>       g_sunSkipReason{ nullptr };
     std::atomic<int>    g_sunLogged{ 0 };
     D3D12_GPU_VIRTUAL_ADDRESS ContactDataFor(ID3D12GraphicsCommandList* list, std::uint64_t frame)  // 0.5.160
@@ -2993,9 +3130,9 @@ namespace
             static bool toggleWasDown = false;  // live RT sun shadow on/off for same-view comparisons
             const bool toggleDown = g_sunToggleKey && (GetAsyncKeyState(g_sunToggleKey) & 0x8000) != 0;
             if (toggleDown && !toggleWasDown) {
-                if (GetAsyncKeyState(VK_MENU) & 0x8000) {  // 0.5.177: Alt+Numpad 3 = where sun shadow rays start
-                    const bool depth = rt::ToggleDepthOrigin();
-                    Announce("RT sun shadows", depth ? "rays start at the drawn surface (depth)" : "rays start on the RT copy of the surface");
+                if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_MENU) & 0x8000)) {  // 0.6.5: Ctrl+Alt+Numpad 3 = shadow terminator fix
+                    Announce("Lamp shadow terminator fix", rt::ToggleTerminatorFix() ? "on" : "OFF (debug: jagged edges on curved objects)");
+                } else if (GetAsyncKeyState(VK_MENU) & 0x8000) {  // 0.6.10: Alt+Numpad 3 (sun ray origin) removed: nothing
                 } else if (GetAsyncKeyState(VK_CONTROL) & 0x8000) {  // 0.5.59: Ctrl+Numpad 3 cycles RT shadows -> hit-distance -> alignment views
                     const int cur = rt::CurrentSunMode();
                     const int next = cur == 4 ? 5 : cur == 5 ? 2 : 4;
@@ -3043,6 +3180,7 @@ namespace
                     g_hideGlassProbe = m.hideGlassProbe;
                     g_sharpGlass = m.sharpGlass;
                     g_skipThickGlassLayer = m.skipThickGlass;
+                    ApplyMenuEffectOffs();  // 0.6.42: effects switched Off in Gameplay Options stay off
                     REX::INFO("Starlight: F8: effects restored (reflections {}, GI {}, RT lamps {}, sun shadows {}, thin glass {}, RR {})",
                         m.refl, m.gi, m.lamps, m.sun, m.glass, m.rrPaused ? "paused" : "on");
                     Announce("All RT effects", "ON (reflections, GI, RT lamps, sun shadows, thin glass, Ray Reconstruction as before)");
@@ -3072,15 +3210,21 @@ namespace
                 Announce("Probe", "captured, see the log");
             }
             probeWasDown = probeDown;
+            // 0.6.10: key cleanup. Removed (the features stay, set in the ini): Alt+Numpad 0 reflection source view,
+            // Numpad + / - (and Ctrl / Alt) reflection and thin-glass brightness and gloss, Numpad * leaf cutouts and
+            // Ctrl+* / Ctrl+/ reflection strength, Numpad / soft shadows, Ctrl+Numpad 1 RR raw mode, Ctrl+Numpad 2 RR
+            // smoke/glass guide, Alt+Numpad 3 sun ray origin, Ctrl/Alt/Ctrl+Alt+Numpad 4 thin-glass options, Numpad 5
+            // (and Ctrl / Alt) lamps in reflections, off-screen probe floor and colour, Numpad 6 thick-glass layer,
+            // Numpad 7 (and Alt) see-through surfaces and smoke in reflections, Numpad 9 sharp
+            // glass. A modifier combination that has nothing on it does nothing.
+            const bool kCtrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+            const bool kAlt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
             static bool reflWasDown = false;  // 0.2.25: R2 reflection debug views
             const bool reflDown = g_reflectDebugKey && (GetAsyncKeyState(g_reflectDebugKey) & 0x8000) != 0;
             if (reflDown && !reflWasDown) {
-                if (GetAsyncKeyState(VK_CONTROL) & 0x8000) {  // 0.5.13: Ctrl+Numpad 0 = Ray Reconstruction on/off
+                if (kCtrl && !kAlt) {  // 0.5.13: Ctrl+Numpad 0 = Ray Reconstruction on/off
                     Announce("DLSS Ray Reconstruction", rt::ToggleRrPaused() ? "off (plain DLSS)" : "on");
-                } else if (GetAsyncKeyState(VK_MENU) & 0x8000) {  // 0.5.72: Alt+Numpad 0 = reflection source view
-                    Announce("Reflection source view", rt::ToggleReflSourceView()
-                        ? "on (green = from the screen; ray traced: red = off screen, yellow = distance mismatch, white = smoke/glass/metal, magenta = hit right at its start; blue = no hit)" : "off");
-                } else {
+                } else if (!kCtrl && !kAlt) {
                     const int mode = rt::CycleReflectionDebug();
                     if (mode == 5) {  // 0.5.43: RT reflections on -> Ray Reconstruction on too (it settles their noise)
                         rt::SetRrPaused(false);
@@ -3091,79 +3235,27 @@ namespace
                 }
             }
             reflWasDown = reflDown;
-            static bool upWasDown = false, downWasDown = false;  // 0.2.28: live reflection brightness
-            const bool upDown = g_reflBrighterKey && (GetAsyncKeyState(g_reflBrighterKey) & 0x8000) != 0;
-            const bool dnDown = g_reflDarkerKey && (GetAsyncKeyState(g_reflDarkerKey) & 0x8000) != 0;
-            const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-            const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;  // 0.5.81: Alt+Numpad + / - = thin-glass reflection brightness
-            if (upDown && !upWasDown && alt) {
-                Announce("Thin-glass reflections", std::format("brighter, fThinGlassStrength {:.2f}", rt::AdjustThinGlassStrength(1.25f)));
-            } else if (dnDown && !downWasDown && alt) {
-                Announce("Thin-glass reflections", std::format("dimmer, fThinGlassStrength {:.2f}", rt::AdjustThinGlassStrength(0.8f)));
-            } else if (upDown && !upWasDown) {
-                if (ctrl)  // 0.5.24: Ctrl+Numpad + / - = glossier / softer reflections
-                    Announce("Reflection gloss", std::format("sharper, fReflectionGloss {:.2f}", rt::AdjustReflectionGloss(-0.05f)));
-                else
-                    Announce("Reflection brightness", std::format("up, fReflectionProbeAmbient {:.2f}", rt::AdjustReflectionBrightness(1.25f)));
-            }
-            else if (dnDown && !downWasDown) {
-                if (ctrl)
-                    Announce("Reflection gloss", std::format("softer, fReflectionGloss {:.2f}", rt::AdjustReflectionGloss(0.05f)));
-                else
-                    Announce("Reflection brightness", std::format("down, fReflectionProbeAmbient {:.2f}", rt::AdjustReflectionBrightness(0.8f)));
-            }
-            upWasDown = upDown;
-            downWasDown = dnDown;
-            static bool alphaWasDown = false;  // 0.1.23: alpha-tested (leaf) shadows on/off
-            const bool alphaDown = g_alphaToggleKey && (GetAsyncKeyState(g_alphaToggleKey) & 0x8000) != 0;
-            if (alphaDown && !alphaWasDown) {
-                if (GetAsyncKeyState(VK_CONTROL) & 0x8000)  // 0.5.24: Ctrl+Numpad * = stronger reflections
-                    Announce("Reflection strength", std::format("stronger, fReflectionStrength {:.2f}", rt::AdjustReflectionStrength(0.1f)));
-                else
-                    Announce("Leaf/fence cutouts in RT", rt::ToggleAlphaTest() ? "on" : "off (solid cards)");
-            }
-            alphaWasDown = alphaDown;
-            static bool softWasDown = false;  // 0.1.30: soft shadows on/off
-            const bool softDown = g_softToggleKey && (GetAsyncKeyState(g_softToggleKey) & 0x8000) != 0;
-            if (softDown && !softWasDown) {
-                if (GetAsyncKeyState(VK_CONTROL) & 0x8000)  // 0.5.24: Ctrl+Numpad / = weaker reflections
-                    Announce("Reflection strength", std::format("weaker, fReflectionStrength {:.2f}", rt::AdjustReflectionStrength(-0.1f)));
-                else
-                    Announce("Soft RT shadows", rt::ToggleSoftShadows() ? "on" : "off (hard)");
-            }
-            softWasDown = softDown;
-            static bool glassWasDown = false;  // 0.2.39 (G2): the game's probe reflection on glass on/off
-            const bool glassDown = g_glassReflKey && (GetAsyncKeyState(g_glassReflKey) & 0x8000) != 0;
-            if (glassDown && !glassWasDown) {
-                const bool hide = !g_hideGlassProbe.load();
-                g_hideGlassProbe = hide;
-                Announce("Game cubemap reflections on glass", hide ? "hidden" : "shown");
-            }
-            glassWasDown = glassDown;
-            static bool sharpWasDown = false;  // 0.2.42: sharp view through glass on/off
+            static bool sharpWasDown = false;  // 0.5.271: Alt+Numpad 9 = diagnostics (0.6.10: the only use of this key)
             const bool sharpDown = g_sharpGlassKey && (GetAsyncKeyState(g_sharpGlassKey) & 0x8000) != 0;
-            if (sharpDown && !sharpWasDown) {
-                const bool sharp = !g_sharpGlass.load();
-                g_sharpGlass = sharp;
-                Announce("View through glass", sharp ? "sharp" : "game blur");
+            if (sharpDown && !sharpWasDown && kAlt && !kCtrl) {
+                Announce("Objects attached to characters (weapons, robot parts, shots) in RT",
+                         rt::ToggleSceneLeaveOut(2u) ? "LEFT OUT (debug)" : "in");
             }
             sharpWasDown = sharpDown;
-            static bool thickWasDown = false;  // 0.2.48: thick-glass see-through layer on/off
+            static bool thickWasDown = false;  // 0.5.271: Alt+Numpad 6 = diagnostics (0.6.10: the only use of this key)
             const bool thickDown = g_thickGlassKey && (GetAsyncKeyState(g_thickGlassKey) & 0x8000) != 0;
-            if (thickDown && !thickWasDown) {
-                const bool skip = !g_skipThickGlassLayer.load();
-                g_skipThickGlassLayer = skip;
-                Announce("Thick glass extra layer", skip ? "hidden" : "shown (game)");
+            if (thickDown && !thickWasDown && kAlt && !kCtrl) {
+                Announce("Characters in RT", rt::ToggleSceneLeaveOut(1u) ? "LEFT OUT (debug)" : "in");
             }
             thickWasDown = thickDown;
             static bool lampWasDown = false;  // 0.4.0: RT lamps on / off
             const bool lampDown = g_rtLampKey && (GetAsyncKeyState(g_rtLampKey) & 0x8000) != 0;
             if (lampDown && !lampWasDown) {
-                if (GetAsyncKeyState(VK_CONTROL) & 0x8000) {  // 0.5.23: Ctrl+Numpad 2 = RR colour-before-transparency guide
-                    Announce("Ray Reconstruction smoke/glass guide", rt::ToggleColorBeforeTransparency() ? "on" : "off");
-                } else if (GetAsyncKeyState(VK_MENU) & 0x8000) {  // 0.5.254: Alt+Numpad 2 = RT flashlight off (debug)
+                if (kCtrl && kAlt) {  // 0.5.286: Ctrl+Alt+Numpad 2 = sampled lamp shadows
+                    Announce("Shadows for the other lamps (sampled)", rt::ToggleLampSampling() ? "on" : "OFF (debug: the old way, more full shadow rays, no sampling)");
+                } else if (kAlt) {  // 0.5.254: Alt+Numpad 2 = RT flashlight off (debug)
                     Announce("RT flashlight", rt::ToggleSkipFlashlight() ? "OFF (debug: the other RT lamps stay on)" : "on");
-                } else {
+                } else if (!kCtrl) {
                     Announce("Lamps", rt::ToggleDirectLights() ? "ray traced (game lamps off)" : "game's own lamps");
                 }
             }
@@ -3171,69 +3263,64 @@ namespace
             static bool giWasDown = false;  // 0.3.0: RT GI on -> debug -> off
             const bool giDown = g_giKey && (GetAsyncKeyState(g_giKey) & 0x8000) != 0;
             if (giDown && !giWasDown) {
-                if (GetAsyncKeyState(VK_MENU) & 0x8000) {  // 0.5.184: Alt+Numpad 1 = stable detail level for rigid objects
+                if (kCtrl && !kAlt) {  // 0.6.13: Ctrl+Numpad 1 = ReSTIR GI
+                    Announce("GI sample reuse (ReSTIR GI)", rt::ToggleGiRestir() ? "on (short history: GI reacts faster)" : "OFF (debug: each GI cell uses only its own rays, long history)");
+                } else if (kCtrl && kAlt) {  // 0.6.1: Ctrl+Alt+Numpad 1 = GI sky light
+                    Announce("GI 0.7 (sky light + bounce cache)", rt::ToggleGiSky() ? "on" : "OFF (debug: one bounce, the game's ambient beyond it)");
+                } else if (kAlt) {  // 0.5.184: Alt+Numpad 1 = stable detail level for rigid objects
                     Announce("RT scene detail", rt::ToggleRigidLod1() ? "stable (detail level 1 for everything: no shadow pops)"
                                                                           : "the game's current detail level (may pop)");
-                } else if (GetAsyncKeyState(VK_CONTROL) & 0x8000) {  // 0.5.7: Ctrl+Numpad 1 = RR raw mode
-                    const int m = rt::CycleRrRaw();  // 0.5.149: three modes
-                    const char* const wait = rt::RayReconstructionRunning() ? "" : " (waiting for RR: DLSS on?)";
-                    Announce("Ray Reconstruction input", std::format("{}{}", m == 1 ? "raw (RR denoises everything)" :
-                        m == 2 ? "mixed (polished reflections raw, the rest filtered)" : "our filters + RR", m ? wait : ""));
-                } else {
-                    Announce("Global illumination", rt::GiModeName(rt::CycleGi()));
+                } else if (!kCtrl) {  // 0.6.43: plain on / off (the debug view moved to Ctrl+Numpad 5)
+                    const int gi = rt::GiMode() != 0 ? 0 : 1;
+                    rt::SetGiModeRaw(gi);
+                    Announce("Bounce lighting (GI)", rt::GiModeName(gi));
                 }
             }
             giWasDown = giDown;
-            static bool lightWasDown = false;  // 0.2.58: game lights in reflections on/off
+            static bool lightWasDown = false;  // 0.6.43: Numpad 5 = Ray Reconstruction, Ctrl = GI debug view
             const bool lightDown = g_localLightKey && (GetAsyncKeyState(g_localLightKey) & 0x8000) != 0;
-            if (lightDown && !lightWasDown) {
-                if (GetAsyncKeyState(VK_CONTROL) & 0x8000)  // 0.5.32: Ctrl+Numpad 5 = probe floor for off-screen reflection hits
-                    Announce("Off-screen reflection hits", rt::ToggleOffscreenProbeFloor() ? "never darker than the game's probe"
-                                                                                             : "ray-traced only (can go dark)");
-                else if (GetAsyncKeyState(VK_MENU) & 0x8000)  // 0.5.75: Alt+Numpad 5 = learned per-object correction
-                    Announce("Off-screen reflection colour", rt::ToggleReflShadeCache() ? "matched to the game's on-screen colour"
-                                                                                          : "our shading only (the 0.5.74 look)");
-                else
-                {
-                    const float s = rt::CycleLocalLights();  // 0.5.192: steps instead of on/off
-                    Announce("Game lamps in reflections/GI", s > 0.0f ? std::format("{:.0f}% (fReflectionLocalLightScale={:.2g})", s * 100.0f, s)
-                                                                      : std::string("off (sun + ambient only)"));
-                }
+            if (lightDown && !lightWasDown && kCtrl && kAlt) {  // 0.6.8: Ctrl+Alt+Numpad 5 = cache learns off screen
+                Announce("GI light cache, off-screen learning", rt::ToggleCacheOffscreen() ? "on" : "OFF (debug: the cache only learns from what is on screen)");
+            } else if (lightDown && !lightWasDown && kCtrl) {  // 0.6.43: GI debug view (was the middle step of Numpad 1)
+                const int gi = rt::GiMode() == 2 ? 1 : 2;
+                rt::SetGiModeRaw(gi);
+                Announce("Bounce lighting (GI)", rt::GiModeName(gi));
+            } else if (lightDown && !lightWasDown && !kAlt) {  // 0.6.43: Ray Reconstruction on / off (also Ctrl+Numpad 0)
+                Announce("DLSS Ray Reconstruction", rt::ToggleRrPaused() ? "off (plain DLSS)" : "on");
             }
             lightWasDown = lightDown;
-            static bool thinWasDown = false;  // 0.2.51 (G3): thin-glass RT reflections on/off
-            const bool thinDown = g_thinGlassKey && (GetAsyncKeyState(g_thinGlassKey) & 0x8000) != 0;
-            if (thinDown && !thinWasDown) {
-                if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_MENU) & 0x8000)) {  // 0.5.95: Ctrl+Alt+Numpad 4 = screen colours (Shift+Numpad is an arrow key with NumLock)
-                    Announce("Thin glass: colours from last frame's image", rt::ToggleThinGlassScreenColours() ? "on" : "off (ray-traced colours only)");
-                } else if (GetAsyncKeyState(VK_CONTROL) & 0x8000) {  // 0.5.13: Ctrl+Numpad 4 = untagged-window search on/off
-                    Announce("Thin glass: untagged-window search", rt::ToggleThinGlassFallback() ? "on" : "off (tagged glass only)");
-                } else if (GetAsyncKeyState(VK_MENU) & 0x8000) {  // 0.5.61: Alt+Numpad 4 = smoke filter (per-object score)
-                    Announce("Thin glass: smoke filter", rt::ToggleThinGlassScoreGate() ? "on (only objects the game draws as glass)"
-                                                                                       : "off (per-pixel coverage only, as before)");
-                } else {
-                    static const char* const kThin[3] = { "off", "on",
-                        "debug colours (yellow/white = reflected, green = fading in, orange = smoke-only object filtered, magenta = glass missed, blue = no glass)" };
-                    const int thin = rt::ToggleThinGlass();
-                    // 0.5.62: the glass pass needs the RT reflection pass (its inputs and lighting); say so instead of
-                    // reporting "on" while it silently skips.
-                    if (thin != 0 && rt::ReflectionDebugMode() != 5)
-                        Announce("RT reflections on thin glass", thin == 1 ? "on, but NOT RUNNING: turn RT reflections on (Numpad 0)"
-                                                                           : "debug colours, but NOT RUNNING: turn RT reflections on (Numpad 0)");
-                    else
-                        Announce("RT reflections on thin glass", kThin[thin]);
-                }
-            }
-            thinWasDown = thinDown;
-            static bool sepWasDown = false;  // 0.2.44: glass skipped by shadow and reflection rays, on/off
+            static bool sepWasDown = false;  // 0.6.11: Numpad 7 is only Ctrl+Alt = screens and signs as lights
             const bool sepDown = g_glassSeparateKey && (GetAsyncKeyState(g_glassSeparateKey) & 0x8000) != 0;
-            if (sepDown && !sepWasDown) {
-                if (GetAsyncKeyState(VK_MENU) & 0x8000)  // 0.5.71: Alt+Numpad 7 = smoke in reflections
-                    Announce("Smoke in reflections", rt::ToggleReflectSmoke() ? "on" : "off (surfaces behind smoke are ray traced)");
-                else
-                    Announce("See-through surfaces in reflections", rt::ToggleGlassSeparate() ? "skipped" : "solid");
+            if (sepDown && !sepWasDown && kCtrl && kAlt) {
+                Announce("Screens and signs as lights", rt::ToggleScreenLights() ? "on" : "OFF (debug: they light things only through GI)");
             }
             sepWasDown = sepDown;
+            static bool thinWasDown = false;  // 0.2.51 (G3): thin-glass RT reflections on/off
+            const bool thinDown = g_thinGlassKey && (GetAsyncKeyState(g_thinGlassKey) & 0x8000) != 0;
+            if (thinDown && !thinWasDown && !kAlt) {
+                static const char* const kThin[3] = { "off", "on",
+                    "debug colours (yellow/white = reflected, green = fading in, orange = smoke-only object filtered, magenta = glass missed, blue = no glass)" };
+                // 0.6.43: Numpad 4 = plain on / off, Ctrl+Numpad 4 = debug colours on / back to on (was one 3-step cycle).
+                const int cur = rt::ThinGlassMode();
+                const int thin = kCtrl ? (cur == 2 ? 1 : 2) : (cur != 0 ? 0 : 1);
+                rt::SetThinGlassMode(thin);
+                // 0.5.62: the glass pass needs the RT reflection pass (its inputs and lighting); say so instead of
+                // reporting "on" while it silently skips.
+                if (thin != 0 && rt::ReflectionDebugMode() != 5)
+                    Announce("RT reflections on thin glass", thin == 1 ? "on, but NOT RUNNING: turn RT reflections on (Numpad 0)"
+                                                                       : "debug colours, but NOT RUNNING: turn RT reflections on (Numpad 0)");
+                else
+                    Announce("RT reflections on thin glass", kThin[thin]);
+            }
+            thinWasDown = thinDown;
+            static bool glassWasDown = false;  // 0.2.39 (G2): the game's probe reflection on glass on/off (0.6.10: kept for the water check)
+            const bool glassDown = g_glassReflKey && (GetAsyncKeyState(g_glassReflKey) & 0x8000) != 0;
+            if (glassDown && !glassWasDown && !kCtrl && !kAlt) {
+                const bool hide = !g_hideGlassProbe.load();
+                g_hideGlassProbe = hide;
+                Announce("Game cubemap reflections on glass", hide ? "hidden" : "shown");
+            }
+            glassWasDown = glassDown;
             static bool litWasDown = false;  // 0.2.4: lit test
             const bool litDown = g_litTestKey && (GetAsyncKeyState(g_litTestKey) & 0x8000) != 0;
             if (litDown && !litWasDown) {
@@ -3355,6 +3442,14 @@ namespace
                         in.vegMaterialCount = static_cast<std::uint32_t>(rec.sizeBytes / 368);
                     }
                     in.frame = frame;
+                    // 0.6.20: the shadow pass left PerSceneConstants unbound on 116 of 600 frames in New Atlantis (0.6.19 log),
+                    // and RT sun shadows were skipped there: the game's own shadows stood in for a frame, about one in five,
+                    // which in low sun is a visible flicker. The scene table holds this frame's copy (the TLAS build already uses
+                    // it for its camera, 0.2.66); use it whenever the sun direction (contact data) is there.
+                    if (!in.perScene && in.probePerScene && in.contactData) {
+                        in.perScene = in.probePerScene;
+                        g_sunSceneCopy.fetch_add(1);
+                    }
                     {
                         rt::soak::CpuScope cpuSun(rt::soak::kCpuSun);  // 0.5.208
                         sun = rt::RecordSunShadows(GetEngineDevice(), t_state.list, in);
@@ -3383,6 +3478,10 @@ namespace
                         const char* why = g_sunSkipReason.load();
                         REX::INFO("Starlight: sun shadows skipped on {} of the last 600 frames (last reason: {}); the game's own "
                                   "shadows stand in when that happens", n, why ? why : "?");
+                    }
+                    if (const std::uint32_t c = g_sunSceneCopy.exchange(0)) {  // 0.6.20
+                        REX::INFO("Starlight: sun shadows used the scene table's camera copy on {} of the last 600 frames "
+                                  "(the shadow pass had none bound)", c);
                     }
                 }
             }
@@ -3567,39 +3666,28 @@ namespace
         row("Alt+" + nd, "Mark: the last 10 s into the soak log", rt::soak::Enabled() ? "soak monitor recording" : "character events only (soak off)");
         head("Reflections");
         row(n0, "RT reflections: off / RT / debug views", rt::ReflectionDebugName(rt::ReflectionDebugMode()));
-        row("Ctrl+" + n0, "DLSS Ray Reconstruction on / off", rt::RrPaused() ? "off (plain DLSS)" : (rt::RayReconstructionRunning() ? "on (running)" : "on (not running now)"));
-        row("Alt+" + n0, "Reflection source view (debug colours)", Last("Reflection source view", "off"));
-        row(n5, "Game lamps in reflections and GI: 100 / 50 / 25 % / off", [] { const float s = rt::LocalLightScaleNow(); return s > 0.0f ? std::format("{:.0f}%", s * 100.0f) : std::string("off"); }());
-        row("Ctrl+" + n5, "Off-screen reflection hits never darker than the game's probe", Last("Off-screen reflection hits", "default (ini)"));
-        row("Alt+" + n5, "Off-screen reflection colour matched to the screen", Last("Off-screen reflection colour", "default (ini)"));
-        row(n7, "See-through surfaces in reflections", Last("See-through surfaces in reflections", "skipped (default)"));
-        row("Alt+" + n7, "Smoke in reflections", Last("Smoke in reflections", "default (ini)"));
-        row(np, "Reflections brighter", Last("Reflection brightness", "default (ini)"));
-        row(nm, "Reflections darker", Last("Reflection brightness", "default (ini)"));
-        row("Ctrl+" + np + " / -", "Reflections glossier / softer", Last("Reflection gloss", "default (ini)"));
-        row("Ctrl+" + na + " / " + ns, "Reflections stronger / weaker", Last("Reflection strength", "default (ini)"));
+        row(n5 + " / Ctrl+" + n0, "DLSS Ray Reconstruction on / off", rt::RrPaused() ? "off (plain DLSS)" : (rt::RayReconstructionRunning() ? "on (running)" : "on (not running now)"));
         head("Global illumination and lamps");
-        row(n1, "GI: on / debug / off", rt::GiModeName(rt::GiMode()));
-        row("Ctrl+" + n1, "Ray Reconstruction input: raw or filtered", Last("Ray Reconstruction input", "default (ini)"));
+        row(n1, "Bounce lighting (GI) on / off", rt::GiModeName(rt::GiMode()));
+        row("Ctrl+" + n5, "GI debug view (GI light alone) on / off", rt::GiMode() == 2 ? "on" : "-");
         row("Alt+" + n1, "Stable scene detail (no shadow pops from detail swaps)", on(rt::RigidLod1()));
+        row("Ctrl+" + n1, "GI sample reuse (ReSTIR GI): less noise", Last("GI sample reuse (ReSTIR GI)", "on (ini)"));
+        row("Ctrl+Alt+" + n1, "GI 0.7: sky light + bounce cache (empties the cache)", Last("GI 0.7 (sky light + bounce cache)", "on (ini)"));
+        row("Ctrl+Alt+" + n5, "Bounce cache learns off screen (empties the cache)", Last("GI light cache, off-screen learning", "on (ini)"));
+        row("Ctrl+Alt+" + n7, "Screens and signs light their surroundings (needs RT lamps)", Last("Screens and signs as lights", "on (ini)"));
         row(n2, "Lamps: ray traced / the game's own", rt::DirectLightsMode() ? "ray traced" : "game's own");
-        row("Ctrl+" + n2, "Ray Reconstruction smoke/glass guide", Last("Ray Reconstruction smoke/glass guide", "default (ini)"));
+        row("Alt+" + n2, "Debug: RT flashlight off", Last("RT flashlight", "on"));
+        row("Ctrl+Alt+" + n2, "Sampled shadows for the other lamps", Last("Shadows for the other lamps (sampled)", "on (ini)"));
         head("Sun shadows");
         row(n3, "RT sun shadows on / off", [] { static const char* const k[] = { "off (game shadows)", "on (combined)", "on", "A/B split", "debug: hit distance", "debug: alignment" };
             const int m = rt::CurrentSunMode(); return std::string(m >= 0 && m <= 5 ? k[m] : "?"); }());
         row("Ctrl+" + n3, "Sun debug views: hit distance / alignment", "see above");
-        row("Alt+" + n3, "Where sun rays start", rt::DepthOriginOn() ? "the drawn surface (depth)" : "the RT copy of the surface");
-        row(ns, "Soft RT shadows", on(rt::SoftShadowsOn()));
-        row(na, "Leaf and fence cutouts in RT", on(rt::AlphaTestOn()));
-        head("Glass");
-        row(n4, "RT reflections on thin glass: on / debug / off", rt::ThinGlassMode() == 0 ? "off" : rt::ThinGlassMode() == 1 ? "on" : "debug");
-        row("Ctrl+" + n4, "Thin glass: untagged-window search", Last("Thin glass: untagged-window search", "default (ini)"));
-        row("Alt+" + n4, "Thin glass: smoke filter", Last("Thin glass: smoke filter", "default (ini)"));
-        row("Ctrl+Alt+" + n4, "Thin glass: colours from last frame's image", Last("Thin glass: colours from last frame's image", "default (ini)"));
-        row("Alt+" + np + " / -", "Thin glass brighter / dimmer", Last("Thin-glass reflections", "default (ini)"));
-        row(n6, "The game's thick-glass extra layer", g_skipThickGlassLayer.load() ? "hidden" : "shown (game)");
+        row("Ctrl+Alt+" + n3, "Lamp shadow terminator fix", Last("Lamp shadow terminator fix", "on (ini)"));
         row(n8, "The game's cubemap reflections on glass", g_hideGlassProbe.load() ? "hidden" : "shown");
-        row(n9, "View through glass", g_sharpGlass.load() ? "sharp" : "game blur");
+        row("Alt+" + n6, "Debug: characters left out of RT", (rt::SceneLeaveOut() & 1u) ? "LEFT OUT" : "in");
+        row("Alt+" + n9, "Debug: objects attached to characters left out of RT", (rt::SceneLeaveOut() & 2u) ? "LEFT OUT" : "in");
+        head("Glass");
+        row(n4, "RT reflections on thin glass on / off (Ctrl = debug colours)", rt::ThinGlassMode() == 0 ? "off" : rt::ThinGlassMode() == 1 ? "on" : "debug");
         return r;
     }
 

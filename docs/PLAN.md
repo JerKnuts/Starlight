@@ -4,7 +4,7 @@ Target: Starfield 1.16.244 (Steam), an SFSE plugin built with xmake, CommonLibSF
 
 Goal: ray-traced **lighting (GI), shadows and reflections**. Reverse-engineering notes are in [RT_FINDINGS.md](RT_FINDINGS.md), and the design is in [ARCHITECTURE.md](ARCHITECTURE.md). For the current state and the next steps, see [HANDOFF.md](../HANDOFF.md).
 
-## Where things stand (0.5.154, 2026-11-28)
+## Where things stand (0.5.265, 2026-12-02)
 
 Done and working in game:
 
@@ -14,13 +14,61 @@ Done and working in game:
 - **RT lamps:** shadows for the strongest 8 per pixel.
 - **GI:** one bounce, with material emission and last-frame screen feedback.
 - **DLSS Ray Reconstruction:** works with Frame Generation.
-- **Gameplay Options menu:** Ray Tracing On/Off and Quality.
+- **Gameplay Options menu:** Ray Tracing On/Off and Quality; 0.6.42: On/Off per effect.
 
-The beta (0.6.0) is on hold for the soak-test blockers below.
+Recent beta-hardening work fixed the long-standing RT03/RT07 shadow flicker, character and object contact-shadow gaps, first-person gun flashes, flashlight shadows and red glare, ground/water tiles entering the RT scene, and glass cubemaps blinking back. The glass fix is confirmed; visible water still needs a regression check on 0.5.265.
 
-## Beta release: "Starlight - Beta 0.6" on Nexus (decided 2026-11-24)
+2026-12-05 (owner): the beta has no fixed version any more; it goes out when the owner feels it is ready. Until then the work is features and fixes. Before it ships it still needs the big additions planned for 0.6.0 and 0.7.0 (below), then a full one-hour soak on the current build, the remaining regression spots and release packaging. The live checklist is in [OPEN ISSUES.txt](../OPEN%20ISSUES.txt); the test routine and results are in [TESTING.md](TESTING.md).
 
-Why: another modder is posting RT screenshots, so the first working release becomes the reference. Ship a clearly labelled beta, not a dev build. 0.6.0 is the beta (bump B per AGENTS.md).
+## Before the beta: big additions (owner's pick, 2026-12-03)
+
+The owner chose two of four candidates. Per-effect settings and a performance pass were not chosen for now.
+
+### 0.6.0: every lamp shadowed (ReSTIR-style lamp sampling) - DONE 2026-12-04
+
+Today `DlShade` walks the tile's lamp list, keeps the strongest 8 game-shadowed lamps per pixel (fewer below Ultra) with a shadow ray each, and adds the rest unshadowed. Lamps outside the top 8 leak through walls, and the cost grows with the count.
+
+Goal: every game-shadowed lamp is shadowed, at a fixed cost per pixel; Ray Reconstruction cleans up the noise.
+
+1. **Hybrid estimator** (done in 0.5.286, `bRTLampSampling`, Ctrl+Alt+Numpad 2; the top K stays the quality preset's 4 or 8 for now). Keep a deterministic top K (2-4) with shadow rays. The remaining shadowed lamps go through weighted reservoir sampling (RIS: target = the lamp's unshadowed contribution, as `w` today). One shadow ray for the chosen lamp, scaled by the reservoir weight. Fill lamps the game doesn't shadow stay unshadowed, as today.
+2. **Reservoir buffers** (done in 0.5.287: 8 B per pixel, two planes after the image in the lamp pass's RT1 copy) (two frames, per pixel at DLSS input size): lamp index, weight sum, M, W.
+3. **Temporal reuse** (done in 0.5.287, `bRTLampReuse`; a blocked pick carries over, M capped at 6)**:** reproject last frame's reservoir (the GI pass already reads last frame's screen). Reject on depth/normal change, and clamp M.
+4. **Spatial reuse** (done in 0.5.289, `bRTLampSpatialReuse`; two of last frame's neighbours on the same surface)**:** a few neighbour reservoirs, with the same rejection.
+5. **Presets** (done in 0.5.290: full shadow rays with sampling High 3, Ultra 4; Low/Medium unchanged)**:** K, candidates and reuse per quality level. A debug key compares old and new.
+6. **Checks** (still open; the owner released 0.6.0 before them, so they run alongside 0.7.0 testing)**:** Neon (many lamps), a room with lamps behind walls (no leaks), the grate rooms (alpha shadows), flashlight and characters, GPU ms per preset.
+
+### 0.7.0: richer bounce light (multi-bounce GI and sky light)
+
+Today GI is one bounce, plus emission and last-frame screen feedback. Rays that leave the screen and hit nothing add nothing.
+
+1. **World-space radiance cache** (first version in 0.6.3: fed by settled GI screen cells, read at off-screen GI hits; `bGILightCache`) (SHaRC-style hash grid): GI hit points look up and update cached radiance, giving more bounces at almost no extra rays. 0.6.5: off-screen reflection hits read it too (`bReflectionLightCache`), and a `[gicache]` log line counts how often it answers (0.6.6 in game: 27-56%). 0.6.8: the cache learns off screen too (`bGICacheOffscreen`): some off-screen GI hits send one more ray and store what arrives there, so light bounces on between unseen surfaces.
+2. **Sky light** (done first, in 0.6.1: a sky map learned from the sky on screen; it only adds light)**:** escaping GI rays outdoors take the sky's colour (the game's sky or ambient term), weighted by sun/sky visibility.
+3. **Also from the research (0.6.5):** a shadow terminator fix for lamp shadows on smooth-shaded curved objects (`bRTShadowTerminatorFix`). Still open: ray-length jitter for GI, both detail levels during swaps (issue 11), robust ray offsets.
+4. **Checks:** interiors (no light leaks through walls from the cache), outdoors at noon and night, GPU ms.
+
+### Planned features from research
+
+Every feature found while researching goes in this list (owner, 2026-12-04), with the same P numbers as the
+"PLANNED FEATURES" group in `OPEN ISSUES.txt`; keep both in step. Done items keep their entry here with the version.
+Already done from earlier research: sky light (0.6.1), the bounce cache (0.6.3, 0.6.8), the lamp shadow terminator fix (0.6.5).
+
+Status by P number: P1 screens and signs as lights = item 2 below, working (0.6.12, owner-confirmed); P2 ReSTIR GI = item 1, in test (0.6.13: temporal + spatial reservoir reuse, `bGIRestir`; 0.6.14: 16-frame GI history while on; 0.6.15: ray cap 16x instead of 4x while on; next: owner check, then tune);
+P3 cache quality = item 3, in test (0.6.38: coverage blend, age fade, outlier rejection, faster reaction); P4 GI ray-length jitter (checked 0.6.38: not needed, rays reach 100 m), P5 robust ray offsets (Wachter and Binder 2019, "A Fast and Robust
+Method for Avoiding Self-Intersection"), P6 both detail levels during swaps = the 0.6.5 leftovers in 0.7.0 item 3 above;
+P7 lit fog = item 4; P8 opacity micromaps and SER = item 5; P9 glass refraction = item 6.
+
+Details, ranked by fit with what Starlight already has (written 2026-12-04, during 0.6.8 testing):
+
+1. **ReSTIR GI (reuse of bounce-light samples).** Ouyang et al. 2021. Each GI cell keeps a reservoir of its best ray hit (position, normal, light) and reuses last frame's and its neighbours', as the 0.6.0 lamp reservoirs do. Less noise, and small bright things (screens, lamp panels) light a room evenly instead of in rare spikes, so the 4x-exposure clamp from 0.4.6 can loosen. Builds on the 0.5.287/0.5.289 reservoir and reprojection code.
+2. **Screens and neon signs as real lights (north star item 2).** Add the instances with a learned glow (0.5.109/0.5.145) or material emission to the lamp sampler as area lights, with one sampled shadow ray (RTXDI handles mesh lights this way). Neon would get coloured, shadowed light from its signs; today it only comes through GI rays that happen to hit them. **Started in 0.6.11** (`bScreenLights`): GI rays find glowing instances, a per-frame list keeps the brightest 256, the lamp pass samples one with RIS and one shadow ray; GI subtracts their light so it isn't counted twice. Next: in-game check, then flipbook screens and reflections.
+3. **Cache quality (SHaRC practice).** Jitter the lookup position by up to half a cell (hides the cube grid), cap accumulation lower where the light changes, and drop entries whose neighbours disagree strongly (hash collisions). Small; do it if 0.6.8 shows blocks, leaks or breathing.
+4. **Fog and smoke lit by RT lamps.** The game's volumetric fog is shadowed by its own shadow maps, not by our RT shadows, so light shafts can disagree with RT shadows. Needs the game's froxel volume found first. Post-beta.
+5. **Speed: opacity micromaps and shader execution reordering.** Up to 2.3x / 2x in Microsoft's best cases; alpha-tested foliage would gain most. Both need Agility SDK 1.619 / Shader Model 6.9, but the game ships D3D12Core 1.608 and its exe pins that version. NVAPI's own micromap API might work on RTX 40/50 regardless; unverified. SER only applies to raygen shaders, not our inline RayQuery compute passes.
+6. **Glass refraction.** RTX Remix replaces the surface behind glass with the refracted one. Big change to the OIT composite; post-1.0.
+
+## Beta release on Nexus (decided 2026-11-24; version left open on 2026-12-05: it ships when the owner says)
+
+Why: another modder is posting RT screenshots, so the first working release becomes the reference. Ship a clearly labelled beta, not a dev build. The beta version is no longer fixed (was 0.8.0): the owner decides when (2026-12-05). Owner, 2026-12-03: "Let's make 0.8.0 the BETA release and work on any other big additions we can implement": 0.6.0 and 0.7.0 are big additions first (see "Before the beta" below).
 
 1. **Open fixes.** Done (0.5.82).
 2. **Frame Generation menu hang.** Fixed (0.5.86). See "Frame Generation hangs" below for later sightings.
@@ -46,7 +94,7 @@ Why: another modder is posting RT screenshots, so the first working release beco
    - Streamline 2.14.16 requirement. Check what NVIDIA's licences allow us to bundle: Streamline is MIT, but `nvngx_*` has its own terms.
    - MO2/Vortex guide, including the Root Builder pitfall: mixed Streamline versions crash at start-up.
 7. **Nexus page.** "Experimental beta" label, features, before/after shots, known issues, how to report (log path, F8 to compare), GPL-3.0 with a link to the source.
-8. **Release.** Tag v0.6.0 on GitHub, only when the user says to push, then upload to Nexus.
+8. **Release.** Tag the beta version on GitHub, only when the user says to push, then upload to Nexus.
 
 ## Beta blockers from the 2026-11-25 soak test (0.5.99)
 
@@ -54,14 +102,14 @@ Ultra, DLSS Quality, mostly FG on. Neon, then Jemison / MAST.
 
 | # | Issue | State |
 |---|---|---|
-| 1 | Big slowdown: the RT scene went from 65k to 275k objects on the Neon walkways, and VRAM reached 97% in Jemison | 0.5.100-0.5.102 cut the scene size and added a VRAM guard. Short runs hold 25-31 ms; **a long run must confirm** |
+| 1 | Big slowdown: the RT scene went from 65k to 275k objects on the Neon walkways, and VRAM reached 97% in Jemison | 0.5.100-0.5.102 cut the scene size and added a VRAM guard. Short runs hold 25-31 ms; **the current build still needs a full one-hour soak** |
 | 2 | RT takes seconds to appear after a load | Good enough for the beta (0.5.103-0.5.106: fade-in, the game's shadows kept until then) |
 | 3 | High too noisy | Fixed (0.5.107) |
 | 4 | NPC hair very shiny | Fixed (0.5.108). Later: real values from the material table |
 | 5 | Video screens should cast light and show in reflections | Parked (glow memory 0.5.109-0.5.118). Family 7 flipbook screens still fail; needs the family 7 material table |
-| 6 | NPC shadows jumping around | Check in the next long run |
+| 6 | NPC shadows jumping around | Improved through 0.5.246 (copy stability, LOD hold and contact fixes); confirm in the next long run |
 | 7 | Mannequin has no reflection | Fixed (0.5.120) |
-| 8 | Random long shadows on the Neon walkways | Likely fixed (0.5.121: invisible glowing cards). Confirm |
+| 8 | Random long shadows on the Neon walkways | Likely fixed (0.5.121: invisible glowing cards); confirm in the current regression run |
 | 9 | Distant building shadows in Jemison are wrong | Open (see the LOD notes in RT_FINDINGS) |
 | 10 | Random shadows on the floor in MAST | Open. Next time: F8 to compare, then probe |
 | 11 | Tram very bright at night in Jemison | Open: F8 fixes it, so RT causes it. Waiting on a per-effect toggle test |
@@ -69,13 +117,14 @@ Ultra, DLSS Quality, mostly FG on. Neon, then Jemison / MAST.
 
 ## Open issues outside the blocker list
 
-- **Sun shadows on the wall panel shift with the camera (2026-11-28, 0.5.154).** A real shadow can't do that. Waiting on clips with Numpad 3 (the game's shadows) and Numpad 0 (reflections off) to tell a shadow problem from a reflection one.
+- **Sun shadows on the wall panel shifted with the camera (RT08).** The 0.5.179 clean-profile run found the lattice lines steady after the depth-start and shell-rule fixes; keep it in regression coverage because the original bug was intermittent.
 - **Untested in game:**
   - 0.5.152: plant and dimpled-panel reflections;
   - 0.5.154: atrium tree glow;
   - the Neon family 12 screen glow.
-- **Shadow pops when the model detail changes.** Proposed: fade the shadow change over a few frames. Waiting on a clip.
-- **RT water reflections (prototype since 0.5.236, left on, parked 2026-12-01).** Owner on 0.5.240: still hardly noticeable; water further out seems to reflect, up close not. Owner: if water reflections work, the version goes to 0.6.0. Next steps when resumed: probe (Numpad .) at close water to see the crosshair ring's WATER stage; check the depth test up close; sample the game's wave normals (Water pass graphics root 3 +29, 1024x1024x5 R8G8_SNORM) instead of the procedural ripples; glass in front of water; water when thin glass is off.
+- **Shadow pops when the model detail changes.** 0.5.244 holds the traced mesh until a replacement is stable for 30 frames. Confirm the half-second handover in game; minor outdoor pop bursts remain open.
+- **Glass cubemap regression (0.5.260-0.5.265).** The glass no longer blinks after expiring reused descriptor-slot protection and removing session-long water exceptions. Recheck visible water for black frames or flicker before closing the regression.
+- **RT water reflections (prototype since 0.5.236, left on, parked 2026-12-01).** Owner on 0.5.240: still hardly noticeable; water further out seems to reflect, up close not. Owner (0.5.240): if water reflections work, that's a B bump. Next steps when resumed: probe (Numpad .) at close water to see the crosshair ring's WATER stage; check the depth test up close; sample the game's wave normals (Water pass graphics root 3 +29, 1024x1024x5 R8G8_SNORM) instead of the procedural ripples; glass in front of water; water when thin glass is off.
 
 ### Frame Generation hangs
 
@@ -107,7 +156,9 @@ Neon is the reference scene. Still missing, by visual impact:
 
 Order: finish the beta, including a performance pass. Then items 1, 2, 3 and 5; each is a multi-session project.
 
-## 1.0 requirement: per-effect settings (user decision 2026-11-25)
+## Per-effect settings (user decision 2026-11-25; done as On/Off in 0.6.42)
+
+0.6.42: each effect has an On/Off switch (owner 2026-12-05: "just on and off", no per-effect quality). The rest of this section was the original plan.
 
 Gameplay Options gets on/off plus a quality level for each effect: reflections, thin-glass reflections, GI, RT lamps, sun shadows and Ray Reconstruction. The master Ray Tracing On/Off (same as F8) stays on top. Everything applies live and is saved with the game.
 

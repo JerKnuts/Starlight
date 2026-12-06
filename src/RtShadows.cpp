@@ -38,6 +38,10 @@ namespace rt
         ComPtr<ID3D12Resource>      g_phantom;         // 0.5.134: phantom bits (64 KB) + per-record counts (4 B), always a UAV
         constexpr std::uint64_t     kPhantomBytes = 65536 + (std::uint64_t(1) << 19) * 4;
         std::uint64_t               g_visBytes = 0;
+        ComPtr<ID3D12Resource>      g_sunHist;          // 0.6.25: sun shadow history (2 camera headers + 2 planes)
+        std::uint64_t               g_sunHistBytes = 0;
+        UINT                        g_sunHistW = 0, g_sunHistH = 0;
+        std::uint64_t               g_sunHistFrame = ~0ull;  // frame of the last history write
         // kept 3 s after a resize (may still be in flight); 0.5.157: then freed; 0.5.203 (audit H1): and only once the GPU finished
         // the newest frame recorded when it was replaced
         struct OldVis { ComPtr<ID3D12Resource> res; std::uint64_t tick, frame; };
@@ -55,9 +59,9 @@ namespace rt
                 { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0 },  // depth at table +0
                 { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 2 },  // mask at table +2
             };
-            D3D12_ROOT_PARAMETER1 p[13]{};
+            D3D12_ROOT_PARAMETER1 p[14]{};
             p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-            p[0].Constants = { 2, 0, 14 };
+            p[0].Constants = { 2, 0, 16 };  // 0.6.19: + DepthScale; 0.6.25: + TemporalBlend
             auto descriptor = [](D3D12_ROOT_PARAMETER1& q, D3D12_ROOT_PARAMETER_TYPE type, UINT reg, UINT space) {
                 q.ParameterType = type;
                 q.Descriptor = { reg, space, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
@@ -75,6 +79,7 @@ namespace rt
             descriptor(p[10], D3D12_ROOT_PARAMETER_TYPE_SRV, 6, 1); // t6 space1: geometry pool indices (0.1.29)
             descriptor(p[11], D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 1); // u1 space1: soft shadow buffer (0.1.30)
             descriptor(p[12], D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 1); // u2 space1: phantom detector (0.5.134)
+            descriptor(p[13], D3D12_ROOT_PARAMETER_TYPE_UAV, 3, 1); // u3 space1: sun shadow history (0.6.25)
             for (auto& q : p) q.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
             D3D12_STATIC_SAMPLER_DESC sampler{};
             sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -85,7 +90,7 @@ namespace rt
             sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
             D3D12_VERSIONED_ROOT_SIGNATURE_DESC desc{};
             desc.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
-            desc.Desc_1_1 = { 13, p, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED };  // 0.5.136: was 12 (0.5.134 added u2 but not the count: no RT sun shadows)
+            desc.Desc_1_1 = { 14, p, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED };  // 0.6.25: 14 (+ history); 0.5.136: was 12 (0.5.134 added u2 but not the count: no RT sun shadows)
             ComPtr<ID3DBlob> blob, error;
             if (FAILED(D3D12SerializeVersionedRootSignature(&desc, &blob, &error))) {
                 REX::WARN("Starlight: sun shadow root signature: {}", error ? static_cast<const char*>(error->GetBufferPointer()) : "?");
@@ -783,7 +788,7 @@ namespace rt
         const float sunTan = std::tan((std::clamp)(g_settings.sunRadiusDeg, 0.0f, 10.0f) * 0.0174532925f);
         struct {
             UINT w, h, mode; float maxDist, biasBase, biasPerUnit; UINT alphaFlags, materialCount, vegCount, paramsCount;
-            float sunTan; UINT rays, frame, softFlags;
+            float sunTan; UINT rays, frame, softFlags; float depthScale; float temporalBlend;
         } c{
             in.width, in.height, static_cast<UINT>(mode), g_settings.maxDistance, g_settings.biasBase, g_settings.biasPerUnit,
             (alpha ? 1u : 0u) | (RigidLod1() ? 512u : 0u), alpha && in.materials ? in.materialCount : 0u,  // 0.5.184: bit 9
@@ -793,19 +798,60 @@ namespace rt
             (soft ? 1u : 0u) | (static_cast<UINT>((std::clamp)(g_settings.maxBlurPx, 1, 32)) << 8) |
                 (static_cast<UINT>((std::clamp)(g_settings.softScale, 1, 4)) << 16) |
                 (static_cast<UINT>(RtFadeIn() * 255.0f + 0.5f) << 20) |  // 0.5.106: fade-in
-                (g_depthOrigin.load() ? (1u << 28) : 0u) };              // 0.5.177: rays start at the depth point
+                (g_depthOrigin.load() ? (1u << 28) : 0u),               // 0.5.177: rays start at the depth point
+            (std::clamp)(g_settings.depthScale, 0.9f, 1.1f),              // 0.6.19
+            0.0f };
         const UINT traceScale = soft ? static_cast<UINT>((std::clamp)(g_settings.softScale, 1, 4)) : 1u;
-        static_assert(sizeof(c) == 56);
+        static_assert(sizeof(c) == 64);
+        // 0.6.25: sun shadow history (Denoise pass): 512 B of camera headers + two planes of 8 B per pixel.
+        const float tBlend = g_settings.temporalBlend;
+        if (soft && tBlend > 0.0f && tBlend < 1.0f) {
+            const std::uint64_t need = 512 + std::uint64_t(in.width) * in.height * 16;
+            if (need > g_sunHistBytes) {
+                const std::uint64_t now = GetTickCount64();
+                if (g_sunHist) g_oldVisBuffers.push_back(OldVis{ std::move(g_sunHist), now, LatestRecordedFrame() });
+                D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_DEFAULT };
+                D3D12_RESOURCE_DESC desc{};
+                desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+                desc.Width = need;
+                desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+                desc.SampleDesc.Count = 1;
+                desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+                if (SUCCEEDED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        nullptr, IID_PPV_ARGS(&g_sunHist)))) {
+                    g_sunHistBytes = need;
+                    g_sunHist->SetName(L"Starlight sun shadow history");
+                    REX::INFO("Starlight: sun shadow history {}x{} ({:.1f} MB)", in.width, in.height, need / 1048576.0);
+                } else {
+                    g_sunHistBytes = 0;
+                    g_sunHist.Reset();
+                }
+                g_sunHistFrame = ~0ull;
+            }
+            if (g_sunHist) {
+                // usable if last written for the same size within the last 3 frames (else it shows a stale picture)
+                const bool usable = g_sunHistW == in.width && g_sunHistH == in.height && g_sunHistFrame != ~0ull &&
+                                    in.frame > g_sunHistFrame && in.frame - g_sunHistFrame <= 3;
+                c.temporalBlend = (std::clamp)(tBlend, 0.02f, 0.99f);
+                if (usable) c.softFlags |= 1u << 29;
+                g_sunHistW = in.width;
+                g_sunHistH = in.height;
+                g_sunHistFrame = in.frame;
+            }
+        }
         D3D12_RESOURCE_BARRIER uav{};
         uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
         list->ResourceBarrier(1, &uav);  // blur writes (and the TLAS build) complete
         list->SetComputeRootSignature(g_rootSig.Get());
         list->SetPipelineState(g_pso.Get());
-        list->SetComputeRoot32BitConstants(0, 14, &c, 0);
+        list->SetComputeRoot32BitConstants(0, 16, &c, 0);
         list->SetComputeRootConstantBufferView(1, in.perScene);
         list->SetComputeRootConstantBufferView(2, in.contactData);
         list->SetComputeRootShaderResourceView(3, in.tlas);
         list->SetComputeRootDescriptorTable(4, in.blurTable);
+        // 0.6.25: every root parameter must be bound; the vis buffer stands in when the history is off (TemporalBlend 0)
+        list->SetComputeRootUnorderedAccessView(13, (c.temporalBlend > 0.0f && g_sunHist ? g_sunHist : g_visBuffer)->GetGPUVirtualAddress());
         // Root SRVs must point at real memory even when unused; the TLAS stands in when the records are missing.
         list->SetComputeRootShaderResourceView(5, in.lods ? in.lods : in.tlas);
         list->SetComputeRootShaderResourceView(6, in.meshes ? in.meshes : in.tlas);

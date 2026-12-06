@@ -357,12 +357,16 @@ namespace rt
         thread_local bool            t_noBlank = false;  // 0.5.131
         std::atomic<std::uint64_t>   g_blankKept{ 0 };   // 0.5.229: probe views written inside a pass that keeps them
         std::mutex                   g_protectLock;      // 0.5.233: water tables (ProtectFromCubemapBlanking)
-        std::vector<std::pair<SIZE_T, SIZE_T>> g_protected;
+        // 0.5.265: with the time each range was last bound. Before, a range stayed protected for the session, but the game's
+        // descriptor ring hands those slots to other draws (the glass) a few frames later, so their cubemaps were kept too.
+        struct ProtectedRange { SIZE_T first, end; std::uint64_t tick; };
+        std::vector<ProtectedRange> g_protected;
         bool ProtectedSlot(SIZE_T cpu)
         {
+            const std::uint64_t now = GetTickCount64();
             std::lock_guard lock(g_protectLock);
             for (const auto& r : g_protected)
-                if (cpu >= r.first && cpu < r.second) return true;
+                if (cpu >= r.first && cpu < r.end && now - r.tick <= 100) return true;
             return false;
         }
         // 0.5.262: glass material cubes, blanked everywhere (fixed slots, written once each, read without a lock)
@@ -373,10 +377,12 @@ namespace rt
         bool BlankIfMaterialCube(ID3D12Device* d, const BufferView* v, SIZE_T cpu)
         {
             if (v->viewDim != D3D12_SRV_DIMENSION_TEXTURECUBE) return false;
+            // 0.5.265: no water / GatherIndirect exceptions here (thread flag, protected slots): those spared the glass's own
+            // cubemap whenever its descriptors were written on a thread inside a water pass or landed in an old water slot,
+            // and the baked reflection blinked back for single frames. The water's own cubes are other textures.
             const UINT n = (std::min)(g_cubeBlankCount.load(std::memory_order_acquire), 256u);
             for (UINT i = 0; i < n; ++i) {
                 if (g_cubeBlanks[i].cube.load(std::memory_order_relaxed) != v->texture) continue;
-                if (ProtectedSlot(cpu)) { g_blankKept.fetch_add(1, std::memory_order_relaxed); return true; }
                 D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
                 sd.Format = g_cubeBlanks[i].format;
                 sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -393,8 +399,9 @@ namespace rt
         {
             if (t_noBlank && v && v->texture && v->texture == g_blankProbe.load(std::memory_order_relaxed) && g_blankOn.load(std::memory_order_relaxed))
                 g_blankKept.fetch_add(1, std::memory_order_relaxed);
-            if (t_noBlank || !heap || !heap->gpuStart || !v || v->uav || !v->texture || !g_blankOn.load(std::memory_order_relaxed)) return;
-            if (BlankIfMaterialCube(d, v, cpu)) return;  // 0.5.262
+            if (!heap || !heap->gpuStart || !v || v->uav || !v->texture || !g_blankOn.load(std::memory_order_relaxed)) return;
+            if (BlankIfMaterialCube(d, v, cpu)) return;  // 0.5.262; 0.5.265: before the thread-flag exception
+            if (t_noBlank) return;
             ID3D12Resource* probe = g_blankProbe.load(std::memory_order_relaxed);
             ID3D12Resource* black = g_blankBlack.load(std::memory_order_relaxed);
             if (!probe || !black || v->texture != probe || v->viewDim != D3D12_SRV_DIMENSION_TEXTURECUBEARRAY) return;
@@ -749,10 +756,12 @@ namespace rt
     {
         std::lock_guard lock(g_protectLock);
         const SIZE_T end = cpuStart + SIZE_T(count) * g_increment;
-        for (const auto& r : g_protected)
-            if (r.first == cpuStart && r.second == end) return;
+        const std::uint64_t now = GetTickCount64();
+        for (auto& r : g_protected)
+            if (r.first == cpuStart && r.end == end) { r.tick = now; return; }
+        std::erase_if(g_protected, [&](const ProtectedRange& r) { return now - r.tick > 1000; });
         if (g_protected.size() >= 4096) g_protected.clear();
-        g_protected.emplace_back(cpuStart, end);
+        g_protected.push_back({ cpuStart, end, now });
     }
     bool DredMarksOn() { return g_dredMarks; }
 
