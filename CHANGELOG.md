@@ -2,6 +2,109 @@
 
 Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other update bumps the last number.
 
+## 0.6.63 - 2026-12-06
+
+- Reflections are about 20% stronger by default, and Reflection Amount has a new "Less" choice (about half the new
+  default). The menu is now Less / Default / Maximum; check that your selection reads Default after updating.
+
+## 0.6.62 - 2026-12-06
+
+- New (needs checking in game): "Reflection Amount: Default / Maximum" in Gameplay Options. Maximum makes floors
+  and other surfaces glossier and their reflections stronger (`fReflectionMaxGloss`, `fReflectionMaxStrength`).
+
+## 0.6.61 - 2026-12-06
+
+- Fire flicker is twice as strong and firelight 1.6x brighter (the flicker was hard to notice). New
+  `fFireBrightness` setting next to `fFireFlicker`.
+
+## 0.6.60 - 2026-12-06
+
+- New (needs checking in game): fireplaces flicker. The fire's light, its shadows and its reflections waver; the
+  flame itself is the game's. Only lights that are orange with no blue are affected. `fFireFlicker` in
+  Starlight.ini sets the strength (0 = steady). Check: the speed and strength feel right, and nothing that is not
+  a fire (an amber sign, a warning light) started flickering.
+
+## 0.6.59 - 2026-12-06
+
+- Fixed (needs checking in game): a greenhouse with glowing roof panels was far darker with RT on. Its main light
+  is a big box-shaped fill light above the roof, and the roof blocked it. Box lights now shine through the structure
+  around them, and nothing behind such a light shadows it. Check: the greenhouse floor, and for light leaking
+  through walls in other rooms.
+
+## 0.6.58 - 2026-12-06
+
+- Fixed (needs checking in game): self-lit screens such as the Reliant Medical hologram glowed far too bright with
+  RT on. The screen reports a surface angle that has nothing to do with its shape, so RT reflections and GI added
+  its own glow back onto it. Such pixels now keep the game's own reflection and indirect light.
+- Reflection Amount (Default / Maximum): the plugin side is built, but the menu entry does not appear yet because
+  its script cannot be compiled until the Creation Kit is installed again.
+
+## 0.6.57 - 2026-12-06
+
+Owner confirmed the flag shadow is correct in 0.6.56. Two reflection problems:
+
+- **Lamps showing twice in polished floors:** the RT reflection shows the lamp fixtures, and our lamp pass also drew each lamp's highlight at the game's light point, which sits somewhere else. With RT reflections on, those highlights now fade out on mirror-like surfaces (gone at roughness 0.1, full from 0.35). The flashlight keeps its highlight. Rough surfaces look as before.
+- **Flickering lights in glass roofs:** the probes showed a still camera's glass reflection ray alternating every frame between a thin light strip and the beam beside it. The glass reflection is now averaged over a few frames while the view is still; while you move it works as before.
+- **Check:** the Centaurian Arsenal floor (one set of lights); the New Atlantis roof glass, standing still (steady) and walking (no smearing); the flashlight on a shiny floor.
+
+## 0.6.56 - 2026-12-06
+
+Owner on 0.6.55: the light pole rectangle is gone (fixed in 0.6.54), but the flagpole shadow is still a thin line from farther away.
+
+- **Cause:** a guard against exploding robot parts removed the banner's triangles. It assumes a body, whose vertices stay within about 2.5 m of their rest position; a 16 m banner's bones move it much farther. The log showed about 1,600 triangles dropped per affected copy per frame (the banner has 1,670). Up close the game poses the banner itself, which the guard never tests, so the shadow was right there. 0.6.54's slot change was also needed but could not show.
+- **Fix:** the guard now skips big objects (over 4 m from their origin) with up to 8 bones. Characters and robots are checked as before.
+- **Check:** the banner shadow from far away; if it is still thin, take a probe there. In a firefight with robots, no exploding shadows.
+
+## 0.6.55 - 2026-12-06
+
+- **RT shaders are built at the main menu.** 0.6.53 moved the shader build off the game's render thread, but it only started at the first RT frame after loading a save, so after an update RT came on about a minute into play. The build now starts at the game's first frame (the main menu, ~10 s after launch) in the background, so it is usually done before a save finishes loading. Nothing changes when it is already cached by the driver.
+- **Check:** after this update, launch, wait at the main menu as usual and load a save: RT should be on right away. The log shows "building the RT pipelines in the background" right after "command list hooks installed", and "RT pipelines ready after N ms".
+
+## 0.6.54 - 2026-12-06
+
+0.6.53 confirmed: the save loaded (RT came on after 56 s of background shader building). The single-arm pole rectangle is still there.
+
+- **What the probe showed (21:22):** lamp #50 (spot, 6.06 m from the rectangle) is blocked 1.98 m from the lamp by one object (shadow ray) and 1.65 m from it by another (near-lamp stretch). 0.6.52's "lamp inside its own pole" test said no for both.
+- **Likely reason:** the test only accepted objects up to 6 m in size from their origin. A tall pole measured from its base is bigger than that. The limit is now 12 m.
+- **Probe:** the lamp probe now prints, for each blocker, its size and where the lamp sits inside it ("lamp in its object space", inside = all three numbers within -1..1), so if the rectangle is still there the next probe shows exactly why. The probe lists up to 22 lamps (was 32).
+- **Flagpole banner shadow (owner screenshots and probes 21:25-21:27):** the twisted banner around the flagpole is an animated (skinned) object, like a character. Only 128 skinned objects get an RT copy, nearest first, and in New Atlantis 170-420 NPC parts compete for them, so from about 20 m away the banner lost its slot and only the bare pole cast a thin line. Now big skinned props rank by distance divided by their size (a 16 m banner counts as 4x nearer than its distance); characters and their gear (up to 2 m) rank as before. Big props can also join from beyond the usual 60 m, up to 150 m.
+- **Note:** the lamp shader changed again, so the first load builds it for about a minute in the background; RT comes on after that.
+- **Check:** the flagpole shadow keeps the banner from far away; NPC shadows in crowds still there. The single-arm pole rectangles at night; if still there, take a Numpad . probe on one. Also lamps next to walls in small rooms (no light leaking through the wall).
+
+## 0.6.53 - 2026-12-06
+
+The "crash on load" in 0.6.52 (and very likely in 0.6.48-0.6.51) was a freeze, not a crash.
+
+- **What happened:** Windows logged each of the three 0.6.52 runs as "stopped interacting with Windows and was closed" (a hang), about 11 s after the first RT frame. At that frame Starlight built its RT shaders on the game's render thread. The lamp shader has to be compiled by the graphics driver from scratch whenever it changes, and that takes about 40 s on this PC (measured offline with a test tool; 0.6.45's lamp shader also took 40 s, so it isn't new). The game froze for that long and got closed. Each run was closed before the driver finished and saved the result, so every attempt froze again.
+- **Fix:** the RT shaders are now built on a background thread. The game keeps running; RT effects stay off (normal game lighting) until the build is done and then switch on. The log says "building the RT pipelines in the background" and later "RT pipelines ready after N ms".
+- **Check:** load a save. The first time, RT may take up to about a minute to appear; after that the driver has it saved and RT appears at once. Then the 0.6.52 single-arm light poles (no rectangles).
+
+## 0.6.52 - 2026-12-06
+
+The single-arm light poles' rectangle shadows. Versions 0.6.48-0.6.51 were another assistant's attempts; they crashed the game on save load and were rolled back, so this version builds on 0.6.47.
+
+- **What the probes showed:** the single-arm poles in the plaza (near the T-shaped ones fixed in 0.6.47) block their own spot lamp 1.65-2.0 m from it, farther than 0.6.47's cutoff. Both the solid shadow ray and the near-lamp check hit the pole, so the ground next to each pole got a dark rectangle the game doesn't draw.
+- **Fix:** a blocker within 2.5 m of a lamp no longer counts when the lamp lies inside that object's own bounding box and the object is small (up to about 12 m across): the lamp's pole, post or fixture. Buildings and room shells are bigger, so their walls still block lamps.
+- **Probe:** the lamp probe's "first blocker" line can now say "skipped: the lamp lies within this object (its pole or post)".
+- **Safety:** shader change only; no new bindings and nothing at save load.
+- **Check:** both kinds of light pole at night (no rectangles); lamps near walls and in small rooms (no light leaking through walls next to a lamp).
+
+## 0.6.47 - 2026-12-05
+
+The light pole rectangles, found for real this time.
+
+- **What 0.6.46's probe showed:** both rectangles came from the pole's arm (one object), 1.05 m from each lamp. The lamps aren't inside the arms; they are spot lights about 1 m above them, and the game skips anything within 0.97 m of these lamps for its own shadows. Our near-lamp check (for grates and fences) ran to 1.07 m from the lamp, so the arm, just past the game's limit, still blocked the light.
+- **Fix:** the near-lamp check now stops at 1.3 times the game's limit plus 10 cm (1.36 m for these lamps). Lamps that sit close to a grate have a small limit and keep their grate shadows.
+- **Check:** the light poles at night (no rectangles, ground under the arms lit); grate rooms and fences near lamps still cast their pattern.
+
+## 0.6.46 - 2026-12-05
+
+The light pole rectangles were still there on 0.6.45 (owner screenshot and two probes: the lamp still blocked next to itself).
+
+- **Wider lamp-housing test:** a blocker up to 2 m from the lamp (was 0.75 m) can now count as the lamp's housing. The pole is two models placed at the same spot, so a part at the blocker's placement now counts as the same object.
+- **Probe:** the lamp probe now names the first blocker of the near-lamp stretch, its distance from the lamp, and what the housing test decided. If the rectangles stay, a probe on one shows why.
+- **Check:** the light poles at night; if the rectangles remain, probe one with Numpad .
+
 ## 0.6.45 - 2026-12-05
 
 Fix for the light pole's rectangle shadows.

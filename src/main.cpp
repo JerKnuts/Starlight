@@ -583,6 +583,9 @@ namespace
     std::atomic<RE::TESGlobal*> g_optRt{ nullptr };
     std::atomic<RE::TESGlobal*> g_optQuality{ nullptr };  // 0.5.94: Ray Tracing Quality, 1 low .. 4 ultra
     std::atomic<bool>           g_optLookupQueued{ false };
+    std::atomic<RE::TESGlobal*> g_optReflAmount{ nullptr };  // 0.6.58: Reflection Amount; 0.6.63: 0 less, 1 default, 2 maximum
+    float                       g_reflMaxGloss = 0.2f, g_reflMaxStrength = 3.0f;  // ini fReflectionMaxGloss / MaxStrength
+    float                       g_reflLessGloss = 0.73f, g_reflLessStrength = 0.8f;  // 0.6.63: fReflectionLessGloss / LessStrength
 
     void LookupGameOptionsMainThread()
     {
@@ -596,6 +599,7 @@ namespace
                 g_optEffect[e] = g;
                 effects += std::format("{}{} {}", e ? ", " : "", kMeName[e], g ? std::format("{}", g->GetValue()) : std::string("missing"));
             }
+            g_optReflAmount = RE::TESForm::LookupByEditorID<RE::TESGlobal>("SFRT_ReflectionAmount");
             g_optRt = rt;
             REX::INFO("Starlight: Gameplay Options found (Starlight.esm, main thread): Ray Tracing {}, quality {}; {}", rt->GetValue(),
                 q ? q->GetValue() : -1.0f, effects);
@@ -641,6 +645,21 @@ namespace
                 const int r = g_iniReflQuality < 0 ? g_iniReflQuality : ql;
                 const int s = g_iniShadowQuality < 0 ? g_iniShadowQuality : ql;
                 if (r != g_appliedRefl || s != g_appliedShadow) ApplyQuality(r, s, "Gameplay Options");
+            }
+        }
+        // 0.6.58: Reflection Amount. Default = the ini's gloss / strength; Less and Maximum = their own ini values. Acted on when the
+        // value changes (so the live gloss / strength keys still work in between). Quality changes keep the live look.
+        if (RE::TESGlobal* aOpt = g_optReflAmount.load()) {
+            static int lastAmount = 1;
+            const float av = aOpt->GetValue();
+            if (av >= -0.01f && av <= 2.01f && static_cast<int>(std::lround(av)) != lastAmount) {
+                lastAmount = static_cast<int>(std::lround(av));
+                const char* name = lastAmount == 0 ? "Less" : lastAmount == 2 ? "Maximum" : "Default";
+                const float gloss = lastAmount == 0 ? g_reflLessGloss : lastAmount == 2 ? g_reflMaxGloss : g_baseRefl.glossRoughScale;
+                const float strength = lastAmount == 0 ? g_reflLessStrength : lastAmount == 2 ? g_reflMaxStrength : g_baseRefl.glossStrength;
+                rt::SetReflectionLook(gloss, strength);
+                REX::INFO("Starlight: Gameplay Options: Reflection Amount {} (gloss {}, strength {})", name, gloss, strength);
+                rt::soak::SettingsSnapshot(std::format("Gameplay Options: Reflection Amount {}", name));
             }
         }
         // 0.6.42: per-effect On/Off. Acted on when a value changes (first read: only an Off does something, so the ini's
@@ -840,10 +859,18 @@ namespace
             refl.fadeEnd = static_cast<float>(_wtof(buf));
             GetPrivateProfileStringW(L"RT", L"fReflectionBlurPx", L"10", buf, 32, ini.c_str());
             refl.blurPx = static_cast<float>(_wtof(buf));
-            GetPrivateProfileStringW(L"RT", L"fReflectionGloss", L"0.55", buf, 32, ini.c_str());  // 0.5.24
+            GetPrivateProfileStringW(L"RT", L"fReflectionGloss", L"0.46", buf, 32, ini.c_str());  // 0.5.24
             refl.glossRoughScale = (std::clamp)(static_cast<float>(_wtof(buf)), 0.2f, 1.0f);
-            GetPrivateProfileStringW(L"RT", L"fReflectionStrength", L"1.3", buf, 32, ini.c_str());  // 0.5.133: default 0.5 -> 1
+            GetPrivateProfileStringW(L"RT", L"fReflectionStrength", L"1.56", buf, 32, ini.c_str());  // 0.5.133: default 0.5 -> 1
             refl.glossStrength = (std::clamp)(static_cast<float>(_wtof(buf)), 0.5f, 3.0f);
+            GetPrivateProfileStringW(L"RT", L"fReflectionLessGloss", L"0.73", buf, 32, ini.c_str());  // 0.6.63: menu Less
+            g_reflLessGloss = (std::clamp)(static_cast<float>(_wtof(buf)), 0.2f, 1.0f);
+            GetPrivateProfileStringW(L"RT", L"fReflectionLessStrength", L"0.8", buf, 32, ini.c_str());
+            g_reflLessStrength = (std::clamp)(static_cast<float>(_wtof(buf)), 0.5f, 3.0f);
+            GetPrivateProfileStringW(L"RT", L"fReflectionMaxGloss", L"0.2", buf, 32, ini.c_str());  // 0.6.58: menu Maximum
+            g_reflMaxGloss = (std::clamp)(static_cast<float>(_wtof(buf)), 0.2f, 1.0f);
+            GetPrivateProfileStringW(L"RT", L"fReflectionMaxStrength", L"3.0", buf, 32, ini.c_str());
+            g_reflMaxStrength = (std::clamp)(static_cast<float>(_wtof(buf)), 0.5f, 3.0f);
             refl.replaceAll = GetPrivateProfileIntW(L"RT", L"bReplaceGameReflections", 1, ini.c_str()) != 0;
             GetPrivateProfileStringW(L"RT", L"fReflectionProbeAmbient", L"2.5", buf, 32, ini.c_str());
             refl.probeAmbient = static_cast<float>(_wtof(buf));
@@ -926,6 +953,10 @@ namespace
             refl.rtLampAlphaRadius = static_cast<float>(_wtof(buf));
             refl.rtLampSampling = GetPrivateProfileIntW(L"RT", L"bRTLampSampling", 1, ini.c_str()) != 0;  // 0.5.286
             refl.rtLampReuse = GetPrivateProfileIntW(L"RT", L"bRTLampReuse", 1, ini.c_str()) != 0;  // 0.5.287
+            GetPrivateProfileStringW(L"RT", L"fFireFlicker", L"1.0", buf, 32, ini.c_str());  // 0.6.60
+            refl.fireFlicker = static_cast<float>(_wtof(buf));
+            GetPrivateProfileStringW(L"RT", L"fFireBrightness", L"1.6", buf, 32, ini.c_str());  // 0.6.61
+            refl.fireBrightness = static_cast<float>(_wtof(buf));
             refl.rtLampSpatial = GetPrivateProfileIntW(L"RT", L"bRTLampSpatialReuse", 1, ini.c_str()) != 0;  // 0.5.289
             g_rtLampKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iRTLampKey", VK_NUMPAD2, ini.c_str()));
             g_reflBrighterKey = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iReflectionBrighterKey", VK_ADD, ini.c_str()));
@@ -3052,6 +3083,7 @@ namespace
             if (auto* device = GetEngineDevice()) {
                 g_noDxr = !ReportDevice(device);
                 g_listHooksReady = !g_noDxr && InstallCommandListHooks(device);
+                if (g_listHooksReady) rt::PrewarmPipelines(device);  // 0.6.55: the ~1 minute driver compile runs during the main menu
             }
             // Never touch windows from a render thread: run on a throwaway thread so nothing
             // here can block the frame (no-op unless the PIX capturer is loaded).

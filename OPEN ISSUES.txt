@@ -1,11 +1,26 @@
 STARLIGHT - OPEN ISSUES
-As of version 0.6.45 (2026-12-05). Mod name: Starlight - Starfield Ray Tracing (files renamed to Starlight.* in 0.5.264). Newest problems first within each group.
+As of version 0.6.63 (2026-12-06). Mod name: Starlight - Starfield Ray Tracing (files renamed to Starlight.* in 0.5.264). Newest problems first within each group.
 Kept up to date with every version (see AGENTS.md). Closed items move to the "RECENTLY CLOSED" list at the
 bottom, with the version that fixed them.
 
 
 === BEING WORKED ON NOW ===
 
+- Table tops flicker as the camera moves (video 220026): ~14% brighter for a frame or three, table tops only.
+  No single toggle changes it, RR off makes it worse, and some remains with all RT off. Next: check with
+  the mod disabled in MO2.
+- CJ's room: shadows and reflections look wrong and RT time jumps to ~54 ms (15 fps). Cause not found yet.
+  Intermittent: fine on the next load. If it returns, probe before reloading and note how you got in.
+
+- 0.6.47 fixes the earlier two-sided pole, but a different one-sided pole near The Viewport still casts a rectangle.
+  The 23:21 pair identifies the alpha blocker as the lit fixture itself. The owner reports the rectangle
+  stayed during the lamp comparison, and both paired probes were captured with lamps and sun on. Compare
+  F8 at the rectangle to see if Starlight is responsible. The printed alpha stretch endpoint uses the
+  falloff coefficient instead of the near offset; correct the probe print before tuning the cap.
+
+- Bad-record churn still present in the 0.6.47 soak, especially material 421/588 mesh swaps. Split the journal's
+  rejection reason to distinguish scale, rotation, position and mesh. Scene CPU work also reached ~27 ms in
+  several 55–58 ms frames around the 23:16 probe.
 - Garbage family 12 objects at the camera (0.8 m away, 30 m to 10 km "across", in and out every 50-100 ms) and
   invisible family 6 panels on the ground. IN TEST (0.6.41): both left out of the RT scene.
 
@@ -164,6 +179,9 @@ bottom, with the version that fixed them.
 
 === NEEDS CONFIRMING IN GAME (fixed, not yet checked) ===
 
+- 0.6.63: Reflection Amount Less / Default / Maximum, default 20% stronger than before.
+
+
 0. PARKED: exploding shadow when shooting a robot (still there in 0.5.285). Known: first person only, while
    shooting; human enemies too, not just robots (owner, 0.5.285, 22:43); Alt+Numpad 2 (RT flashlight off) stops it,
    as do Numpad 2 and Alt+Numpad 6. In the human fight the copies' shapes were fine (shadow hits 97%+ on the body). Ruled out by logs or tests:
@@ -257,6 +275,19 @@ P7. Fog and smoke lit and shadowed by RT lamps (light shafts that match RT shado
 P8. Speed-ups for leaves and fences (opacity micromaps) and ray sorting (SER). Blocked: the game ships
     D3D12 1.608, they need 1.619. NVAPI might allow micromaps anyway (unchecked).
 P9. Glass refraction: what is behind glass bends as through real glass. Big change; after 1.0.
+P10. Roughness-dependent reflection ray range (research 2026-12-05): keep mirrors long range and shorten
+     rough-surface rays first. A/B the GPU time, distant detail and brightness transitions.
+P11. Adaptive reflection ray density (research 2026-12-05): use fewer rays on stable rough surfaces, keep
+     polished surfaces and newly revealed pixels full-rate. Test with Ray Reconstruction on and off.
+P12. Clustered lamps for secondary hits (research 2026-12-05): profile the per-hit light-list walk first,
+     then try a conservative 3D light grid with a fallback for overflow and hits beyond the grid.
+P15. Fireplaces and fires flicker (owner idea 2026-12-06; the game itself holds them steady): vary the fire
+    lamp's light over time in the lamp pass, so lighting, shadows and reflections move. Needs a probe by a fire to
+    tell fire lamps from other warm lamps. DONE (0.6.61, owner confirmed).
+P14. Glowing window panels light the room (found 2026-12-06, greenhouse): bounce rays pick up the light of a
+    backlit pane they pass through, learned from what is on screen. Not started.
+P13. Spatiotemporal blue-noise sampling (research 2026-12-05): A/B against hash + R2 on glossy reflections
+     at the same ray count; check grain while still and crawl while moving.
 
 
 === PERFORMANCE ===
@@ -291,8 +322,31 @@ P9. Glass refraction: what is behind glass bends as through real glass. Big chan
 
 === RECENTLY CLOSED (for reference) ===
 
+- "Reflection Amount: Default / Maximum" menu option: added in 0.6.62 (owner confirmed).
+
+- Greenhouse far darker with RT on (roof blocked its box light): fixed in 0.6.59 (owner confirmed).
+
+- Reliant Medical hologram far too bright with RT on: fixed in 0.6.58 (owner confirmed).
+
+- Lamps showing twice in polished floors (RT-reflected fixtures plus our lamp highlights): 0.6.57, needs an in-game check.
+- Lights flickering in the New Atlantis roof glass: 0.6.57 averages the glass reflection while the view is still. Needs an
+  in-game check, standing still and moving.
+
+- Flagpole banner shadow vanishing from ~20 m away (only the pole's thin line left): the banner is skinned and lost its
+  RT slot to nearer NPC parts (0.6.54 ranks big skinned props by distance / size), and the exploding-robot guard
+  deleted its triangles (0.6.56 skips big few-bone props). CONFIRMED fixed by the owner.
+
+- Game freezing and getting closed at the first RT frame after loading a save (0.6.52, also 0.6.48-0.6.51): the
+  lamp shader's first driver compile takes ~40 s and ran on the render thread. 0.6.53 builds the RT shaders in the
+  background; RT switches on when they are ready. CONFIRMED in game (0.6.53 loaded; RT on after 56 s). 0.6.55 starts
+  the build at the main menu so RT is ready when the save loads.
+
 - Light poles throwing dark rectangles on the ground at both sides (the arms blocking the lamps inside them):
-  0.6.45, needs an in-game check.
+  0.6.45/0.6.46 missed it; 0.6.47 fixes the real cause (the near-lamp check ran past the lamp's near offset).
+  CONFIRMED fixed by the owner in game (2026-12-05) for the T-shaped poles. The single-arm poles: 0.6.52 (lamp inside
+  its pole's bounds no longer shadowed by it) did not fix it (owner screenshot 21:22, still there); 0.6.54 raises the
+  pole size limit 6 -> 12 m and the probe prints the test's inputs. CONFIRMED fixed by the owner (0.6.55). 0.6.48-0.6.51 (ChatGPT) crashed on save load and
+  were rolled back.
 
 - Shadows vanishing 1-3 frames as objects left the scene as "bad record" during detail swaps (49 of 198 pops in
   the 0.6.43 soak): 0.6.44, needs a soak to confirm.

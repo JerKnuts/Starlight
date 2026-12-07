@@ -66,6 +66,21 @@ Details, ranked by fit with what Starlight already has (written 2026-12-04, duri
 5. **Speed: opacity micromaps and shader execution reordering.** Up to 2.3x / 2x in Microsoft's best cases; alpha-tested foliage would gain most. Both need Agility SDK 1.619 / Shader Model 6.9, but the game ships D3D12Core 1.608 and its exe pins that version. NVAPI's own micromap API might work on RTX 40/50 regardless; unverified. SER only applies to raygen shaders, not our inline RayQuery compute passes.
 6. **Glass refraction.** RTX Remix replaces the surface behind glass with the refracted one. Big change to the OIT composite; post-1.0.
 
+**Research follow-up (2026-12-05, 0.6.47):**
+
+- **P10. Roughness-dependent reflection ray range.** First performance prototype. Keep the existing range for mirrors and reduce it smoothly on rough surfaces in `TraceGlossy`, which currently sends every ray to `MaxDistance`. Start with an A/B switch and the existing smoothed probe fallback. Check distant reflected objects, brightness transitions, and reflections GPU time at a fixed view. [Ray Tracing in Control, §46.2.1](https://developer.download.nvidia.com/ray-tracing-gems/rtg2-chapter46-preprint.pdf#page=5).
+- **P11. Adaptive reflection ray density.** Use the existing rotating 2x2 trace grid as the starting point. Keep polished surfaces and newly revealed pixels full-rate; try lower ray density on stable rough patches. Add variance-guided promotion only after the fixed-rate version is clean. Check depth and normal boundaries, camera motion, and both Ray Reconstruction modes. [AMD FidelityFX SSSR tile classification](https://gpuopen.com/manuals/fidelityfx_sdk/techniques/stochastic-screen-space-reflections/).
+- **P12. Clustered lamp lists for secondary hits.** `LocalLights` still walks up to 512 records per hit, even where shadow rays are capped. Profile loop cost first; if warranted, build a conservative 3D light list reusable by reflections and GI with a full-list fallback on overflow or outside the grid. Validate in a lamp-heavy interior, including off-screen hits. [Ray Tracing in Control, §46.1.4](https://developer.download.nvidia.com/ray-tracing-gems/rtg2-chapter46-preprint.pdf#page=4).
+- **P15. Flickering firelight** (owner idea, 2026-12-06). Vary a fire lamp's intensity (and slightly its shadow position)
+  over time in the lamp pass and secondary hits. Done (0.6.61, owner confirmed): intensity only, lamps with no blue.
+- **P14. Glowing window panels light the room** (2026-12-06, greenhouse probes). Family 13 panes are mask 0x20, which no
+  GI ray hits, so backlit panels add no bounce light. Learn each pane's brightness from the screen and add it to GI rays
+  that cross it. Not started; first compare with RT off.
+- **P13. Spatiotemporal blue-noise sampling.** Compare a 2D blue-noise sequence to the current per-pixel hash plus R2 step on glossy reflections at the same ray budget. Measure visible grain and motion crawl. Start with one pass so gains or regressions can be attributed. [Wolfe et al., Spatiotemporal Blue Noise Masks](https://research.nvidia.com/publication/2022-07_spatiotemporal-blue-noise-masks).
+
+**P5 implementation reference:** NVIDIA's [DXR self-intersection guide](https://developer.nvidia.com/blog/solving-self-intersection-artifacts-in-directx-raytracing/) derives the offset from triangle and transform error. Start with secondary rays spawned from known RT triangle hits. A floating-point offset alone cannot reconcile the game's drawn depth with a different RT detail mesh.
+
+
 ## Beta release on Nexus (decided 2026-11-24; version left open on 2026-12-05: it ships when the owner says)
 
 Why: another modder is posting RT screenshots, so the first working release becomes the reference. Ship a clearly labelled beta, not a dev build. The beta version is no longer fixed (was 0.8.0): the owner decides when (2026-12-05). Owner, 2026-12-03: "Let's make 0.8.0 the BETA release and work on any other big additions we can implement": 0.6.0 and 0.7.0 are big additions first (see "Before the beta" below).

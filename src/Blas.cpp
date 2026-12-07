@@ -1073,7 +1073,9 @@ namespace rt
             const std::uint32_t meshCount = static_cast<std::uint32_t>(meshes.sizeBytes / kMeshStride);
 
             // Candidates recorded kRing frames ago (instance, mesh, distance), nearest first.
-            struct Cand { std::uint32_t instance, mesh; float dist; };
+            // 0.6.54: dist is the slot rank (distance, divided by half size / 2 m for skinned props over 2 m: BuildInstances);
+            // real is the true distance, for the log.
+            struct Cand { std::uint32_t instance, mesh; float dist, real; };
             std::vector<Cand> cands;
             if (g_skin.frames >= kRing && g_skin.candsMapped[ring]) {
                 const std::uint32_t* c = g_skin.candsMapped[ring];
@@ -1081,9 +1083,10 @@ namespace rt
                 cands.reserve(n);
                 for (std::uint32_t i = 0; i < n; ++i) {
                     const std::uint32_t* e = c + 4 + i * 4;
-                    float d;
+                    float d, r;
                     std::memcpy(&d, &e[2], 4);
-                    cands.push_back({ e[0], e[1], d });
+                    std::memcpy(&r, &e[3], 4);
+                    cands.push_back({ e[0], e[1], d, r });
                 }
                 std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.dist < b.dist; });
             }
@@ -1285,7 +1288,7 @@ namespace rt
                 }
                 for (const auto* s : active) {
                     float d = -1.0f;
-                    for (const auto& c : cands) if (c.instance == s->instance) { d = c.dist; break; }
+                    for (const auto& c : cands) if (c.instance == s->instance) { d = c.real; break; }
                     REX::INFO("Starlight: [mark]   now: slot {} instance {} mesh {} ({} verts) {}", static_cast<std::uint32_t>(s - g_skin.slots),
                         s->instance, s->mesh, s->vcount, d >= 0.0f ? std::format("{:.1f} m", d) : std::string("(not a candidate this frame)"));
                 }
@@ -1316,7 +1319,7 @@ namespace rt
                     g_skinDump.rows.clear();
                     for (auto* s : active) {
                         float dist = -1.0f;
-                        for (const auto& c : cands) if (c.instance == s->instance) { dist = c.dist; break; }
+                        for (const auto& c : cands) if (c.instance == s->instance) { dist = c.real; break; }
                         g_skinDump.rows.push_back({ static_cast<std::uint32_t>(s - g_skin.slots), s->instance, s->mesh, s->vcount, s->icount / 3, dist });
                     }
                 }
@@ -1441,7 +1444,7 @@ namespace rt
                         g_skinBounds.inst[ring][si] = s->instance;
                         g_skinBounds.mesh[ring][si] = s->mesh;
                         float d = -1.0f;
-                        for (const auto& c : cands) if (c.instance == s->instance) { d = c.dist; break; }
+                        for (const auto& c : cands) if (c.instance == s->instance) { d = c.real; break; }
                         g_skinBounds.dist[ring][si] = d;
                     }
                     g_skinBounds.frame[ring] = frame;

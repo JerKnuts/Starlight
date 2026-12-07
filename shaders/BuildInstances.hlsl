@@ -299,7 +299,22 @@ void main(uint3 tid : SV_DispatchThreadID)
             if (SkinRadius > 0.0f)
             {
                 const float dist = length(t - PerSceneRows[0].xyz);
-                if (dist < SkinRadius)
+                // 0.6.54: big skinned props (a 16 m cloth banner around a flagpole, 5 bones) rank by distance / (half size / 2 m):
+                // their shadow is far bigger than a character part's, but nearer NPC parts took all 128 slots, so from ~20 m on
+                // the banner left the RT scene and its pole cast only a thin line (owner screenshots 21:25). Objects up to 2 m half
+                // size (characters and their gear) rank by plain distance as before.
+                float rank = dist;
+                {
+                    const uint sm = (AlphaTest & 4u) != 0u ? Lods.Load(id * 80 + 24) : mesh;
+                    if (sm < MeshCount)
+                    {
+                        const uint sh0 = Meshes.Load(sm * 52);
+                        const float half = s * asfloat(Meshes.Load(sm * 52 + 48)) * 32767.0f * (((sh0 >> 30) & 1u) ? 2.0f : 1.0f);
+                        if (half > 2.0f && half < 50.0f)
+                            rank = dist * 2.0f / half;
+                    }
+                }
+                if (rank < SkinRadius && dist < 150.0f)
                 {
                     uint c;
                     SkinCands.InterlockedAdd(0, 1u, c);
@@ -309,7 +324,7 @@ void main(uint3 tid : SV_DispatchThreadID)
                     // dark blobs on empty floors. The ray shaders' RecordMesh already uses entry 1 then.
                     const uint skinMesh = (AlphaTest & 4u) != 0u ? Lods.Load(id * 80 + 24) : mesh;
                     if (c < kSkinCandidates && skinMesh < MeshCount)
-                        SkinCands.Store4(16 + c * 16, uint4(id, skinMesh, asuint(dist), 0u));
+                        SkinCands.Store4(16 + c * 16, uint4(id, skinMesh, asuint(rank), asuint(dist)));  // 0.6.54: rank (CPU sorts and keeps slots by it), true distance
                 }
                 for (uint i = 0; i < SkinSlotCount; ++i)
                 {

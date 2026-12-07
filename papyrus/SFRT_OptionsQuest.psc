@@ -22,6 +22,9 @@ GameplayOption Property SFRT_GPO_GlassReflections Auto Const Mandatory
 GlobalVariable Property SFRT_GlassReflections Auto Const Mandatory
 GameplayOption Property SFRT_GPO_RayReconstruction Auto Const Mandatory
 GlobalVariable Property SFRT_RayReconstruction Auto Const Mandatory
+{0.6.58: Reflection Amount. 0.6.63: 0 less, 1 default, 2 maximum}
+GameplayOption Property SFRT_GPO_ReflectionAmount Auto Const Mandatory
+GlobalVariable Property SFRT_ReflectionAmount Auto Const Mandatory
 
 Event OnQuestInit()
     Setup()
@@ -51,4 +54,5 @@ Function Sync()
     SFRT_SunShadows.SetValue(SFRT_GPO_SunShadows.GetValue())
     SFRT_GlassReflections.SetValue(SFRT_GPO_GlassReflections.GetValue())
     SFRT_RayReconstruction.SetValue(SFRT_GPO_RayReconstruction.GetValue())
+    SFRT_ReflectionAmount.SetValue(SFRT_GPO_ReflectionAmount.GetValue())
 EndFunction

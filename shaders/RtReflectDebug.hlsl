@@ -76,7 +76,8 @@ cbuffer Params : register(b1)
     uint  PitchBytes;    // row pitch of the output footprint (256-aligned)
     float MaxDistance;   // mirror ray length, world units
     float Scale;         // output brightness
-    uint  MaterialCount; // entries readable in Materials (0 = no records: grey hits)
+    uint  MaterialCountFire; // bits 0..23: entries readable in Materials (0 = no records: grey hits);
+                             // 0.6.60: bits 24..31 = fire flicker brightness x 64 (0 = off; 0.6.61: was x 128)
     uint  Flags;         // bit 0 = sun direction valid; bit 1 (0.2.31) = replace the game's reflections everywhere;
                          // bit 2 (0.2.34) = no sun shadow rays at reflection hits (low quality)
     float SunIntensity;  // 0.2.26: placeholder lighting until R4 calibrates against the game's units
@@ -104,6 +105,7 @@ cbuffer Params : register(b1)
 };
 // 0.2.34: TraceScale: 1 = a ray per pixel, 2 = a ray per 2x2 block (position rotates every frame)
 // 0.2.49: VegMaterialCount / AlphaParamsCount: entries readable in VegMaterials / AlphaParams (alpha test)
+#define MaterialCount    (MaterialCountFire & 0xFFFFFFu)
 #define TraceScale       (PackedCounts >> 29)
 #define VegMaterialCount (PackedCounts & 0xFFFFu)
 #define AlphaParamsCount ((PackedCounts >> 16) & 0x1FFFu)
@@ -286,6 +288,49 @@ uint PixelShell(float3 posRel)
 // 0.5.232: RAY_FLAG_CULL_NON_OPAQUE while the on-screen lamp pass traces (alpha-tested surfaces and characters are covered
 // by LampAlphaBlocked there, aimed at the lamp centre: hard shadows for grates and fences along the whole way).
 static uint g_lampRayFlags = RAY_FLAG_NONE;
+// 0.6.52: the lamp's own fixture. A New Atlantis single-arm light pole (instances 26951 + 26941, ~8 m across) blocked its spot
+// lamp 1.65-2.0 m from it, both in the opaque shadow ray and in the near-lamp stretch (owner probes 23:16-23:21 and 20:18),
+// past 0.6.47's near-offset cutoff: a dark rectangle on the ground next to the pole that the game doesn't draw. A blocker within
+// kFixtureReach of the lamp is the lamp's fixture when the lamp lies inside that object's own bounding box (the TLAS transform is
+// rotation x k, so object space is the -1..1 cube) and the object is small (half extent up to kFixtureMaxHalf): a pole or a
+// lamp post, not a building or a room shell. Set g_shadowLampDist (the lamp's distance along the ray) before LampShadowHit.
+static const float kFixtureReach = 2.5f;
+static const float kFixtureMaxHalf = 12.0f;  // 0.6.54: 6 -> 12 (a tall pole with its origin at the base has k = its height)
+static float g_shadowLampDist = -1.0f;
+// 0.6.54 probe: the blocker's half size k and the lamp's position in its object space (-1..1 = inside).
+float4 FixtureInfo(float3x4 o2w, float3 lampW)
+{
+    const float3 c0 = float3(o2w[0][0], o2w[1][0], o2w[2][0]);
+    const float3 c1 = float3(o2w[0][1], o2w[1][1], o2w[2][1]);
+    const float3 c2 = float3(o2w[0][2], o2w[1][2], o2w[2][2]);
+    const float k2 = max(dot(c0, c0), 1e-8f);
+    const float3 d = lampW - float3(o2w[0][3], o2w[1][3], o2w[2][3]);
+    return float4(sqrt(k2), float3(dot(c0, d), dot(c1, d), dot(c2, d)) / k2);
+}
+static float3x4 g_shadowHitXf = (float3x4)0;  // 0.6.54 probe: the transform and hit group of LampShadowHit's blocker
+static uint g_shadowHitGroup = 0u;
+bool LampInFixture(float3x4 o2w, float3 lampW)
+{
+    const float3 c0 = float3(o2w[0][0], o2w[1][0], o2w[2][0]);
+    const float3 c1 = float3(o2w[0][1], o2w[1][1], o2w[2][1]);
+    const float3 c2 = float3(o2w[0][2], o2w[1][2], o2w[2][2]);
+    const float k2 = dot(c0, c0);
+    const float k = sqrt(k2);
+    if (!(k > 0.01f) || k > kFixtureMaxHalf)
+        return false;
+    const float3 d = lampW - float3(o2w[0][3], o2w[1][3], o2w[2][3]);
+    const float3 obj = float3(dot(c0, d), dot(c1, d), dot(c2, d)) / k2;
+    return all(abs(obj) <= 1.0f + 0.3f / k);
+}
+// 0.6.59: box lamps (type 1: parallel light inside a box) and the structure around them. A greenhouse's main light is a
+// box lamp above its roof, and the 32 m roof object blocked every ray to it (floor probes 22:36: blocked at 7.95 m, the
+// lamp inside that object's own bounds), leaving the room far darker than the game draws it. A blocker whose bounds
+// contain the point where the ray reaches the lamp's start plane is the housing or roof the light shines through.
+bool BoxLampShell(float3x4 o2w, float3 endW)
+{
+    const float4 info = FixtureInfo(o2w, endW);
+    return info.x > 0.01f && all(abs(info.yzw) <= 1.0f);
+}
 float LampShadowHit(float3 origin, float3 dir, float range, float viewDist, float3 surfN, float3 posRel, inout uint selfInst,
                     out uint hitInst)
 {
@@ -343,6 +388,10 @@ float LampShadowHit(float3 origin, float3 dir, float range, float viewDist, floa
         // draws. Cydonia probes: a >150 m stand-in (instance 142625, family 6) ran 0.17-0.40 m above a floor and blocked a
         // spotlight there: a long curved shadow line.
         bool skip = t <= kLampCoverGap || group == 3u || (!front && t < selfGap);
+        if (!skip && group == 0u && g_shadowLampDist > 0.0f && g_shadowLampDist - t < kFixtureReach)  // 0.6.52: the lamp's fixture
+            skip = LampInFixture(o2w, origin + dir * g_shadowLampDist);
+        if (!skip && group == 0u && g_shadowLampDist >= 1.0e8f)  // 0.6.59: box lamp (DlAtten's marker distance)
+            skip = BoxLampShell(o2w, origin + dir * range);
         // 0.5.243: and only if the hit lies (nearly) in the shaded surface's own plane: a duplicate of the surface is within a
         // few cm of it, while a chair's foot plate, parallel to the floor but standing on it, is not the floor.
         if (!skip && t < selfGap && abs(t * dot(dir, surfN)) < 0.01f + viewDist * 0.006f)
@@ -373,7 +422,11 @@ float LampShadowHit(float3 origin, float3 dir, float range, float viewDist, floa
             skip = hitInst == shellInst;
         }
         if (!skip || tries == 7)
+        {
+            g_shadowHitXf = o2w;  // 0.6.54 probe (unused elsewhere, so the compiler drops it)
+            g_shadowHitGroup = group;
             return t;
+        }
         if (!nearest)
         {
             nearest = true;  // same ray again, nearest hit first
@@ -625,6 +678,13 @@ bool DlLoad(uint i, out DlLight l)
     l.noInvSq = (r0.w & 1u) != 0;
     l.channels = r0.y;
     l.gameShadow = ((r0.x >> 20) & 1u) != 0;
+    // 0.6.60: firelight flickers (the game holds it steady). A fire's lamps are orange with no blue at all (fireplace probe
+    // 22:37: spot (4074, 799, 0) and two points (206, 40, 0)); the warm room lamps around them all have blue. The
+    // brightness comes from the CPU clock, so it doesn't speed up or slow down with the frame rate.
+    const uint fire = MaterialCountFire >> 24;
+    if (fire != 0u && l.colour.r > 0.0f && l.colour.b <= 0.02f * l.colour.r && l.colour.g >= 0.1f * l.colour.r &&
+        l.colour.g <= 0.45f * l.colour.r)
+        l.colour *= float(fire) / 64.0f;
     return l.k >= 0.0f && l.k < 1.0e8f && all(l.colour >= 0.0f) && max(l.colour.r, max(l.colour.g, l.colour.b)) < 1.0e6f &&
            all(isfinite(l.pos));
 }
@@ -668,7 +728,7 @@ float DlAtten(uint type, DlLight l, float3 P, out float3 L, out float range)
         const float radial = SafePow(max(t * t * (3.0f - 2.0f * t), 0.0f), l.pLo);
         att = (l.noInvSq ? 1.0f : 1.0f / (along * along + 1.0f)) * (3.0f - 2.0f * a) * (a * fall) * (a * fall) * radial;
         L = -l.axis;
-        range = 2000.0f;
+        range = max(along - l.nearOff, 0.1f);  // 0.6.59 (was 2000 m): nothing behind the box's start plane shadows it
         g_dlTailEnd = range;  // 0.5.232
     }
     else
@@ -704,7 +764,12 @@ float DlAtten(uint type, DlLight l, float3 P, out float3 L, out float range)
         // (game-shadowed) was blocked by trim 1.8 m from the lamp, 25% of the way, while the game lit the poster. Shadow maps
         // lose such near-light occluders (near plane, bias, resolution); occluders nearer the surface still shadow.
         range = dist - max(max(0.3f, l.nearOff + 0.1f), 0.3f * dist);
-        g_dlTailEnd = dist - max(0.3f, l.nearOff + 0.1f);  // 0.5.229
+        // 0.6.47: the near-lamp stretch stops at 1.3 x the near offset + 0.1 m (was near offset + 0.1). The New Atlantis T-pole
+        // lamps are spots ~1 m above the arms with a 0.97 m near offset: the 0.6.46 probe found the arm (instance 27645) at 1.05 m
+        // from the lamp, just past the old end (1.07 m), throwing a dark rectangle at both sides of every pole. The game's own
+        // shadows start at the near offset and don't show the arm. Lamps with a small near offset (grates 0.4 m under a ceiling
+        // lamp) are unchanged.
+        g_dlTailEnd = dist - max(0.3f, l.nearOff * 1.3f + 0.1f);  // 0.5.229
         g_dlLampDist = dist;  // 0.5.278
     }
     return att;
@@ -758,23 +823,33 @@ static bool g_lampPixelOnChar = true;  // 0.5.246: set by DlShade per pixel; tru
 // removed them, the [lamps] probe said "near-lamp stretch 4.29-5.83 m: BLOCKED by an alpha-tested surface"). A blocker this
 // close to the lamp is its housing when a short ray onward from the lamp, away from the pixel, meets the same object: the
 // lamp sits inside it. A grate under a ceiling lamp still blocks (the ray past the lamp meets the ceiling, not the grate).
-static const float kLampFixtureGap = 0.75f;  // m from the lamp
-bool LampInsideObject(float3 lampPos, float3 dir, uint inst)
+// 0.6.46: 0.6.45 didn't catch it (owner, same pole, rectangles still there; probes still "BLOCKED"). Now up to 2 m from the
+// lamp (was 0.75), the onward ray reaches 1.5 m (was 1), and a part placed at the same spot as the blocker counts as the same
+// object (the pole is two models at one placement: 34474 and 34467).
+static const float kLampFixtureGap = 2.0f;  // m from the lamp
+static float3 g_tailBlockerXfT = 0.0f;      // 0.6.46: the blocker's placement (object-to-world translation)
+static float3x4 g_tailBlockerXf = (float3x4)0;  // 0.6.52: its whole transform (LampInFixture)
+static uint   g_tailFixture = 0u;           // 0.6.46 probe: 0 not tested (too far / none), 1 tested: not its housing, 2 skipped as its housing
+static uint   g_tailFirstInst = 0xFFFFFFFFu;
+static float  g_tailFirstFromLamp = -1.0f;
+bool LampInsideObject(float3 lampPos, float3 dir, uint inst, float3 placeT)
 {
     RayDesc r;
     r.Origin = lampPos;
     r.Direction = dir;
     r.TMin = 0.0f;
-    r.TMax = 1.0f;
+    r.TMax = 1.5f;
     RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
     q.TraceRayInline(Scene, RAY_FLAG_NONE, kSolidMask, r);
     uint c = 0;
     bool found = false;
     while (q.Proceed())
     {
-        if (++c > 16 || q.CandidateInstanceID() == inst)
+        const float3x4 xf = q.CandidateObjectToWorld3x4();
+        const bool same = q.CandidateInstanceID() == inst || all(abs(float3(xf[0][3], xf[1][3], xf[2][3]) - placeT) < 0.05f);
+        if (++c > 16 || same)
         {
-            found = q.CandidateInstanceID() == inst;
+            found = same;
             q.Abort();
         }
     }
@@ -861,6 +936,11 @@ bool LampTailQuery(float3 origin, float3 dir, float from, float to, float nearSe
             capped = cands > 16;
             g_tailHitGroup = hg;  // 0.5.278
             g_tailObjHit = aq.CandidateObjectRayOrigin() + aq.CandidateObjectRayDirection() * candidateT;  // 0.5.279
+            {
+                const float3x4 bx = aq.CandidateObjectToWorld3x4();  // 0.6.46
+                g_tailBlockerXfT = float3(bx[0][3], bx[1][3], bx[2][3]);
+                g_tailBlockerXf = bx;  // 0.6.52
+            }
             aq.CommitNonOpaqueTriangleHit();
             aq.Abort();
         }
@@ -871,12 +951,26 @@ bool LampTailQuery(float3 origin, float3 dir, float from, float to, float nearSe
 bool LampTailBlocked(float3 origin, float3 dir, float from, float to, float nearSelfGap, float nearOtherGap, float3 posRel,
                      inout uint selfInst, out uint blocker, out float hitT, out bool capped)
 {
+    g_tailFixture = 0u;
+    g_tailFirstInst = 0xFFFFFFFFu;
+    g_tailFirstFromLamp = -1.0f;
     bool blocked = LampTailQuery(origin, dir, from, to, nearSelfGap, nearOtherGap, posRel, selfInst, blocker, hitT, capped);
     if (!blocked || capped || g_tailHitGroup != 0u)
         return blocked;
     const float lampT = g_tailLampDist > 0.0f ? g_tailLampDist : to + 0.3f;  // 0.6.45: the lamp's own housing (see above)
-    if (lampT - hitT >= kLampFixtureGap || !LampInsideObject(origin + dir * lampT, dir, blocker))
+    g_tailFirstInst = blocker;
+    g_tailFirstFromLamp = lampT - hitT;
+    if (lampT - hitT < kFixtureReach && LampInFixture(g_tailBlockerXf, origin + dir * lampT))
+        g_tailFixture = 3u;  // 0.6.52: the lamp lies inside the blocker's bounds (a pole's own lamp)
+    else if (lampT - hitT >= kLampFixtureGap)
         return blocked;
+    else
+    {
+        g_tailFixture = 1u;
+        if (!LampInsideObject(origin + dir * lampT, dir, blocker, g_tailBlockerXfT))
+            return blocked;
+        g_tailFixture = 2u;
+    }
     // Its housing: look again only on the way before it (the first trace stopped at the first hit found, not the nearest).
     return LampTailQuery(origin, dir, from, hitT - 0.02f, nearSelfGap, nearOtherGap, posRel, selfInst, blocker, hitT, capped);
 }
@@ -992,7 +1086,9 @@ float3 LocalLights(float3 pw, float3 nw)
             // here (no flashlight exception off screen: its shadows at reflection hits can't be seen).
             const bool ownLight = sq.CommittedInstanceContributionToHitGroupIndex() == 2u &&
                                   (min(topLD[t], 1.0e6f) - sq.CommittedRayT() < kCharOwnLightGap || topCD[t] < kCharCamLampDist);  // 0.5.284: 0.5.283's camera rule removed
-            if (sq.CommittedInstanceContributionToHitGroupIndex() == 3u || cover || ownLight)
+            const bool shell = topLD[t] >= 1.0e8f && sq.CommittedInstanceContributionToHitGroupIndex() == 0u &&
+                               BoxLampShell(sq.CommittedObjectToWorld3x4(), sray.Origin + sray.Direction * topR[t]);  // 0.6.59
+            if (sq.CommittedInstanceContributionToHitGroupIndex() == 3u || cover || ownLight || shell)
             {
                 coverSkipped = coverSkipped || cover;
                 sray.TMin = sq.CommittedRayT() + 0.01f;
@@ -1363,6 +1459,47 @@ float3 UnpackNormal(uint v)
     return float3(v & 1023u, (v >> 10) & 1023u, (v >> 20) & 1023u) / 1023.0f * 2.0f - 1.0f;
 }
 
+// 0.6.58: self-lit screens (the Reliant Medical hologram) write a G-buffer normal that has nothing to do with the
+// surface: probes read N.V -0.10 and -0.19 on a disc seen head-on. Fresnel then went to its maximum (weight 0.7), the
+// mirror ray hit the screen itself and GI gathered from the layer 4 cm away, so the screen glowed far brighter than the
+// game draws it. A normal that is near edge-on while the depth buffer says the surface faces the camera is not usable:
+// such pixels keep the game's own reflection and indirect light.
+float3 DepthPosRel(int2 g, int2 gs, out float depth)
+{
+    g = clamp(g, int2(0, 0), gs - 1);
+    depth = GDepth[g];
+    const float2 uv = (float2(g) + 0.5f) / float2(gs);
+    const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+    const float4 h = ndc.x * PerSceneRows[13] + ndc.y * PerSceneRows[14] + WorldDepth(depth) * PerSceneRows[15] + PerSceneRows[16];
+    return h.xyz / h.w;
+}
+
+bool JunkNormal(int2 g, float3 n)
+{
+    int2 gs;
+    GDepth.GetDimensions(gs.x, gs.y);
+    float d0, da, db;
+    const float3 c = DepthPosRel(g, gs, d0);
+    if (d0 <= 0.0f)
+        return false;
+    const float3 toCam = -c / max(length(c), 1e-4f);
+    const float nv = dot(n, toCam);
+    if (nv >= 0.3f)
+        return false;
+    // of each pair of neighbours, the one closer in depth (the other may lie past an edge)
+    const float3 xa = DepthPosRel(g + int2(2, 0), gs, da) - c;
+    const float3 xb = c - DepthPosRel(g - int2(2, 0), gs, db);
+    const float3 tx = abs(da - d0) < abs(db - d0) ? xa : xb;
+    const float3 ya = DepthPosRel(g + int2(0, 2), gs, da) - c;
+    const float3 yb = c - DepthPosRel(g - int2(0, 2), gs, db);
+    const float3 ty = abs(da - d0) < abs(db - d0) ? ya : yb;
+    const float3 gn = cross(tx, ty);
+    const float len = length(gn);
+    if (len <= 1e-12f)
+        return false;
+    return abs(dot(gn / len, toCam)) - nv > 0.5f;
+}
+
 // Everything the composite needs about a pixel (shared by the trace and resolve passes).
 struct Surface
 {
@@ -1447,8 +1584,8 @@ Surface LoadSurface(uint2 p, uint addr)
             sf.rough = max(sf.rough, sqrt(sqrt(a2)));
         }
     }
-    if (type == 1 || type == 8)
-        sf.k = 0.0f;  // skin/hair-like: the game's shader takes their roughness from a table; leave them to the game
+    if (type == 1 || type == 8 || JunkNormal(int2(g), sf.n))
+        sf.k = 0.0f;  // 0.6.58: or an unusable normal (self-lit screens). skin/hair-like: the game's shader takes their roughness from a table; leave them to the game
     else
         sf.k = replaceAll ? 1.0f : 1.0f - smoothstep(FadeStart, max(FadeEnd, FadeStart + 1e-3f), sf.rough);
     if (sf.k <= 0.0f)
@@ -2287,6 +2424,7 @@ void Glass(uint3 tid : SV_DispatchThreadID)
     #define GLASS_RING(stage) { if (ringPixel) { const uint ra_ = GlassRingBase + (Frame & 63u) * 64u; Out.Store4(ra_ + 48u, asuint(ringParts)); Out.Store4(ra_, uint4(Frame, (stage) | ringBits, ringInst, asuint(ringT))); Out.Store4(ra_ + 16u, uint4(gcFirst | (gcFall << 16), asuint(ringStand), asuint(ringValid), asuint(ringLum))); Out.Store4(ra_ + 32u, uint4(ringHit, ringHitLod, ringLookup, asuint(ringGlow))); } }
     const uint addr = p.y * PitchBytes + p.x * 4;
     const uint reflAddr = GlassReflBase + (p.y * Size.x + p.x) * 8u;
+    const uint2 glassPrev = Out.Load2(reflAddr);  // 0.6.57: last frame's glass reflection at this pixel (blended below)
     Out.Store2(reflAddr, uint2(0u, 0u));  // 0.5.70: no glass reflection here unless written below
     const float3 scene = UnpackR11G11B10(Out.Load(addr));
     const float sceneLum = dot(scene, float3(0.3f, 0.59f, 0.11f)) + 0.02f;
@@ -2749,7 +2887,25 @@ void Glass(uint3 tid : SV_DispatchThreadID)
     }
     // 0.5.61: no per-pixel coverage fade any more (it followed the smoke density); the object's score sets the strength.
     // 0.5.70: written to the reflection layer; GlassComposite blurs it and adds it to the scene.
-    Out.Store2(reflAddr, uint2(PackR11G11B10(radiance * e * fresnel * GlassStrength * valid), asuint(max(tg, 1e-3f))));
+    float3 glassOut = radiance * e * fresnel * GlassStrength * valid;
+    // 0.6.57: average over a few frames while the view is still. One reflection ray per pixel with the camera's sub-pixel
+    // jitter lands on a thin light strip one frame and the beam beside it the next (owner videos of the New Atlantis roof
+    // glass; probe: 0.75 / 0.42 alternating with a still camera). Still = this glass point sat within 1.5 pixels of here last
+    // frame and at the same distance; while moving, only this frame's ray is used, so nothing smears.
+    const float prevT = asfloat(glassPrev.y);
+    if ((Flags & 2048u) && prevT > 0.0f && abs(prevT - tg) < 0.02f * tg + 0.05f)
+    {
+        const float3 grel = pr.Origin + dir * tg - asfloat(Out.Load3(GlassCamBase));
+        const float4 gclip = grel.x * asfloat(Out.Load4(GlassCamBase + 80)) + grel.y * asfloat(Out.Load4(GlassCamBase + 96)) +
+                             grel.z * asfloat(Out.Load4(GlassCamBase + 112)) + asfloat(Out.Load4(GlassCamBase + 128));
+        if (gclip.w > 1e-4f)
+        {
+            const float2 gpx = float2(gclip.x / gclip.w * 0.5f + 0.5f, 0.5f - gclip.y / gclip.w * 0.5f) * float2(Size);
+            if (length(gpx - (float2(p) + 0.5f)) < 1.5f)
+                glassOut = lerp(UnpackR11G11B10(glassPrev.x), glassOut, 0.15f);
+        }
+    }
+    Out.Store2(reflAddr, uint2(PackR11G11B10(glassOut), asuint(max(tg, 1e-3f))));
     GLASS_RING(5u)
 }
 
@@ -3982,6 +4138,16 @@ void GiResolve(uint3 tid : SV_DispatchThreadID)
         Out.Store(addr, GameSpec.Load(addr));  // sky: the game's value
         return;
     }
+    {
+        uint2 gsj;
+        GDepth.GetDimensions(gsj.x, gsj.y);
+        const uint2 gj = min(uint2((float2(p) + 0.5f) / float2(Size) * float2(gsj)), gsj - 1);
+        if (JunkNormal(int2(gj), DecodeNormalWorld(GNormal[gj].xy)))
+        {
+            Out.Store(addr, GameSpec.Load(addr));  // 0.6.58: self-lit screens keep the game's value
+            return;
+        }
+    }
     const float e = max(Exposure(), 1e-6f);
     const uint2 ts = TraceSize();
     const float2 c = (float2(p) + 0.5f) / float(TraceScale) - 0.5f;
@@ -4239,7 +4405,7 @@ void DumpLamps(uint dl, float3 posRel, float3 n, uint pixelChannels, float viewD
     [loop] for (uint type = 0; type < 3; ++type)
     {
         const uint b = min(LightCounts.Load(type * 8), 512u), e = min(LightCounts.Load(type * 8 + 4), 512u);
-        [loop] for (uint i = b; i < e && nL < 32; ++i)  // 0.5.252: 32 lamps at 96 B (was 40 at 80)
+        [loop] for (uint i = b; i < e && nL < 22; ++i)  // 0.5.252: 32 lamps at 96 B (was 40 at 80); 0.6.54: 22 at 144 B
         {
             DlLight l;
             if (!DlLoad(i, l))
@@ -4250,12 +4416,13 @@ void DumpLamps(uint dl, float3 posRel, float3 n, uint pixelChannels, float viewD
             float3 L;
             float range;
             const float att = DlAtten(type, l, P, L, range);
-            const uint o = dl + 64 + nL * 96;  // 0.5.41: 80 bytes per lamp (+ shadow ray result); 0.5.252: 96 (+ colour)
+            const uint o = dl + 64 + nL * 144;  // 0.5.41: 80 bytes per lamp (+ shadow ray result); 0.5.252: 96 (+ colour)
             Rad.Store4(o, uint4(i | (type << 16), asuint(LightRows[i * 8].x), l.channels, asuint(l.k)));
             Rad.Store4(o + 16, asuint(float4(l.nearOff, l.pHi, l.pLo, l.r4x)));
             Rad.Store4(o + 32, asuint(float4(l.r4y, l.coneEnd, dist, att)));
             const float tailEnd = g_dlTailEnd;  // 0.5.230: the near-lamp stretch (LampTailBlocked), +4 = exists, +8 = blocked
             bool tailBlocked = false;
+            g_tailFirstInst = 0xFFFFFFFFu;  // 0.6.46
             if (att > 0.0f && range > 0.1f && tailEnd > range + 0.05f)
             {
                 g_tailLampDist = g_dlLampDist < 1.0e8f ? g_dlLampDist : -1.0f;  // 0.6.45: for the lamp-housing test
@@ -4272,15 +4439,26 @@ void DumpLamps(uint dl, float3 posRel, float3 n, uint pixelChannels, float viewD
             uint hitInst = 0xFFFFFFFFu, hitBucket = 0;
             if (att > 0.0f && range > 0.1f)
             {
+                g_shadowLampDist = g_dlLampDist;  // 0.6.52 (DlAtten was called above for this lamp); 0.6.59: 1e9 = box lamp
                 hitT = LampShadowHit(PerSceneRows[0].xyz + posRel + n * (0.03f + viewDist * 0.001f),
                                      rr * L.x + uu * L.y + f * L.z, range, viewDist, n, posRel, probeSelf, hitInst);
+                g_shadowLampDist = -1.0f;
                 if (hitT >= 0.0f)
                     hitBucket = Lods.Load(hitInst * 80);
                 else
                     hitInst = 0xFFFFFFFFu;
             }
             Rad.Store4(o + 64, uint4(asuint(hitT), hitInst, hitBucket, asuint(range)));
-            Rad.Store4(o + 80, uint4(asuint(l.colour), 0u));  // 0.5.252: the lamp's colour (RGB, as recorded)
+            // 0.5.252: the lamp's colour (RGB, as recorded); 0.6.46: .w = the near-lamp stretch's first blocker (instance, 18 bits),
+            // its distance from the lamp (5 cm steps, 8 bits) and the housing test (0 not tested, 1 not housing, 2 skipped as housing)
+            const uint tailInfo = g_tailFirstInst == 0xFFFFFFFFu ? 0xFFFFFFFFu :
+                (g_tailFirstInst & 0x3FFFFu) | (min(uint(max(g_tailFirstFromLamp, 0.0f) * 20.0f), 255u) << 18) | (g_tailFixture << 26);
+            Rad.Store4(o + 80, uint4(asuint(l.colour), tailInfo));
+            // 0.6.54: fixture test inputs for the shadow-ray blocker and the near-lamp stretch's first blocker
+            const float3 lampW = PerSceneRows[0].xyz + posRel + (rr * L.x + uu * L.y + f * L.z) * dist;
+            Rad.Store4(o + 96, asuint(hitT >= 0.0f ? FixtureInfo(g_shadowHitXf, lampW) : float4(-1.0f, 0.0f, 0.0f, 0.0f)));
+            Rad.Store4(o + 112, asuint(g_tailFirstInst != 0xFFFFFFFFu ? FixtureInfo(g_tailBlockerXf, lampW) : float4(-1.0f, 0.0f, 0.0f, 0.0f)));
+            Rad.Store4(o + 128, uint4(hitT >= 0.0f ? g_shadowHitGroup : 0xFFFFFFFFu, 0u, 0u, 0u));
             ++nL;
         }
     }
@@ -4625,6 +4803,7 @@ void DlShade(uint3 tid : SV_DispatchThreadID)
     float topDist[9], topCamD[9];
     [unroll] for (uint z4 = 0; z4 < 9; ++z4) { topIdx[z4] = 0xFFFFFFFFu; topDist[z4] = -1.0f; topCamD[z4] = 1.0e9f; }
     uint flashlightSlot = 0xFFu;  // 0.5.286: none (was 8: slot 8 is the sampled lamp now)
+    float3 flashS = 0.0f;  // 0.6.57: the flashlight's share of the highlights
     const bool centre = all(p == Size / 2);
     const uint shadowDebug = PitchBytes * Size.y + 480;
     if (centre)
@@ -4914,6 +5093,7 @@ void DlShade(uint3 tid : SV_DispatchThreadID)
                 dirW = toLamp / max(length(toLamp), 1e-4f);
             }
             g_lampRayFlags = RAY_FLAG_CULL_NON_OPAQUE;  // 0.5.232: opaque blockers only (soft); alpha-tested below (hard)
+            g_shadowLampDist = t == flashlightSlot ? -1.0f : topDist[t];  // 0.6.52: fixture test (not the flashlight)
             hitT = len > 0.1f ? LampShadowHit(origin, dirW, len, viewDist, n, posRel, selfInst, blocker) : -1.0f;
             lit = hitT < 0.0f;
             vis = lit ? 1.0f : 0.0f;
@@ -4921,6 +5101,7 @@ void DlShade(uint3 tid : SV_DispatchThreadID)
             {
                 uint blk2 = 0xFFFFFFFFu;
                 const float h2 = LampShadowHit(origin, dir2, len2, viewDist, n, posRel, selfInst, blk2);
+                g_shadowLampDist = -1.0f;
                 vis = (vis + (h2 < 0.0f ? 1.0f : 0.0f)) * 0.5f;
                 if (!lit && h2 < 0.0f)
                 {
@@ -4929,6 +5110,7 @@ void DlShade(uint3 tid : SV_DispatchThreadID)
                 }
             }
             shadowResult = lit ? 2u : 3u;
+            g_shadowLampDist = -1.0f;  // 0.6.52
             g_lampRayFlags = RAY_FLAG_NONE;
             // 0.5.229: grates and fences near the lamp. 0.5.231: aimed at the lamp's centre, not the soft-shadow disc: a grate
             // 0.4 m from its lamp, with the 0.25 m disc, threw a ~1 m penumbra on a wall 2 m away, so its 10 cm grid averaged
@@ -5018,6 +5200,8 @@ void DlShade(uint3 tid : SV_DispatchThreadID)
         {
             sumD += topD[t] * wl;
             sumS += topS[t] * wl;
+            if (t == flashlightSlot)
+                flashS = topS[t] * wl;  // 0.6.57: kept at full strength below
         }
     }
     sumD = max(sumD, 0.0f);  // 0.5.286: the sampled correction can overshoot on one pixel
@@ -5052,6 +5236,11 @@ void DlShade(uint3 tid : SV_DispatchThreadID)
     }
     const float e = max(Exposure(), 1e-6f);
     float3 addD = diffuseColour * (sumD * LocalLightScale + emD) * e * DlScale;  // 0.6.11: + emD (not scaled as lamps)
+    // 0.6.57: with RT reflections on (Flags bit 22), a mirror-like surface already reflects the lamp fixtures themselves. The
+    // lamps' own highlights sit where the game put each light point, not on the fixture, so a polished floor showed every
+    // lamp twice (owner, Centaurian Arsenal). Fade the highlights out below roughness 0.35 (gone at 0.1); not the flashlight.
+    if (Flags & (1u << 22))
+        sumS = flashS + max(sumS - flashS, 0.0f) * smoothstep(0.1f, 0.35f, rough);
     float3 addS = sumS * e * DlScale * LocalLightScale;
     // 0.5.257: 0.5.253's move of the highlights to the diffuse target is undone: the red came from another lamp (see DlAtten).
     const uint addr = p.y * PitchBytes + p.x * 4;

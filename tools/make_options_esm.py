@@ -48,6 +48,9 @@ EFFECTS = [
 for i, (key, _, _) in enumerate(EFFECTS):
     IDS["SFRT_GPO_" + key] = 0x01000810 + 2 * i
     IDS["SFRT_" + key] = 0x01000811 + 2 * i
+# 0.6.58: how reflective surfaces are: 0 Default, 1 Maximum
+IDS["SFRT_GPO_ReflectionAmount"] = 0x0100081C
+IDS["SFRT_ReflectionAmount"] = 0x0100081D
 QUALITY_LEVELS = ["Low", "Medium", "High", "Ultra"]
 QUALITY_DEFAULT = 4  # Ultra (0.5.157)
 
@@ -116,17 +119,23 @@ def build():
                    "pixel and GI with more rays. Has no effect while Ray Tracing is Off.",
                    QUALITY_LEVELS, [1, 2, 3, 4], QUALITY_DEFAULT)
     effects = [gpof("SFRT_GPO_" + key, name, desc + " Has no effect while Ray Tracing is Off.") for key, name, desc in EFFECTS]
+    amount = gpof("SFRT_GPO_ReflectionAmount", "Reflection Amount",
+                  "How reflective surfaces are with ray-traced reflections. Default is the normal look, Less is subtler; Maximum makes floors "
+                  "and other surfaces sharper and much more mirror-like. Has no effect while Reflections are Off.",
+                  ["Less", "Default", "Maximum"], [0, 1, 2], 1)
     gpog = record("GPOG", IDS["SFRT_Options"], [
         sub("EDID", zstr("SFRT_Options")),
         sub("NNAM", zstr("Starlight - Ray Tracing")),
         sub("BNAM", b"\0"),
-        sub("GOGL", struct.pack("<%dI" % (2 + len(EFFECTS)), IDS["SFRT_GPO_RayTracing"], IDS["SFRT_GPO_RTQuality"],
-                                *[IDS["SFRT_GPO_" + k] for k, _, _ in EFFECTS])),
+        sub("GOGL", struct.pack("<%dI" % (3 + len(EFFECTS)), IDS["SFRT_GPO_RayTracing"], IDS["SFRT_GPO_RTQuality"],
+                                IDS["SFRT_GPO_Reflections"], IDS["SFRT_GPO_ReflectionAmount"],
+                                *[IDS["SFRT_GPO_" + k] for k, _, _ in EFFECTS if k != "Reflections"])),
     ])
     quest = record("QUST", IDS["SFRT_OptionsQuest"], [
         sub("EDID", zstr("SFRT_OptionsQuest")),
         sub("VMAD", vmad_quest("SFRT_OptionsQuest", ["SFRT_GPO_RayTracing", "SFRT_RayTracing", "SFRT_GPO_RTQuality", "SFRT_RTQuality"]
-                               + [p + k for k, _, _ in EFFECTS for p in ("SFRT_GPO_", "SFRT_")])),
+                               + [p + k for k, _, _ in EFFECTS for p in ("SFRT_GPO_", "SFRT_")]
+                               + ["SFRT_GPO_ReflectionAmount", "SFRT_ReflectionAmount"])),
         sub("FULL", zstr("Starlight Options")),
         sub("DNAM", bytes.fromhex("110100000000000000000000")),  # start game enabled, run once (as the CK writes)
         sub("NEXT", b""),
@@ -134,12 +143,12 @@ def build():
     ])
     groups = [
         group("GLOB", [glob("SFRT_RayTracing", DEFAULT_LEVEL), glob("SFRT_RTQuality", QUALITY_DEFAULT)]
-                      + [glob("SFRT_" + k, DEFAULT_LEVEL) for k, _, _ in EFFECTS]),
+                      + [glob("SFRT_" + k, DEFAULT_LEVEL) for k, _, _ in EFFECTS] + [glob("SFRT_ReflectionAmount", 1)]),
         group("QUST", [quest]),
-        group("GPOF", [option, quality] + effects),
+        group("GPOF", [option, quality] + effects + [amount]),
         group("GPOG", [gpog]),
     ]
-    count = 6 + 2 * len(EFFECTS)  # GLOB x2, QUST, GPOF x2, GPOG + a GLOB and a GPOF per effect
+    count = 8 + 2 * len(EFFECTS)  # GLOB x2, QUST, GPOF x2, GPOG + a GLOB and a GPOF per effect
     header = record("TES4", 0, [
         sub("HEDR", struct.pack("<fII", 0.96, count, 0x01000820)),
         sub("CNAM", zstr("JerKnuts")),

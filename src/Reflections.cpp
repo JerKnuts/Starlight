@@ -35,6 +35,7 @@
 #include <string>
 #include <atomic>
 #include <mutex>
+#include <thread>  // 0.6.53: pipelines are built off the render thread
 #include <vector>
 
 #include <wrl/client.h>
@@ -46,6 +47,34 @@ namespace rt
 {
     namespace
     {
+        ReflectionSettings g_settings;  // 0.6.60: above PushConstants, which reads it
+
+        // 0.6.60: firelight brightness for this moment, x 64 (0 = leave the game's). Two layers of smooth random steps: a quick
+        // one (9 a second) over a slow swell (2.5 a second). 0.6.61 (owner: "needs to be more flicker and brighter"): up to
+        // +-60% at fFireFlicker=1 (was 30), around fFireBrightness (1.6 x the game's).
+        UINT FireFlickerByte()
+        {
+            const float amount = g_settings.fireFlicker;
+            const float bright = g_settings.fireBrightness;
+            if (!(amount > 0.0f) && bright == 1.0f)
+                return 0;
+            const double t = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            const auto noise = [](double x) {
+                const auto i = static_cast<std::uint64_t>(x);
+                const auto hash = [](std::uint64_t n) {
+                    n = (n ^ (n >> 30)) * 0xBF58476D1CE4E5B9ull;
+                    n = (n ^ (n >> 27)) * 0x94D049BB133111EBull;
+                    return static_cast<float>((n ^ (n >> 31)) & 0xFFFF) / 65535.0f * 2.0f - 1.0f;
+                };
+                float f = static_cast<float>(x - static_cast<double>(i));
+                f = f * f * (3.0f - 2.0f * f);
+                return hash(i) + (hash(i + 1) - hash(i)) * f;
+            };
+            const float wave = (std::max)(amount, 0.0f) * (0.35f * noise(t * 9.0) + 0.25f * noise(t * 2.5 + 17.0));
+            const float v = bright * (std::max)(1.0f + wave, 0.2f);
+            return static_cast<UINT>(std::clamp(v * 64.0f + 0.5f, 1.0f, 255.0f));
+        }
+
         // 0.5.104: every pass gets the fade-in in Flags bits 24..31 (RtFade() in the shader).
         template <class C>
         void PushConstants(ID3D12GraphicsCommandList* list, C& c)
@@ -61,12 +90,12 @@ namespace rt
             UINT d[25];
             for (int i = 0; i < 16; ++i) d[i] = src[i];
             d[16] = (std::min)(src[19], 0xFFFFu) | ((std::min)(src[20], 0x1FFFu) << 16) | ((std::min)(src[16], 7u) << 29);
+            d[6] = (src[6] & 0x00FFFFFFu) | (FireFlickerByte() << 24);  // 0.6.60
             d[17] = src[17];
             d[18] = src[18];
             for (int i = 19; i < 25; ++i) d[i] = src[i + 2];
             list->SetComputeRoot32BitConstants(0, 25, d, 0);
         }
-        ReflectionSettings          g_settings;
         std::atomic<int>            g_mode{ 0 };
         std::mutex                  g_lock;           // recording can happen on different render threads
         ComPtr<ID3D12RootSignature> g_sig;
@@ -460,8 +489,8 @@ namespace rt
             REX::INFO("Starlight: [lamps] probe at the screen centre ({:.2f} m away, pixel light channels {:#x}): {} lamp(s) within 8 m",
                 f(3), d[2], d[1]);
             static constexpr const char* kType[3] = { "point", "box", "spot" };
-            for (std::uint32_t k = 0; k < d[1] && k < 32; ++k) {
-                const std::uint32_t* e = d + 16 + k * 24;  // 0.5.41: 80 bytes per lamp; 0.5.252: 96 (+ colour)
+            for (std::uint32_t k = 0; k < d[1] && k < 22; ++k) {
+                const std::uint32_t* e = d + 16 + k * 36;  // 0.5.41: 80 bytes per lamp; 0.5.252: 96 (+ colour); 0.6.54: 144 (+ fixture test)
                 auto g = [&](int i) { float v; std::memcpy(&v, &e[i], 4); return v; };
                 const std::uint32_t type = (e[0] >> 16) & 3u;
                 REX::INFO("Starlight: [lamps]   #{} {} flags {:#x} ch {:#x} | dist {:.2f} att {:.4g} N.L {:.2f} lum {:.4g} cos(axis) {:.2f} | "
@@ -474,11 +503,23 @@ namespace rt
                     } else {
                         REX::INFO("Starlight: [lamps]       shadow ray ({:.2f} m): BLOCKED at {:.2f} m by instance {} (LOD dword {:#x}: family {}, material {})",
                             g(19), g(16), e[17], e[18], e[18] & 0x1Fu, (e[18] >> 13) & 0x7FFFu);
+                        if (g(24) >= 0.0f)  // 0.6.54: the pole test's inputs
+                            REX::INFO("Starlight: [lamps]         its size k {:.2f} m, hit group {}, lamp in its object space ({:.2f}, {:.2f}, {:.2f}) (inside = all within +-1)",
+                                g(24), e[32], g(25), g(26), g(27));
                     }
                     const int fl = static_cast<int>(g(15));  // 0.5.230: the near-lamp stretch, alpha-tested surfaces only
                     if (fl & 4) {
                         REX::INFO("Starlight: [lamps]       near-lamp stretch {:.2f}-{:.2f} m (grates, fences): {}", g(19),
-                            g(10) - (std::max)(0.3f, g(3) + 0.1f), (fl & 8) ? "BLOCKED by an alpha-tested surface" : "clear");
+                            g(10) - (std::max)(0.3f, g(3) * 1.3f + 0.1f), (fl & 8) ? "BLOCKED by an alpha-tested surface" : "clear");
+                        if (e[23] != 0xFFFFFFFFu) {  // 0.6.46: the first blocker and the lamp-housing test
+                            static constexpr const char* kFix[4] = { "not tested (too far from the lamp)", "tested: NOT the lamp's housing",
+                                "skipped as the lamp's own housing", "skipped: the lamp lies within this object (its pole or post)" };
+                            REX::INFO("Starlight: [lamps]         first blocker: instance {} at {:.2f} m from the lamp; {}", e[23] & 0x3FFFFu,
+                                ((e[23] >> 18) & 0xFFu) * 0.05f, kFix[(e[23] >> 26) & 3u]);
+                            if (g(28) >= 0.0f)  // 0.6.54
+                                REX::INFO("Starlight: [lamps]         its size k {:.2f} m, lamp in its object space ({:.2f}, {:.2f}, {:.2f}) (inside = all within +-1)",
+                                    g(28), g(29), g(30), g(31));
+                        }
                     } else {
                         REX::INFO("Starlight: [lamps]       no near-lamp stretch (the shadow ray already runs to {:.2f} m of {:.2f})", g(19), g(10));
                     }
@@ -612,7 +653,25 @@ namespace rt
         ComPtr<ID3D12Resource>      g_rad;            // 0.2.29: per-pixel glossy samples, 16 B/pixel, UNORDERED_ACCESS
         std::uint64_t               g_radBytes = 0;
         std::once_flag              g_once;
-        bool                        g_ready = false;
+        // 0.6.53: the pipelines are built on a background thread. A cold driver compile of the lamp shader takes ~40 s,
+        // and doing it on the render thread at the first RT frame froze the game until Windows closed it ("crash on load").
+        // RT passes skip ("pipeline unavailable") until g_ready is set; it is set last, after every PSO and the timer exist.
+        std::atomic<bool>           g_ready{ false };
+
+        bool CreatePipeline(ID3D12Device* device);
+
+        void StartPipelineBuild(ID3D12Device* device)
+        {
+            ComPtr<ID3D12Device> dev(device);
+            REX::INFO("Starlight: building the RT pipelines in the background (the first run after an update can take a minute)");
+            std::thread([dev] {
+                const auto t0 = std::chrono::steady_clock::now();
+                const bool ok = CreatePipeline(dev.Get());
+                const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+                REX::INFO("Starlight: RT pipelines {} after {} ms", ok ? "ready" : "FAILED", ms);
+                g_ready.store(ok);
+            }).detach();
+        }
         ComPtr<ID3D12Resource>      g_out;            // R11G11B10 footprint, UNORDERED_ACCESS between uses
         ComPtr<ID3D12Resource>      g_in;             // 0.2.27: copy of the game's specular, COPY_DEST between uses
         std::uint64_t               g_bufBytes = 0;
@@ -859,7 +918,7 @@ namespace rt
         // Reads the slot written kTimerSlots/2 recordings ago (long since finished on the GPU) and logs the average.
         void CollectTime(std::uint64_t index)
         {
-            if (!g_stamps) return;
+            if (!g_ready || !g_stamps) return;
             const UINT s = static_cast<UINT>(index % kTimerSlots);
             if (g_slotUsed[s]) {
                 const std::uint64_t a = g_stamps[s * 2], b = g_stamps[s * 2 + 1];
@@ -955,7 +1014,7 @@ namespace rt
             return "skipped: specular target is not an R11G11B10 2D texture";
         }
         std::lock_guard lock(g_lock);
-        std::call_once(g_once, [device] { g_ready = CreatePipeline(device); });
+        std::call_once(g_once, [device] { StartPipelineBuild(device); });
         if (!g_ready) return "skipped: pipeline unavailable";
 
         const UINT width = static_cast<UINT>(td.Width), height = td.Height;
@@ -1242,7 +1301,7 @@ namespace rt
             return "skipped: indirect diffuse target is not an R11G11B10 2D texture";
         }
         std::lock_guard lock(g_lock);
-        std::call_once(g_once, [device] { g_ready = CreatePipeline(device); });
+        std::call_once(g_once, [device] { StartPipelineBuild(device); });
         if (!g_ready || !g_giTracePso || !g_giTemporalPso || !g_giResolvePso) return "skipped: pipeline unavailable";
 
         const UINT width = static_cast<UINT>(td.Width), height = td.Height;
@@ -1698,7 +1757,7 @@ namespace rt
     {
         switchOff = false;
         if (!device || !list || !lightCb || !counts) return nullptr;
-        std::call_once(g_once, [device] { g_ready = CreatePipeline(device); });
+        std::call_once(g_once, [device] { StartPipelineBuild(device); });
         if (!g_ready || !g_lightCopyPso) return nullptr;
         std::lock_guard lock(g_lightLock);
         // 0.5.37: copy on every capture. The game rotates its lamp buffers (A, B, B, A, B, B... in the 0.5.36 log), and a
@@ -1761,7 +1820,7 @@ namespace rt
     {
         if (!device || !list || !in.tlas || !in.perScene || !in.gbufferTable.ptr || !width || !height) return "skipped: missing inputs";
         std::lock_guard lock(g_lock);
-        std::call_once(g_once, [device] { g_ready = CreatePipeline(device); });
+        std::call_once(g_once, [device] { StartPipelineBuild(device); });
         if (!g_ready || !g_rrPso) return "skipped: pipeline unavailable";
         auto align = [](std::uint64_t v, std::uint64_t a) { return (v + a - 1) & ~(a - 1); };
         const UINT pitch4 = static_cast<UINT>(align(std::uint64_t(width) * 4, 256)), pitch8 = static_cast<UINT>(align(std::uint64_t(width) * 8, 256));
@@ -1962,7 +2021,7 @@ namespace rt
             return "skipped: targets are not matching R11G11B10 textures";
         }
         std::lock_guard lock(g_lock);
-        std::call_once(g_once, [device] { g_ready = CreatePipeline(device); });
+        std::call_once(g_once, [device] { StartPipelineBuild(device); });
         if (!g_ready || !g_dlCullPso || !g_dlShadePso) return "skipped: pipeline unavailable";
         if (!g_lightCb.load() || !g_lightCounts.load()) return "skipped: no lamp list captured yet";
         if (!g_lightsZeroable.load()) return "skipped: the game's lamp list isn't CPU-writable here (its lamps can't be switched off)";
@@ -2053,6 +2112,7 @@ namespace rt
         c.flags |= BindLocalLights(list, in.perScene, in.tlas);
         if (g_dlSkipFlashlight.load()) c.flags |= 1u << 23;  // 0.5.254: debug: no RT flashlight (Alt+Numpad 2)
         if (!g_settings.terminatorFix || g_dlNoTerminator.load()) c.flags |= 1u << 19;  // 0.6.5: shadow terminator fix off
+        if (g_mode.load() == 5) c.flags |= 1u << 22;  // 0.6.57: RT reflections on: fade lamp highlights on mirror-like surfaces
         if (g_settings.rtLampSampling && !g_dlNoSampling.load()) {  // 0.5.286: sampled shadow ray for the other lamps
             c.localShadows |= 1u << 13;
             // 0.5.290: fewer full shadow rays (the preset's count with sampling); Ctrl+Alt+Numpad 2 brings back the old count
@@ -2523,4 +2583,12 @@ namespace rt
 {
     // 0.5.126: see g_solidBits. 0 until the glass pass has run once.
     D3D12_GPU_VIRTUAL_ADDRESS GlassSolidBits() { return g_solidBits ? g_solidBits->GetGPUVirtualAddress() : 0; }
+
+    // 0.6.55: start building the RT pipelines at the game's first frame (main menu), so a changed shader is ready by the time
+    // a save is loaded. Same once-flag as the passes, so whichever comes first starts the one background build.
+    void PrewarmPipelines(ID3D12Device* device)
+    {
+        if (!device) return;
+        std::call_once(g_once, [device] { StartPipelineBuild(device); });
+    }
 }

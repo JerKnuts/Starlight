@@ -292,6 +292,16 @@ void CullStretched(uint3 tid : SV_DispatchThreadID)
     const uint tri = tid.x;
     if (tri >= IndexCount / 3u || GuardOn == 0u)
         return;
+    // 0.6.56: not for big props with a few bones (the twisted flagpole banners: 5 bones, ~16 m). The tests below assume a
+    // body, where a vertex stays within ~2.5 m of its bind pose; a banner's bones move it much farther, so almost every
+    // triangle was collapsed and only the bare pole cast a shadow (owner, 0.6.55). Up close the game poses the banner itself
+    // (preSkinned, never tested), which is why the shadow was right there.
+    {
+        const uint boneCount = Instances.Load(Instance * 96 + 4) >> 24;
+        const float meshHalf = abs(asfloat(Meshes.Load(Mesh * 52 + 48))) * 32767.0f;
+        if (boneCount <= 8u && meshHalf > 4.0f && meshHalf < 100.0f)
+            return;
+    }
     // 0.5.282: a part that jumps. The 0.5.281 log's far hits: robot parts 0.45-0.8 m big whose position, over 10 frames,
     // spread across a 4 x 4 x 4 m area around the body, so their learned "normal area" (0.5.280) was that whole area, and
     // they sat less than 2.5 m from their rest pose (0.5.281) at any moment. A body part's box can't move metres between

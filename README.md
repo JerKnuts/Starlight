@@ -1,4 +1,4 @@
-﻿# Starlight - Starfield Ray Tracing 0.6.45
+﻿# Starlight - Starfield Ray Tracing 0.6.63
 
 _Called "Starfield RT" (StarfieldRT.dll, GitHub repository StarfieldRT) before 0.5.264._
 

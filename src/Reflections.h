@@ -22,8 +22,8 @@ namespace rt
         float fadeStart = 0.45f;      // roughness where RT starts fading back to the game's probe reflection (0.2.29: glossy rays)
         float fadeEnd = 0.7f;         // roughness past which only the probe reflection is left
         float blurPx = 10.0f;         // 0.2.29: glossy filter radius in pixels at roughness 1 (x sqrt(roughness))
-        float glossRoughScale = 0.55f; // 0.5.142 (was 0.65); 0.5.24: reflections only (replace-all): roughness x this (lower = sharper, glossier)
-        float glossStrength = 1.3f;    // 0.5.142 (was 0.5, 1.0 from the ini); 0.5.24: reflections only (replace-all): reflection weight x this
+        float glossRoughScale = 0.46f; // 0.6.63; 0.5.142 (was 0.65); 0.5.24: reflections only (replace-all): roughness x this (lower = sharper, glossier)
+        float glossStrength = 1.56f;   // 0.6.63; 0.5.142 (was 0.5, 1.0 from the ini); 0.5.24: reflections only (replace-all): reflection weight x this
         float probeAmbient = 2.5f;    // hit lighting: share of the game's probe radiance used as ambient (0.2.28: was 1.0)
         float minWeight = 0.045f;     // 0.2.28: no ray where the reflection weight is below this
         bool  replaceAll = true;      // 0.2.31: RT at every roughness; the game's cubemap reflection is never shown
@@ -49,6 +49,8 @@ namespace rt
         int   localShadowRays = 4;      // 0.2.58: shadow rays per hit (first lights that contribute)
         bool  rtLampSampling = true;    // 0.5.286: [RT] bRTLampSampling: one sampled shadow ray for the other lamps (0.6.0)
         bool  rtLampReuse = true;       // 0.5.287: [RT] bRTLampReuse: that pick carries over to the next frame (temporal reuse)
+        float fireFlicker = 1.0f;       // 0.6.60: [RT] fFireFlicker: how much firelight flickers (0 = steady, as the game)
+        float fireBrightness = 1.6f;    // 0.6.61: [RT] fFireBrightness: firelight brightness against the game's (1 = the same)
         bool  rtLampSpatial = true;     // 0.5.289: [RT] bRTLampSpatialReuse: and from neighbouring pixels (spatial reuse)
         int   lampShadowsSampled = -1;  // 0.5.290: full lamp shadow rays while sampling is on (quality preset; -1 = localShadowRays)
         // 0.3.0: RT diffuse GI (replaces the game's indirect diffuse, GatherIndirect SV_Target0)
@@ -91,6 +93,7 @@ namespace rt
 
     // Hotkey: cycles off -> RT reflections (5) -> debug views: world normal (1), mirror hit (2), roughness (3),
     // RT reflection colour (4) -> off. Returns the new mode.
+    void PrewarmPipelines(ID3D12Device* device);  // 0.6.55: build the RT pipelines in the background at the main menu
     int  CycleReflectionDebug();
     int  ReflectionDebugMode();
     // 0.2.28: live brightness of reflected objects (PageUp / PageDown): multiplies the probe light by `factor`.
