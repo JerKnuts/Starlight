@@ -133,6 +133,7 @@ def svg_chart(title, series, width=900, height=160, unit=""):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # names with odd characters broke cp1252 output
     args = sys.argv[1:]
     if args and args[0] == "--list":
         for p in find_logs():
@@ -167,6 +168,67 @@ def main():
     w("- Run length: %s (%d heartbeats, %d with RT fully live, %d in loads or fade-in)." % (hms(duration), len(hbs), len(live), len(hbs) - len(live)))
     ended = rows[-1]
     w("- Last line: %s at %s (%s). If the game crashed, this is the last thing the plugin saw." % (ended[3], hms(ended[1]), ended[0]))
+    w("")
+
+    # ---------------- 0.33.0: the shortcomings, first ----------------
+    def lines_of(tag):
+        return ["  - %s %s" % (r[0][:8], r[4].rstrip()) for r in by_tag.get(tag, [])]
+
+    w("## Slow stretches (ray tracing over 60 ms on the graphics card)")
+    stretches, cur = [], None
+    for t, h in hbs:
+        g = h.get("gpu_rt", 0.0)
+        if g > 60:
+            if cur is None or t - cur[1] > 4:
+                cur = [t, t, g]
+                stretches.append(cur)
+            cur[1], cur[2] = t, max(cur[2], g)
+    w("- %d stretch(es), %.0f s in all." % (len(stretches), sum(b - a + 1 for a, b, _ in stretches)))
+    for a, b, g in stretches:
+        w("  - at %s, %.0f s long, up to %.0f ms" % (hms(a), b - a + 1, g))
+    w("")
+    w("## Slowdown tests (automatic)")
+    md.extend(lines_of("SLOWTEST") or ["- none ran"])
+    w("")
+    w("## Suspect objects")
+    suspects = lines_of("SUSPECT")
+    md.extend(suspects[:150] or ["- none listed"])
+    if len(suspects) > 150:
+        w("- ... %d more SUSPECT lines in the log" % (len(suspects) - 150))
+    w("")
+    w("## State at every load (what grows over many loads)")
+    st = [r for r in by_tag.get("STATE", []) if r[4].startswith("load ends")]
+    if st:
+        w("- %d loads. Per load end: time, video memory, RAM, handles, scene state:" % len(st))
+        md.extend("  - %s %s" % (r[0][:8], r[4].split(": ", 1)[1]) for r in st[:80])
+    else:
+        w("- no STATE lines (older version, or no loads)")
+    w("")
+    w("## Freezes (no frames for 2 s or more)")
+    md.extend(lines_of("FREEZE") or ["- none"])
+    w("")
+    w("## Video memory by owner")
+    vmem = by_tag.get("VMEM", [])
+    md.extend("  - %s %s" % (r[0][:8], r[4].rstrip()) for r in vmem if r[4].startswith(("process uses", "counted")))
+    grown = [r for r in vmem if r[4].lstrip().startswith("grew")]
+    if grown:
+        w("- Growth steps:")
+        md.extend("  - %s %s" % (r[0][:8], r[4].strip()) for r in grown[:60])
+    if vmem:
+        last = vmem[-1][1]
+        w("- Largest at the end:")
+        md.extend("  - " + r[4].strip() for r in vmem if abs(r[1] - last) < 1 and r[4].lstrip().startswith("largest"))
+    w("")
+    w("## Menus and photo mode (frame rate while each was open)")
+    open_menu, per = "", collections.defaultdict(list)
+    for r in rows:
+        if r[3] == "MENU":
+            open_menu = r[4].split("open: ", 1)[1].split(" (", 1)[0] if "open: " in r[4] else ""
+        elif r[3] == "HB" and open_menu:
+            per[open_menu].append(hb_fields(r[4]))
+    for menu, hs in sorted(per.items(), key=lambda kv: -len(kv[1])):
+        w("- %s: %d s, %.0f fps, ray tracing %.1f ms" % (menu, len(hs), statistics.mean(h.get("fps", 0) for h in hs), statistics.mean(h.get("gpu_rt", 0) for h in hs)))
+    md.extend(lines_of("PHOTO")[:20])
     w("")
 
     # ---------------- performance ----------------

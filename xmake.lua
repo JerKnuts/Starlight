@@ -1,6 +1,6 @@
 set_xmakever("3.0.0")
 set_project("Starlight")
-set_version("0.6.63")
+set_version("0.42.8")
 set_arch("x64")
 set_languages("c++23")
 add_rules("mode.release")
@@ -13,5 +13,6 @@ target("Starlight")
         description = "Ray-traced shadows, reflections, lamps and GI with DLSS Ray Reconstruction"
     })
     add_files("src/*.cpp")
+    add_includedirs("external/osfsettings")  -- 0.6.125: OSF Settings SDK header (no linking)
     add_includedirs("external/streamline/include")  -- 0.4.11: NVIDIA Streamline SDK 2.14.16 headers (no linking)
-    add_syslinks("d3d12", "dxgi", "dxguid", "version", "gdi32", "user32")  -- 0.5.206: + overlay window
+    add_syslinks("d3d12", "dxgi", "dxguid", "version", "gdi32", "user32", "ole32", "windowscodecs")  -- 0.5.206: + overlay window

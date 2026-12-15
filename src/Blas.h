@@ -17,6 +17,7 @@ namespace rt
         bool skinGuard = true;       // 0.5.215: [RT] bCharacterShadowGuard: keep character shadow copies inside their usual box
         bool holdScene = true;       // 0.5.216: [RT] bHoldSceneChanges: keep an object's last mesh until the new one's BLAS is ready; sticky kind
         int  budgetMB = 2048;       // total BLAS memory cap
+        bool compact = true;        // 0.25.0: [RT] bCompactBlas: copy each static BLAS into its compacted size after building
         int  scanInterval = 10;     // frames between mesh-record scans (0.5.11: 60 -> 10, less pop-in)
         bool poolOnly = false;      // 0.1.27: default off (1 = only meshes whose positions live in the persistent geometry pool)
         bool tlasEnabled = true;
@@ -49,7 +50,17 @@ namespace rt
     // 0.5.271: firefight diagnostics (BuildInstances AlphaTest bits 7-8): 1 = characters left out of the RT scene
     // (Alt+Numpad 6), 2 = rigid objects next to a character copy in the record list left out (Alt+Numpad 9).
     std::uint32_t SceneLeaveOut();
+    void SetSceneLeaveOut(std::uint32_t bits);  // 0.26.0
     bool ToggleSceneLeaveOut(std::uint32_t bit);  // returns the new state of that bit
+    // 0.33.0: the automatic slowdown test (BuildInstances Leave* constants): leave out records [from, to) and / or kinds
+    // (1 big near, 2 alpha-tested, 4 untraced); list suspects into the soak log (SUSPECT lines); records scanned.
+    void SetSceneTest(std::uint32_t from, std::uint32_t to, std::uint32_t kinds);
+    void RequestSuspectList(bool bigNear, const std::string& why);  // false = the records of the current test range
+    std::uint32_t SceneRecordCount();
+    void SceneBigObjects(std::uint32_t& count, std::uint32_t& lowest, std::uint32_t& highest);  // 0.34.3
+    std::uint32_t SceneActiveCount();
+    bool MeshShape(std::uint32_t mesh, std::uint32_t& triangles, std::uint32_t& vertices);  // 0.35.3: from the BLAS scan's last record of that mesh
+    std::string StateSummary();  // 0.35.0: sizes of the scene builder's own state (STATE line at every load)
     std::string DescribeGuard(std::uint32_t instance);  // 0.5.281: the copy guard's state for a character instance (log)
 
     void SetBlasSettings(const BlasSettings& s);
@@ -62,13 +73,21 @@ namespace rt
 
     // 0.2.12: true while the scene is still filling in after a load (many BLAS builds queued or records settling).
     bool SceneLoading();
+    void SetFastReturn(bool on);    // 0.42.0: bRtFastReturn
+    bool RrHeldAfterReturn();      // 0.42.0: Ray Reconstruction waits a little after a fast return
+    void NoteLoadPoll(bool works, bool loadSeen, bool screenOpen);  // 0.6.92: from the main thread's load poll (loading screen, teleport, interior change)
     // 0.3.7: true while loading and for ~3 s after the scene reports ready (extended by TLAS reallocations in that
     // window). Every save-load GPU hang so far happened in the first second after "ready", in a reflection/glass/GI pass.
     bool SceneSettling();
+    void SetWorldState(bool outdoors, bool dropLeftovers);  // 0.37.20: indoors, records unchanged since outdoors are left out
+    std::uint64_t LeftoverBits();  // 0.37.22: the indoor leftover detector's buffer, 0 when it isn't wanted
+    void SetStarMapOpen(bool open);  // 0.37.6: counts as settling while open (RT passes and tweaks paused)
     // 0.5.104: 0 while settling, then rises to 1 over about 0.75 s (reflections, GI and thin glass fade in after a load).
     float RtFadeIn();
     void WatchInstanceRecord(std::uint32_t record);  // 0.5.172 diagnostic
     // 0.5.185: Alt+Numpad . (mark): log the character events of the last 8 seconds on the next frame.
+    // 0.6.65: throw away everything learned about objects (BLASes, per-object state, caches); applied on the next frame.
+    void RequestSceneReset(const char* why, bool keepMeshes = false);
     void MarkCharacterEvents();
     // 0.5.174: [Debug] bVerboseLog (defined in main.cpp). The RT03 diagnostics ([mask], [scene], [watch], [sun],
     // [shadowmaps]) only run with it on.

@@ -6,6 +6,8 @@
 #include <SFSE/SFSE.h>  // CommonLibSF must come before any Windows headers
 
 #include "DeviceHooks.h"
+#include "MemTrack.h"  // 0.33.0
+#include <intrin.h>
 #include "Soak.h"  // 0.5.205
 
 #include <dxgi1_4.h>
@@ -41,6 +43,8 @@ namespace rt
             kCopyDescriptorsSimple = 24,
             kCreateCommittedResource = 27,   // 0.2.13: upload-buffer registry
             kCreatePlacedResource = 29,
+            kCreateHeap = 28,                // 0.33.0
+            kCreateHeap1 = 54,
             kCreateCommittedResource1 = 53,  // ID3D12Device4
             kCreateCommittedResource2 = 69,  // 0.4.2: ID3D12Device8
             kCreatePlacedResource1 = 70,
@@ -480,6 +484,7 @@ namespace rt
             if (SUCCEEDED(hr) && out && *out && hp && desc && CpuWritable(*hp) && ResourceIid(riid)) {
                 RegisterUpload(static_cast<ID3D12Resource*>(*out), desc->Dimension, desc->Width);
             }
+            if (SUCCEEDED(hr) && out && *out && hp && desc) memtrack::NoteCommitted(d, static_cast<IUnknown*>(*out), *hp, *desc, _ReturnAddress());  // 0.33.0
             return hr;
         }
         using CreatePlacedFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, ID3D12Heap*, UINT64, const D3D12_RESOURCE_DESC*,
@@ -504,6 +509,7 @@ namespace rt
             if (SUCCEEDED(hr) && out && *out && hp && desc && CpuWritable(*hp) && ResourceIid(riid)) {
                 RegisterUpload(static_cast<ID3D12Resource*>(*out), desc->Dimension, desc->Width);
             }
+            if (SUCCEEDED(hr) && out && *out && hp && desc) memtrack::NoteCommitted(d, static_cast<IUnknown*>(*out), *hp, *desc, _ReturnAddress());  // 0.33.0
             return hr;
         }
         // 0.4.2: the newer creation calls (Device8 / Device10), registered the same way.
@@ -517,6 +523,7 @@ namespace rt
             if (SUCCEEDED(hr) && out && *out && hp && desc && CpuWritable(*hp) && ResourceIid(riid)) {
                 RegisterUpload(static_cast<ID3D12Resource*>(*out), desc->Dimension, desc->Width);
             }
+            if (SUCCEEDED(hr) && out && *out && hp && desc) memtrack::NoteCommitted(d, static_cast<IUnknown*>(*out), *hp, *reinterpret_cast<const D3D12_RESOURCE_DESC*>(desc), _ReturnAddress());  // 0.33.0
             return hr;
         }
         using CreatePlaced1Fn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, ID3D12Heap*, UINT64, const D3D12_RESOURCE_DESC1*,
@@ -541,6 +548,7 @@ namespace rt
             if (SUCCEEDED(hr) && out && *out && hp && desc && CpuWritable(*hp) && ResourceIid(riid)) {
                 RegisterUpload(static_cast<ID3D12Resource*>(*out), desc->Dimension, desc->Width);
             }
+            if (SUCCEEDED(hr) && out && *out && hp && desc) memtrack::NoteCommitted(d, static_cast<IUnknown*>(*out), *hp, *reinterpret_cast<const D3D12_RESOURCE_DESC*>(desc), _ReturnAddress());  // 0.33.0
             return hr;
         }
         using CreatePlaced2Fn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, ID3D12Heap*, UINT64, const D3D12_RESOURCE_DESC1*,
@@ -552,6 +560,22 @@ namespace rt
             if (SUCCEEDED(hr) && out && *out && heap && desc && ResourceIid(riid) && CpuWritable(heap->GetDesc().Properties)) {
                 RegisterUpload(static_cast<ID3D12Resource*>(*out), desc->Dimension, desc->Width);
             }
+            return hr;
+        }
+
+        // 0.33.0: heaps (placed resources live in them)
+        using CreateMemHeapFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_HEAP_DESC*, REFIID, void**);
+        HRESULT STDMETHODCALLTYPE H_CreateHeap(ID3D12Device* d, const D3D12_HEAP_DESC* desc, REFIID riid, void** out)
+        {
+            const HRESULT hr = reinterpret_cast<CreateMemHeapFn>(g_orig[kCreateHeap])(d, desc, riid, out);
+            if (SUCCEEDED(hr) && out && *out && desc) memtrack::NoteHeap(static_cast<IUnknown*>(*out), *desc, _ReturnAddress());
+            return hr;
+        }
+        using CreateHeap1Fn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_HEAP_DESC*, ID3D12ProtectedResourceSession*, REFIID, void**);
+        HRESULT STDMETHODCALLTYPE H_CreateHeap1(ID3D12Device* d, const D3D12_HEAP_DESC* desc, ID3D12ProtectedResourceSession* ps, REFIID riid, void** out)
+        {
+            const HRESULT hr = reinterpret_cast<CreateHeap1Fn>(g_orig[kCreateHeap1])(d, desc, ps, riid, out);
+            if (SUCCEEDED(hr) && out && *out && desc) memtrack::NoteHeap(static_cast<IUnknown*>(*out), *desc, _ReturnAddress());
             return hr;
         }
 
@@ -605,6 +629,7 @@ namespace rt
                     { kCreateDepthStencilView, reinterpret_cast<void*>(&H_CreateDepthStencilView) },
                     { kCreateCommittedResource, reinterpret_cast<void*>(&H_CreateCommittedResource) },
                     { kCreatePlacedResource, reinterpret_cast<void*>(&H_CreatePlacedResource) },
+                    { kCreateHeap, reinterpret_cast<void*>(&H_CreateHeap) },
                 };
                 bool ok = true;
                 for (const auto& [index, fn] : hooks) {
@@ -617,6 +642,8 @@ namespace rt
                     if (*reinterpret_cast<void***>(d4) == vt) {
                         g_orig[kCreateCommittedResource1] = vt[kCreateCommittedResource1];
                         PatchPointer(&vt[kCreateCommittedResource1], reinterpret_cast<void*>(&H_CreateCommittedResource1), nullptr);
+                        g_orig[kCreateHeap1] = vt[kCreateHeap1];
+                        PatchPointer(&vt[kCreateHeap1], reinterpret_cast<void*>(&H_CreateHeap1), nullptr);
                     }
                     d4->Release();
                 }
@@ -867,6 +894,74 @@ namespace rt
         return static_cast<float>(static_cast<double>(local.CurrentUsage) / static_cast<double>(local.Budget));
     }
 
+    namespace
+    {
+        std::mutex                     g_crumbLock;
+        ID3D12Resource*                g_crumbBuf = nullptr;     // readback heap, persistently mapped, never released
+        const volatile std::uint32_t*  g_crumbMapped = nullptr;
+        std::vector<const wchar_t*>    g_crumbNames;             // id - 1 -> label (string literals)
+        std::uint32_t                  g_crumbSeq = 0;
+        bool                           g_crumbFailed = false;
+    }
+
+    void PassCrumb(ID3D12GraphicsCommandList2* list, const wchar_t* what)
+    {
+        std::lock_guard lock(g_crumbLock);
+        if (!g_crumbBuf) {
+            if (g_crumbFailed) return;
+            ID3D12Device* dev = nullptr;
+            if (FAILED(list->GetDevice(IID_PPV_ARGS(&dev))) || !dev) return;
+            D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
+            D3D12_RESOURCE_DESC bd{};
+            bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            bd.Width = 256;
+            bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+            bd.SampleDesc.Count = 1;
+            bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            void* m = nullptr;
+            if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_crumbBuf))) ||
+                FAILED(g_crumbBuf->Map(0, nullptr, &m)) || !m) {
+                g_crumbFailed = true;
+                if (g_crumbBuf) { g_crumbBuf->Release(); g_crumbBuf = nullptr; }
+                dev->Release();
+                return;
+            }
+            dev->Release();
+            std::memset(m, 0, 256);
+            g_crumbMapped = static_cast<const volatile std::uint32_t*>(m);
+        }
+        std::uint32_t id = 0;
+        for (std::size_t i = 0; i < g_crumbNames.size() && !id; ++i)
+            if (g_crumbNames[i] == what) id = static_cast<std::uint32_t>(i + 1);
+        if (!id) {
+            if (g_crumbNames.size() >= 255) return;
+            g_crumbNames.push_back(what);
+            id = static_cast<std::uint32_t>(g_crumbNames.size());
+        }
+        ++g_crumbSeq;
+        const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER p{ g_crumbBuf->GetGPUVirtualAddress(), (g_crumbSeq << 8) | id };
+        const D3D12_WRITEBUFFERIMMEDIATE_MODE mode = D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT;
+        list->WriteBufferImmediate(1, &p, &mode);
+    }
+
+    namespace
+    {
+        void LogLastCrumb()
+        {
+            std::lock_guard lock(g_crumbLock);
+            const std::uint32_t v = g_crumbMapped ? *g_crumbMapped : 0;
+            const std::uint32_t id = v & 0xFF;
+            if (!id || id > g_crumbNames.size()) {
+                REX::WARN("Starlight: no plugin pass had started on the GPU before the removal");
+                return;
+            }
+            std::string name;
+            for (const wchar_t* c = g_crumbNames[id - 1]; *c; ++c) name += static_cast<char>(*c);
+            REX::WARN("Starlight: last plugin pass the GPU reached before the removal: '{}' (marker {} of {} recorded)", name,
+                v >> 8, g_crumbSeq & 0xFFFFFF);
+        }
+    }
+
     bool CheckDeviceRemoved(ID3D12Device* device)
     {
         if (!device) return false;
@@ -879,6 +974,7 @@ namespace rt
             reason == DXGI_ERROR_DRIVER_INTERNAL_ERROR ? "driver internal error" : reason == DXGI_ERROR_INVALID_CALL ? "invalid call" :
             reason == DXGI_ERROR_DEVICE_REMOVED ? "removed (page fault or similar)" : "other");
         soak::Event("GPU", std::format("GPU DEVICE REMOVED, reason {:#x}: the DRED report is in Starlight.log", static_cast<unsigned>(reason)));  // 0.5.205
+        LogLastCrumb();  // 0.6.105
         ID3D12DeviceRemovedExtendedData* dred = nullptr;
         if (!g_dredOn || FAILED(device->QueryInterface(IID_PPV_ARGS(&dred))) || !dred) {
             REX::WARN("Starlight: DRED data unavailable ({})", g_dredOn ? "QueryInterface failed" : "DRED not enabled");
@@ -1089,4 +1185,5 @@ namespace rt
         REX::INFO("Starlight: descriptor tracking: {} CBV/SRV/UAV heaps ({} shader-visible), {} buffer SRVs seen, {} copy calls",
             g_heaps.size(), shaderVisible, g_bufferViewsSeen.load(), g_copies.load());
     }
+
 }

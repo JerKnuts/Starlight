@@ -31,6 +31,7 @@ namespace rt
     };
     // 0.5.134: GPU address of the phantom bits (1 per instance record, "the game doesn't draw it"), or 0.
     D3D12_GPU_VIRTUAL_ADDRESS PhantomBits();
+    void ResetSunMemory();  // 0.6.76: on a scene reset: fresh phantom memory and sun shadow history (next sun pass)
     unsigned PhantomMode();  // 0.5.153: 0 off, 1 all objects, 2 family 12 only
 
     void SetSunShadowSettings(const SunShadowSettings& s);

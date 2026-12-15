@@ -1,0 +1,341 @@
+{
+  "schemaVersion": 1,
+  "title": "Starlight - Ray Tracing",
+  "description": "Real ray tracing for Starfield. F8 switches every ray-traced effect off and on at any time.",
+  "groups": {
+    "General": [
+      {
+        "key": "rayTracing",
+        "type": "bool",
+        "label": "Ray Tracing",
+        "hint": "All ray-traced effects. Off returns to the game's own lighting.",
+        "default": true,
+        "preview": {
+          "false": [
+            {
+              "path": "textures/starlight/raytracing_off_ryujin.dds",
+              "label": "Ryujin"
+            },
+            {
+              "path": "textures/starlight/raytracing_off_viewport.dds",
+              "label": "The Viewport"
+            },
+            {
+              "path": "textures/starlight/raytracing_off_astral.dds",
+              "label": "Astral Lounge"
+            }
+          ],
+          "true": [
+            {
+              "path": "textures/starlight/raytracing_on_ryujin.dds",
+              "label": "Ryujin"
+            },
+            {
+              "path": "textures/starlight/raytracing_on_viewport.dds",
+              "label": "The Viewport"
+            },
+            {
+              "path": "textures/starlight/raytracing_on_astral.dds",
+              "label": "Astral Lounge"
+            }
+          ]
+        }
+      },
+      {
+        "key": "quality",
+        "type": "enum",
+        "label": "Quality",
+        "hint": "Average of five places on an RTX 5080 at 2560x1440, DLSS Quality, no Frame Generation: Low about 60 fps, Medium 55, High 47, Ultra 40 (ray tracing off: 93). Insane runs at about half of Ultra's frame rate. Low has no glass reflections.",
+        "default": "ultra",
+        "options": {
+          "low": "Low",
+          "medium": "Medium",
+          "high": "High",
+          "ultra": "Ultra",
+          "insane": "Insane"
+        },
+        "preview": {
+          "low": [
+            {
+              "path": "textures/starlight/quality_low_astral.dds",
+              "label": "Astral Lounge"
+            },
+            {
+              "path": "textures/starlight/quality_low_viewport.dds",
+              "label": "The Viewport"
+            }
+          ],
+          "medium": [
+            {
+              "path": "textures/starlight/quality_medium_astral.dds",
+              "label": "Astral Lounge"
+            },
+            {
+              "path": "textures/starlight/quality_medium_viewport.dds",
+              "label": "The Viewport"
+            }
+          ],
+          "high": [
+            {
+              "path": "textures/starlight/quality_high_astral.dds",
+              "label": "Astral Lounge"
+            },
+            {
+              "path": "textures/starlight/quality_high_viewport.dds",
+              "label": "The Viewport"
+            }
+          ],
+          "ultra": [
+            {
+              "path": "textures/starlight/quality_ultra_astral.dds",
+              "label": "Astral Lounge"
+            },
+            {
+              "path": "textures/starlight/quality_ultra_viewport.dds",
+              "label": "The Viewport"
+            }
+          ]
+        }
+      }
+    ],
+    "Effects": [
+      {
+        "key": "reflections",
+        "type": "bool",
+        "label": "Reflections",
+        "hint": "Ray-traced reflections on floors, metal and water. Off uses the game's own reflections.",
+        "default": true,
+        "preview": {
+          "false": [
+            {
+              "path": "textures/starlight/reflections_off_viewport.dds",
+              "label": "The Viewport"
+            },
+            {
+              "path": "textures/starlight/reflections_off_astral.dds",
+              "label": "Astral Lounge"
+            },
+            {
+              "path": "textures/starlight/reflections_off_ryujin.dds",
+              "label": "Ryujin"
+            }
+          ],
+          "true": [
+            {
+              "path": "textures/starlight/reflections_on_viewport.dds",
+              "label": "The Viewport"
+            },
+            {
+              "path": "textures/starlight/reflections_on_astral.dds",
+              "label": "Astral Lounge"
+            },
+            {
+              "path": "textures/starlight/reflections_on_ryujin.dds",
+              "label": "Ryujin"
+            }
+          ]
+        }
+      },
+      {
+        "key": "reflectionAmount",
+        "type": "enum",
+        "label": "Reflection Amount",
+        "hint": "How reflective surfaces are with ray-traced reflections. Maximum makes floors sharp and mirror-like.",
+        "default": "maximum",
+        "options": {
+          "less": "Less",
+          "medium": "Medium",
+          "maximum": "Maximum"
+        },
+        "preview": {
+          "less": [
+            {
+              "path": "textures/starlight/amount_less_ryujin.dds",
+              "label": "Ryujin"
+            },
+            {
+              "path": "textures/starlight/amount_less_astral.dds",
+              "label": "Astral Lounge"
+            },
+            {
+              "path": "textures/starlight/amount_less_viewport.dds",
+              "label": "The Viewport"
+            }
+          ],
+          "medium": [
+            {
+              "path": "textures/starlight/amount_medium_ryujin.dds",
+              "label": "Ryujin"
+            },
+            {
+              "path": "textures/starlight/amount_medium_astral.dds",
+              "label": "Astral Lounge"
+            },
+            {
+              "path": "textures/starlight/amount_medium_viewport.dds",
+              "label": "The Viewport"
+            }
+          ],
+          "maximum": [
+            {
+              "path": "textures/starlight/amount_maximum_ryujin.dds",
+              "label": "Ryujin"
+            },
+            {
+              "path": "textures/starlight/amount_maximum_astral.dds",
+              "label": "Astral Lounge"
+            },
+            {
+              "path": "textures/starlight/amount_maximum_viewport.dds",
+              "label": "The Viewport"
+            }
+          ]
+        }
+      },
+      {
+        "key": "bounceLight",
+        "type": "bool",
+        "label": "Bounce Lighting",
+        "hint": "Light bouncing off walls and floors into the room. Off uses the game's own ambient light.",
+        "default": true,
+        "preview": {
+          "false": [
+            {
+              "path": "textures/starlight/bounce_off_viewport.dds",
+              "label": "The Viewport"
+            },
+            {
+              "path": "textures/starlight/bounce_off_astral.dds",
+              "label": "Astral Lounge"
+            }
+          ],
+          "true": [
+            {
+              "path": "textures/starlight/bounce_on_viewport.dds",
+              "label": "The Viewport"
+            },
+            {
+              "path": "textures/starlight/bounce_on_astral.dds",
+              "label": "Astral Lounge"
+            }
+          ]
+        }
+      },
+      {
+        "key": "rtLamps",
+        "type": "bool",
+        "label": "RT Lamps",
+        "hint": "Lamps and lights shaded and shadowed with rays. Off uses the game's own lamp lighting.",
+        "default": true,
+        "preview": {
+          "false": [
+            {
+              "path": "textures/starlight/lamps_off_lamps.dds",
+              "label": "The Lodge - lamp table"
+            },
+            {
+              "path": "textures/starlight/lamps_off_room.dds",
+              "label": "The Lodge - sitting room"
+            }
+          ],
+          "true": [
+            {
+              "path": "textures/starlight/lamps_on_lamps.dds",
+              "label": "The Lodge - lamp table"
+            },
+            {
+              "path": "textures/starlight/lamps_on_room.dds",
+              "label": "The Lodge - sitting room"
+            }
+          ]
+        }
+      },
+      {
+        "key": "sunShadows",
+        "type": "bool",
+        "label": "Sun Shadows",
+        "hint": "Ray-traced sun and moon shadows. Off uses the game's own shadow maps.",
+        "default": true,
+        "preview": {
+          "false": [
+            {
+              "path": "textures/starlight/sun_off_deck.dds",
+              "label": "Outdoors - deck"
+            },
+            {
+              "path": "textures/starlight/sun_off_shed.dds",
+              "label": "Outdoors - shed"
+            }
+          ],
+          "true": [
+            {
+              "path": "textures/starlight/sun_on_deck.dds",
+              "label": "Outdoors - deck"
+            },
+            {
+              "path": "textures/starlight/sun_on_shed.dds",
+              "label": "Outdoors - shed"
+            }
+          ]
+        }
+      },
+      {
+        "key": "glassReflections",
+        "type": "bool",
+        "label": "Glass Reflections",
+        "hint": "Ray-traced reflections on windows and glass. Not used on Low quality.",
+        "default": true,
+        "preview": {
+          "false": [
+            {
+              "path": "textures/starlight/glass_off_viewport.dds",
+              "label": "The Viewport"
+            }
+          ],
+          "true": [
+            {
+              "path": "textures/starlight/glass_on_viewport.dds",
+              "label": "The Viewport"
+            }
+          ]
+        }
+      },
+      {
+        "key": "waterReflections",
+        "type": "bool",
+        "label": "Water Reflections",
+        "hint": "Ray-traced reflections on pools, ponds and lakes. Off uses the game's own water. Needs Glass Reflections (not used on Low quality).",
+        "default": true
+      },
+      {
+        "key": "rayReconstruction",
+        "type": "bool",
+        "label": "Ray Reconstruction",
+        "hint": "DLSS Ray Reconstruction (NVIDIA RTX with DLSS on). Off looks noisier.",
+        "default": true,
+        "preview": {
+          "false": [
+            {
+              "path": "textures/starlight/rr_off_viewport.dds",
+              "label": "The Viewport - floor"
+            },
+            {
+              "path": "textures/starlight/rr_off_ryujin.dds",
+              "label": "Ryujin - wall"
+            }
+          ],
+          "true": [
+            {
+              "path": "textures/starlight/rr_on_viewport.dds",
+              "label": "The Viewport - floor"
+            },
+            {
+              "path": "textures/starlight/rr_on_ryujin.dds",
+              "label": "Ryujin - wall"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

@@ -67,9 +67,17 @@ namespace rt
     std::uint64_t CubemapKeptCount();  // 0.5.229: probe views written while blanking was suppressed on the thread
     // 0.5.131: no blanking for copies made on this thread while on (GatherIndirect: its ambient light needs the probes).
     void SuppressCubemapBlankingOnThisThread(bool on);
+    // 0.6.105: the plugin's own GPU breadcrumb (DRED has not printed our marker text): written when all work before this
+    // point has finished, and read back after a device removal to name the pass the GPU reached.
+    void PassCrumb(ID3D12GraphicsCommandList2* list, const wchar_t* what);
     template <class L>
     inline void DredMark(L&& list, const wchar_t* what)
     {
+        ID3D12GraphicsCommandList2* l2 = nullptr;
+        if (SUCCEEDED(list->QueryInterface(IID_PPV_ARGS(&l2))) && l2) {
+            PassCrumb(l2, what);
+            l2->Release();
+        }
         if (!DredMarksOn()) return;
         UINT n = 0;
         while (what[n]) ++n;

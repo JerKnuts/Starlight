@@ -378,6 +378,8 @@ Mods add entries to Settings > Gameplay Options with two record types (first shi
 ## Glass in the TLAS (2026-11-19, 0.2.43 F8 probe grid)
 
 - Thin window panes (mesh 3553, 2 triangles, ~4 m, material 281) are in the TLAS but not in the depth buffer, and blocked sun rays 0.2–7.5 m from the visible surface.
+- CORRECTION (0.42.1): +108 & 15 is the layer count, not see-through flags (0x11 = one layer). "Bit 0 clear" meant
+  "2 or 4 layers"; 4-layer rock (0x14, 0x54) is drawn solid and was wrongly treated as glass.
 - CommonMaterialEntry **+108 flags**: panes **0x12**, solid buildings **0x11**, a skinned NPC **0x13**. Working assumption: bit 0 = drawn as a solid (G-buffer) surface. From 0.2.44, standard materials with bit 0 clear get TLAS instance mask 0x02 (glass), others 0x01; shadow and reflection rays trace mask 0x01. Still to confirm: thick glass that also writes the G-buffer (DeferredGBufferTranslucent).
 
 ## Thick glass in the G-buffer (2026-11-19, 0.2.45 debug views at the doors)
@@ -578,3 +580,18 @@ The glass camera ray first traces tagged glass (mask 0x02) and only ran the unta
 ## Distant-detail city blocks shadow the floor up close (2026-11-26, 0.5.130 probe)
 - Jemison station floor: every sun ray was blocked 0.1-0.4 m up by instance 32824, a 512 m solid mesh at round coordinates (-700, 1700, -239), never in the depth buffer (139 of 142 hits on back faces). Its instance dword 0 was 0xc07fffc0 (ordinary objects 0x007f00c0). Another 256 m never-drawn block (instance 135658, flags 0x12) sat at floor height.
 - The game doesn't draw these blocks near the camera; our copy is always in the TLAS. 0.5.132 tags objects over 150 m across as hit group 3 and lets sun rays pass their back faces at any distance. If shadows from them still show (front faces), the next step is leaving such blocks out of the TLAS while the camera is inside their bounds.
+
+## Layered materials (2026-12-13, from the LayeredMaterial pixel shader's DXIL)
+
+- Source: `Data\Starfield - Shaders.ba2` holds one file, `shadersfx/shaderspc_dx12_105.fxp`: per technique, a
+  u32-length-prefixed name followed by its DXBC containers. `dxc -dumpbin` disassembles them.
+- CommonMaterialEntry: +108 & 15 = layer count; layer L: +116+4L texture set, +140+4L colour (ARGB), +136 bit L = use
+  vertex colour, +112 bit L = UV stream, +168+8L UV scale/offset (half2 each). Blender L-1: +224+4(L-1) = index into
+  global table +28 (32 B, the one we had called alpha params), +240+8(L-1) mask UV scale/offset, +216 bit = UV stream,
+  +212 2 bits = vertex colour channel, +220 2 bits = sampler.
+- Blender record: +0 flags (bit 0 = times vertex colour, bit 1 = times the +32 global mask), +4 mode (1 lerp, 2 add,
+  3 position contrast, 4/7 overlay-like, 6 multiply, 8 linear light; normals: 2, 4, 5 reoriented), +8 mask texture,
+  +12 intensity, +20 channels (1 colour, 2 normal, 4 reorient normal, 8 metal, 16 roughness), +24 position, +28 contrast.
+- Placeholder texture indices: 20 = white, 19 = black (used as masks / metal). Sampling them is avoided.
+- Texture set: +0 colour, +4 normal (xy, SNORM), +8 metal, +12 roughness, +16 AO, +28 flags (bit 0: colour lerped by the
+  layer colour's alpha, else multiplied), +32 normal strength.

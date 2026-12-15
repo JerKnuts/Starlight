@@ -4,6 +4,8 @@
 #include <SFSE/SFSE.h>  // CommonLibSF must come before any Windows headers
 
 #include "Soak.h"
+#include "MemTrack.h"  // 0.33.0
+#include "Report.h"
 #include "Blas.h"
 #include "Reflections.h"
 #include "RtShadows.h"
@@ -12,6 +14,7 @@
 
 #include <Windows.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <array>
@@ -25,6 +28,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace rt::soak
@@ -146,6 +150,11 @@ namespace rt::soak
         bool g_loading = false;
         Clock::time_point g_loadEnd{};
         bool g_menuOpen = false, g_focus = true;
+        // 0.33.0: freeze watchdog and photo mode
+        std::atomic<std::uint64_t> g_lastTickMs{ 0 };
+        std::atomic<bool>          g_tickFocus{ true };
+        Clock::time_point          g_lastVmem{}, g_lastPhotoPic{};
+        std::uint64_t              g_lastVram = 0;  // 0.35.0: for the STATE line
         std::string g_place, g_menus;
         bool Quiet(Clock::time_point now)  // loading, just after, a menu, or the game not in front: changes are expected
         {
@@ -230,7 +239,7 @@ namespace rt::soak
         void Write(std::string_view tag, std::string_view text)
         {
             const std::string line = std::format("{} | {:<7} | {}\n", Stamp(), tag, text);
-            if (tag != "HB" && tag != "CHANGE" && tag != "START" && tag != "KEY" && tag != "SETTINGS" && tag != "CHURN" &&
+            if (tag != "HB" && tag != "CHANGE" && tag != "VMEM" && tag != "SUSPECT" && tag != "START" && tag != "KEY" && tag != "SETTINGS" && tag != "CHURN" &&
                 !(tag == "PROBE" && text.find("(sweep)") != std::string_view::npos) &&
                 !(tag == "SWEEP" && text.find("IN FRONT of it ->") == std::string_view::npos))
                 overlay::Notify(tag, text);
@@ -319,8 +328,14 @@ namespace rt::soak
             case kGroup:  what = std::format("hit group {} -> {}", c.oldGroup, c.newGroup); break;
             default:      what = "changed"; break;
             }
-            return std::format("record {} (family {}, material {}, mesh {}, ~{:.1f} m across) {:.1f} m away at ({:+.1f}, {:+.1f}, {:+.1f}) from the camera: {}",
-                c.record, c.family, c.material, (c.newMesh ? c.newMesh : c.oldMesh) - 1, c.radius * 2.0f, c.dist, c.rel[0], c.rel[1], c.rel[2], what);
+            // 0.35.3: family 12 records also say the mesh's triangles and vertices (the flipping small water patches: what are they?)
+            std::string shape;
+            if (c.family == 12) {
+                std::uint32_t tris = 0, verts = 0;
+                if (MeshShape((c.newMesh ? c.newMesh : c.oldMesh) - 1, tris, verts)) shape = std::format(", {} tris {} vertices", tris, verts);
+            }
+            return std::format("record {} (family {}, material {}, mesh {}{}, ~{:.1f} m across) {:.1f} m away at ({:+.1f}, {:+.1f}, {:+.1f}) from the camera: {}",
+                c.record, c.family, c.material, (c.newMesh ? c.newMesh : c.oldMesh) - 1, shape, c.radius * 2.0f, c.dist, c.rel[0], c.rel[1], c.rel[2], what);
         }
 
         std::string MaskName(std::uint32_t m)
@@ -471,11 +486,15 @@ namespace rt::soak
         }
 
         // The three frames side by side (before, at, after), tonemapped from the middle one; the event area boxed in red.
-        bool MakePicture(const Pic& p)  // caller holds g_lock
+        // 0.25.3: runs on its own thread, on copies of the frames. Done under g_lock it stalled the render threads ~11 ms.
+        void WritePicture(const Pic& p, const std::array<Thumb, 3>& frames, const std::filesystem::path& dir)
         {
-            const Thumb* t[3] = { FindThumb(p.f[0]), FindThumb(p.f[1]), FindThumb(p.f[2]) };
+            static std::mutex oneAtATime;  // WritePng's CRC table is built on first use
+            std::lock_guard writing(oneAtATime);
+            const Thumb* t[3] = {};
+            for (int k = 0; k < 3; ++k) t[k] = frames[k].fin.empty() ? nullptr : &frames[k];
             const Thumb* any = t[1] ? t[1] : t[0] ? t[0] : t[2];
-            if (!any) return false;
+            if (!any) return;
             const int w = any->w, h = any->h, gap = 4, W = w * 3 + gap * 2;
             double logSum = 0;
             std::size_t n = 0;
@@ -512,16 +531,25 @@ namespace rt::soak
                 }
             }
             std::error_code ec;
-            std::filesystem::create_directories(g_picDir, ec);
+            std::filesystem::create_directories(dir, ec);
             SYSTEMTIME st{};
             GetLocalTime(&st);
-            const auto file = g_picDir / std::format(L"{:05} {} {:02}.{:02}.{:02}.png", p.id, std::wstring(p.tag.begin(), p.tag.end()), st.wHour, st.wMinute, st.wSecond);
-            if (!WritePng(file, W, h, rgb)) return false;
+            const auto file = dir / std::format(L"{:05} {} {:02}.{:02}.{:02}.png", p.id, std::wstring(p.tag.begin(), p.tag.end()), st.wHour, st.wMinute, st.wSecond);
+            if (!WritePng(file, W, h, rgb)) return;
+            Write("PICTURE", std::format("#{} {}: {} (frames {} / {} / {}: before, at, after{})", p.id, p.tag,
+                dir.filename().string() + "\\" + file.filename().string(), p.f[0], p.f[1], p.f[2], p.box ? "; the area is boxed in red" : ""));
+        }
+
+        void MakePicture(const Pic& p)  // caller holds g_lock
+        {
+            std::array<Thumb, 3> frames;
+            bool any = false;
+            for (int k = 0; k < 3; ++k)
+                if (const Thumb* t = FindThumb(p.f[k])) { frames[k] = *t; any = true; }
+            if (!any) return;
             ++g_picCount;
             ++g_picsWindow;
-            Write("PICTURE", std::format("#{} {}: {} (frames {} / {} / {}: before, at, after{})", p.id, p.tag,
-                g_picDir.filename().string() + "\\" + file.filename().string(), p.f[0], p.f[1], p.f[2], p.box ? "; the area is boxed in red" : ""));
-            return true;
+            std::thread([p, frames = std::move(frames), dir = g_picDir] { WritePicture(p, frames, dir); }).detach();
         }
 
         void PumpPictures()  // caller holds g_lock
@@ -864,19 +892,20 @@ namespace rt::soak
         g_file = _wfopen(path.c_str(), L"wb");
         g_fileName = path.filename().string();
         if (!g_file) {
-            REX::WARN("Starlight: [soak] could not create {}", path.string());
+            REX::WARN("Starlight: [soak] could not create {}", rt::report::NoUser(path.string()));
             return;
         }
         g_start = Clock::now();
         g_lastHb = g_start;
         QueryPerformanceFrequency(&g_qpf);
+        memtrack::Enable();  // 0.33.0
         g_on = true;
         Write("START", std::format("Starlight {} soak monitor: heartbeat every second; watchers 48x27 on the sun shadow (step {:.0f}%), RT reflections, "
                                    "GI and lamp lighting (step {:.1f} stops), lined up for camera turns; probe sweep every {} s; pictures at least {} s apart "
                                    "(at most {}). Log format: wall time | seconds since start | frame | tag | text",
             DllVersion(), s.popStep * 100.0f, s.lightStep, s.sweepSeconds, s.pictureGapSeconds, s.maxPictures));
         overlay::Notify("SOAK", std::format("soak monitor recording to {}", g_fileName));
-        REX::INFO("Starlight: [soak] soak monitor on: {}", path.string());
+        REX::INFO("Starlight: [soak] soak monitor on: {}", rt::report::NoUser(path.string()));
         SettingsSnapshot("start");
     }
 
@@ -955,16 +984,151 @@ namespace rt::soak
         Note(g_frame.load()).cpu[s] += static_cast<float>(ms);
     }
 
+    namespace
+    {
+        // 0.33.0: a second thread notices when no frames arrive, and says what the process is doing meanwhile: heavy disk
+        // reading = loading, a busy processor = working or stuck in a loop, neither = waiting (video, driver, deadlock).
+        // 0.34.2: which threads used the processor during the last 5 s, and where each was (module + offset, 3 samples).
+        // Threads are held only for the instant GetThreadContext takes; nothing is allocated or locked while any is stopped.
+        std::string SampleThreads()
+        {
+            static std::map<DWORD, std::uint64_t> before;
+            struct T { DWORD id; std::uint64_t cpuDelta; };
+            std::vector<T> all;
+            {
+                HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+                if (snap == INVALID_HANDLE_VALUE) return "thread sample failed";
+                THREADENTRY32 e{ sizeof(e) };
+                for (BOOL ok = Thread32First(snap, &e); ok; ok = Thread32Next(snap, &e)) {
+                    if (e.th32OwnerProcessID != GetCurrentProcessId() || e.th32ThreadID == GetCurrentThreadId()) continue;
+                    HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, e.th32ThreadID);
+                    if (!h) continue;
+                    FILETIME c{}, x{}, k{}, u{};
+                    if (GetThreadTimes(h, &c, &x, &k, &u)) {
+                        const std::uint64_t now = ((std::uint64_t(k.dwHighDateTime) << 32) | k.dwLowDateTime) + ((std::uint64_t(u.dwHighDateTime) << 32) | u.dwLowDateTime);
+                        const std::uint64_t was = before.count(e.th32ThreadID) ? before[e.th32ThreadID] : now;
+                        before[e.th32ThreadID] = now;
+                        all.push_back({ e.th32ThreadID, now - was });
+                    }
+                    CloseHandle(h);
+                }
+                CloseHandle(snap);
+            }
+            std::sort(all.begin(), all.end(), [](const T& a, const T& b) { return a.cpuDelta > b.cpuDelta; });
+            if (all.size() > 3) all.resize(3);
+            struct Pick { DWORD id; std::uint64_t cpu; void* rip[3]; };
+            Pick picks[3]{};
+            for (std::size_t i = 0; i < all.size(); ++i) {
+                picks[i].id = all[i].id;
+                picks[i].cpu = all[i].cpuDelta;
+                HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION, FALSE, all[i].id);
+                if (!h) continue;
+                for (int s = 0; s < 3; ++s) {
+                    if (SuspendThread(h) != static_cast<DWORD>(-1)) {
+                        CONTEXT ctx{};
+                        ctx.ContextFlags = CONTEXT_CONTROL;
+                        if (GetThreadContext(h, &ctx)) picks[i].rip[s] = reinterpret_cast<void*>(ctx.Rip);
+                        ResumeThread(h);
+                    }
+                    Sleep(25);
+                }
+                CloseHandle(h);
+            }
+            std::string out;
+            for (const Pick& p : picks) {
+                if (!p.id) continue;
+                out += std::format("thread {} {:.1f} s busy at", p.id, p.cpu / 1e7);
+                for (void* rip : p.rip) {
+                    HMODULE m = nullptr;
+                    wchar_t path[MAX_PATH]{};
+                    if (rip && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCWSTR>(rip), &m) && m &&
+                        GetModuleFileNameW(m, path, MAX_PATH)) {
+                        std::wstring f = path;
+                        f = f.substr(f.find_last_of(L"\\/") + 1);
+                        std::string n;
+                        for (wchar_t ch : f) n += static_cast<char>(ch);
+                        out += std::format(" {}+0x{:x}", n, reinterpret_cast<std::uintptr_t>(rip) - reinterpret_cast<std::uintptr_t>(m));
+                    } else {
+                        out += " ?";
+                    }
+                }
+                out += "; ";
+            }
+            return out;
+        }
+
+        void Watchdog()
+        {
+            auto cpuMs = [] {
+                FILETIME c{}, e{}, k{}, u{};
+                GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u);
+                auto v = [](const FILETIME& f) { return (std::uint64_t(f.dwHighDateTime) << 32) | f.dwLowDateTime; };
+                return (v(k) + v(u)) / 10000;
+            };
+            auto readBytes = [] {
+                IO_COUNTERS io{};
+                GetProcessIoCounters(GetCurrentProcess(), &io);
+                return io.ReadTransferCount;
+            };
+            std::uint64_t stuckSince = 0, lastSaid = 0, cpuWas = cpuMs(), readWas = readBytes(), at = GetTickCount64();
+            while (Enabled()) {
+                Sleep(500);
+                const std::uint64_t now = GetTickCount64(), tick = g_lastTickMs.load();
+                if (!tick) continue;
+                if (now - tick >= 2000) {
+                    if (!stuckSince) { stuckSince = tick; lastSaid = 0; }
+                    if (now - lastSaid >= 5000) {
+                        lastSaid = now;
+                        const std::uint64_t cpu = cpuMs(), read = readBytes();
+                        const double secs = (std::max)(0.001, (now - at) / 1000.0);
+                        std::string menus = "?";
+                        if (g_lock.try_lock()) {
+                            menus = g_menus.empty() ? "none" : g_menus;
+                            g_lock.unlock();
+                        }
+                        Write("FREEZE", std::format("no game frames for {:.1f} s; processor {:.1f} cores busy, {:.0f} MB read from disk, menus: {}, game in front before: {}",
+                            (now - stuckSince) / 1000.0, (cpu - cpuWas) / 1000.0 / secs, (read - readWas) / 1048576.0, menus, g_tickFocus.load() ? "yes" : "no"));
+                        cpuWas = cpu;
+                        readWas = read;
+                        const std::string where = SampleThreads();
+                        Write("FREEZE", "  busiest threads: " + where);
+                        at = GetTickCount64();
+                    }
+                } else {
+                    if (stuckSince) Write("FREEZE", std::format("frames again after {:.1f} s", (tick - stuckSince) / 1000.0));
+                    stuckSince = 0;
+                    cpuWas = cpuMs();
+                    readWas = readBytes();
+                    at = now;
+                }
+            }
+        }
+    }
+
     void FrameTick(std::uint64_t frame, std::uint64_t vramUsed, std::uint64_t vramBudget)
     {
         if (!Enabled()) return;
+        static bool s_watching = false;
+        if (!s_watching) {
+            s_watching = true;
+            std::thread(Watchdog).detach();
+        }
+        g_lastTickMs = GetTickCount64();
         g_frame = frame;
+        g_lastVram = vramUsed;
         const bool loading = SceneLoading() || SceneSettling();
         const float fade = RtFadeIn();
         const auto now = Clock::now();
         DWORD pid = 0;
         GetWindowThreadProcessId(GetForegroundWindow(), &pid);
         const bool focus = pid == GetCurrentProcessId();
+        g_tickFocus = focus;
+        // 0.33.0: video memory by owner once a minute
+        if (now - g_lastVmem >= std::chrono::seconds(60)) {
+            g_lastVmem = now;
+            Write("VMEM", std::format("process uses {:.0f} of {:.0f} MB", vramUsed / 1048576.0, vramBudget / 1048576.0));
+            for (const auto& line : memtrack::Report()) Write("VMEM", line);
+        }
         std::string modes;
         bool hbDue = false;
         {
@@ -987,12 +1151,43 @@ namespace rt::soak
                 g_cpuFrameMax = (std::max)(g_cpuFrameMax, t);
             }
         }
-        if (g_lastQpc.QuadPart && g_qpf.QuadPart) {
-            const double ms = static_cast<double>(q.QuadPart - g_lastQpc.QuadPart) * 1000.0 / static_cast<double>(g_qpf.QuadPart);
-            g_winSum += ms;
-            g_winMax = (std::max)(g_winMax, ms);
-            ++g_winN;
-            g_winAll.push_back(ms);
+        // 0.25.3: maps and full-screen menus switch DLSS off and stop our frames; that gap is not a slow frame.
+        static unsigned dlssOffs = 0;
+        const unsigned offs = DlssOffCount();
+        const bool dlssWentOff = offs != dlssOffs;
+        dlssOffs = offs;
+        const double gapMs = g_lastQpc.QuadPart && g_qpf.QuadPart ? static_cast<double>(q.QuadPart - g_lastQpc.QuadPart) * 1000.0 / static_cast<double>(g_qpf.QuadPart) : 0.0;
+        // 0.25.5: DLSS can also switch off just AFTER the gap (benchmark run 19.42: 76 ms after a 9.9 s gap), so a gap over
+        // a second is held back for 120 frames before it is called a hitch.
+        static std::string heldHitch;
+        static std::uint64_t heldFrame = 0;
+        static double heldMs = 0.0;
+        auto pause = [](double ms) {
+            const std::string text = std::format("no game frames for {:.1f} s around DLSS switching off (a map or full-screen menu): not counted as a hitch", ms / 1000.0);
+            Write("PAUSE", text);
+            Keep("PAUSE", text);
+        };
+        if (!heldHitch.empty()) {
+            if (dlssWentOff) {
+                pause(heldMs);
+                heldHitch.clear();
+            } else if (frame > heldFrame + 120) {
+                Write("HITCH", heldHitch);
+                Keep("HITCH", heldHitch);
+                ++g_hitchesTotal;
+                heldHitch.clear();
+            }
+        }
+        if (dlssWentOff && gapMs > 500.0) {
+            pause(gapMs);
+        } else if (g_lastQpc.QuadPart && g_qpf.QuadPart) {
+            const double ms = gapMs;
+            if (ms <= 1000.0) {  // 0.25.5: longer gaps are not frames (as in the session summary)
+                g_winSum += ms;
+                g_winMax = (std::max)(g_winMax, ms);
+                ++g_winN;
+                g_winAll.push_back(ms);
+            }
             if (g_recentMs.size() >= 30 && !loading) {
                 std::vector<double> sorted(g_recentMs.begin(), g_recentMs.end());
                 std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
@@ -1011,9 +1206,15 @@ namespace rt::soak
                                                          "BLAS builds: {}, character slot events: {}{}{}",
                         frame - 1, ms, median, cpuTotal, cpu.empty() ? std::string() : " (" + cpu + ")", have ? n.blasBuilds : 0u, have ? n.charEvents : 0u,
                         g_menuOpen ? "; a menu is open" : "", focus ? "" : "; the game isn't in front");
-                    Write("HITCH", text);
-                    Keep("HITCH", text);
-                    ++g_hitchesTotal;
+                    if (ms > 1000.0) {
+                        heldHitch = text;
+                        heldFrame = frame;
+                        heldMs = ms;
+                    } else {
+                        Write("HITCH", text);
+                        Keep("HITCH", text);
+                        ++g_hitchesTotal;
+                    }
                 }
             }
             g_recentMs.push_back(ms);
@@ -1026,6 +1227,17 @@ namespace rt::soak
             const std::string text = loading ? "scene loading or settling: RT paused, detection off" : "scene ready: RT resumes (detection after 4 s)";
             Write("LOAD", text);
             Keep("LOAD", text);
+            // 0.35.0: what the plugin and the process hold at every load, to see what grows over many doors and loads
+            {
+                PROCESS_MEMORY_COUNTERS_EX pmc{};
+                pmc.cb = sizeof(pmc);
+                GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc));
+                DWORD handles = 0;
+                GetProcessHandleCount(GetCurrentProcess(), &handles);
+                Write("STATE", std::format("{}: video memory {:.0f} MB, RAM private {:.0f} MB, working set {:.0f} MB, handles {}; {}",
+                    loading ? "load starts" : "load ends", g_lastVram / 1048576.0, pmc.PrivateUsage / 1048576.0, pmc.WorkingSetSize / 1048576.0,
+                    handles, StateSummary()));
+            }
         }
         if (focus != g_focus) {
             g_focus = focus;
@@ -1036,6 +1248,13 @@ namespace rt::soak
         if (g_set.sweepSeconds > 0 && !Quiet(now) && fade >= 1.0f && now - g_lastSweep >= std::chrono::seconds(g_set.sweepSeconds) && g_probeQueue.size() < 6) {
             g_lastSweep = now;
             g_probeQueue.push_back({ 0.5f, 0.5f, kProbeSweep, 0 });
+        }
+        // 0.33.0: photo mode: a picture every 5 s (the other watchers are quiet in menus)
+        if (g_menus.find("PhotoModeMenu") != std::string::npos && now - g_lastPhotoPic >= std::chrono::seconds(5)) {
+            g_lastPhotoPic = now;
+            const std::uint32_t id = ++g_eventId;
+            Write("PHOTO", std::format("#{} photo mode: render size {}x{}", id, g_srcW, g_srcH));
+            RequestPicture(id, "PHOTO", g_newestThumb ? g_newestThumb : frame, 0, 0, 1, 1, false, true);
         }
         if (hbDue) {
             g_hbNow = false;
@@ -1154,15 +1373,71 @@ namespace rt::soak
         g_charOverMax = (std::max)(g_charOverMax, over);
     }
 
+    namespace {
+        std::mutex    g_benchLock;
+        double        g_benchSum[kGpuChannels]{};
+        std::uint32_t g_benchN[kGpuChannels]{};
+    }
+
+    bool BenchEvents(std::uint64_t (&totals)[4])
+    {
+        if (!Enabled() || !g_set.thumbnails) return false;
+        std::lock_guard lock(g_lock);
+        for (int c = 0; c < 4; ++c) totals[c] = g_ch[c].popsTotal + g_ch[c].flickersTotal;
+        return true;
+    }
+
+    bool CameraPosition(float (&pos)[3])
+    {
+        std::lock_guard lock(g_lock);
+        if (g_camNow.frame == ~0ull) return false;
+        for (int i = 0; i < 3; ++i) pos[i] = g_camNow.pos[i];
+        return true;
+    }
+
+    void BenchReset()
+    {
+        std::lock_guard lock(g_benchLock);
+        for (std::uint32_t i = 0; i < kGpuChannels; ++i) { g_benchSum[i] = 0.0; g_benchN[i] = 0; }
+    }
+
+    void BenchRead(double (&ms)[kGpuChannels])
+    {
+        std::lock_guard lock(g_benchLock);
+        for (std::uint32_t i = 0; i < kGpuChannels; ++i) ms[i] = g_benchN[i] ? g_benchSum[i] / g_benchN[i] : 0.0;
+    }
+
     void GpuMs(GpuChannel ch, double ms)
     {
         if (ch >= kGpuChannels || !(ms >= 0.0) || ms > 1000.0) return;
+        {
+            std::lock_guard bench(g_benchLock);
+            g_benchSum[ch] += ms;
+            ++g_benchN[ch];
+        }
         const double old = g_gpuRecent[ch].load(std::memory_order_relaxed);
         g_gpuRecent[ch].store(old <= 0.0 ? ms : old * 0.95 + ms * 0.05, std::memory_order_relaxed);
         if (!Enabled()) return;
         std::lock_guard lock(g_lock);
         g_gpuSum[ch] += ms;
         ++g_gpuN[ch];
+    }
+
+    namespace { std::atomic<std::uint32_t> g_slowRayFrames{ 0 }; }
+    std::uint32_t SlowRayFrames() { return g_slowRayFrames.load(); }
+
+    void GpuSlow(const char* pass, double ms, double usual)
+    {
+        if (usual < 1.0) return;  // 0.26.0: the "usual" learned from near-empty frames while loading (~80 false lines)
+        // 0.26.1: any ray pass (0.26.0 counted only the bounce rays and missed two slow lamp frames); one count per frame
+        const std::string_view name = pass;
+        const bool rays = name == "GI rays only" || name == "reflections" || name == "RT lamps";
+        static std::atomic<std::uint64_t> counted{ 0 };
+        const std::uint64_t now = GetTickCount64();
+        if (rays && ms > 40.0 && ms > usual * 4.0 && now - counted.load() > 200) { counted = now; ++g_slowRayFrames; }
+        if (!Enabled()) return;
+        std::lock_guard lock(g_lock);
+        Write("GPUSLOW", std::format("{} took {:.1f} ms on the graphics card (usually {:.1f}), a few frames before this line", pass, ms, usual));
     }
 
     void NoteShadowFine(std::uint64_t frame, const std::uint8_t* fine)
@@ -1225,6 +1500,9 @@ namespace rt::soak
         std::string what;
         const std::uint32_t pulled = nonFinite >> 16;  // 0.5.215: vertices the shadow copy guard pulled back in
         nonFinite &= 0xFFFFu;
+        // 0.42.8: a copy with no vertex counted has an inside-out box (span -42949672 m). It became the "usual" size, and
+        // every later frame of that copy was logged as exploded.
+        if (!nonFinite && size < 0.0f) return;
         if (nonFinite) {
             what = std::format("BROKEN: {} vertex position(s) are not numbers", nonFinite);
         } else if (cs.n >= 20 && size > (std::max)(cs.typical * 1.8f, cs.typical + 1.5f)) {
@@ -1339,6 +1617,29 @@ namespace rt::soak
             if (U(d, 1504)) sun += std::format("; a hidden (mask 0x10) object {} at {:.2f} m would block it", U(d, 1508), F(d, 1512));
             text = std::format("#{} ({}) at screen ({:.2f}, {:.2f}): surface {:.2f} m away at ({:.1f}, {:.1f}, {:.1f}); {}; {}", req.id, kind, req.u, req.v, dist,
                 F(d, 52), F(d, 56), F(d, 60), cam, sun);
+            if ((req.kind == kProbeUser || req.kind == kProbeMark) && sampleBytes >= 2304) {  // 0.37.0
+                const float sz = F(d, 60);
+                std::string refl;
+                if (U(d, 1716)) {
+                    refl = "reflection ray (flat puddle, mirrored view ray): not traced (it points down or the pixel is sky)";
+                } else if (U(d, 1664)) {
+                    const std::uint32_t g = U(d, 1676);
+                    refl = std::format("reflection ray (flat puddle, mirrored view ray, mask 0x09) hits {} at {:.2f} m, {:.2f} m {} the surface, {} face, hit group {}", inst(d, 1792, U(d, 1672)),
+                        F(d, 1668), std::abs(F(d, 1688) - sz), F(d, 1688) >= sz ? "above" : "below", (g & 0x100u) ? "front" : "back", g & 0xFFu);
+                    if ((g & 0x1FFu) == 3u) refl += " (the underside of a stand-in: reflection rays pass it)";  // 0.37.2
+                } else {
+                    refl = "reflection ray (flat puddle, mirrored view ray, mask 0x09) hits nothing: the game's sky / probe light fills in";
+                }
+                std::string down;
+                if (U(d, 1720)) {
+                    const float below = 3.0f - F(d, 1724);  // the RT ground's height relative to the visible surface
+                    down = std::format("RT ground straight below the surface (mask 0x01): {} {:.2f} m {} the visible surface", inst(d, 2020, U(d, 1728)), std::abs(below),
+                        below >= 0.0f ? "ABOVE" : "BELOW");
+                } else {
+                    down = "no RT solid within 200 m straight below the surface";
+                }
+                text += "; " + refl + "; " + down;
+            }
         }
         Write("PROBE", text);
         if (req.kind != kProbeSweep && req.kind != kProbeMark) return;

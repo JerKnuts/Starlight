@@ -55,7 +55,15 @@ Already done from earlier research: sky light (0.6.1), the bounce cache (0.6.3, 
 Status by P number: P1 screens and signs as lights = item 2 below, working (0.6.12, owner-confirmed); P2 ReSTIR GI = item 1, in test (0.6.13: temporal + spatial reservoir reuse, `bGIRestir`; 0.6.14: 16-frame GI history while on; 0.6.15: ray cap 16x instead of 4x while on; next: owner check, then tune);
 P3 cache quality = item 3, in test (0.6.38: coverage blend, age fade, outlier rejection, faster reaction); P4 GI ray-length jitter (checked 0.6.38: not needed, rays reach 100 m), P5 robust ray offsets (Wachter and Binder 2019, "A Fast and Robust
 Method for Avoiding Self-Intersection"), P6 both detail levels during swaps = the 0.6.5 leftovers in 0.7.0 item 3 above;
-P7 lit fog = item 4; P8 opacity micromaps and SER = item 5; P9 glass refraction = item 6.
+P7 lit fog = item 4; P8 opacity micromaps and SER = item 5; P9 / P31 glass refraction = item 6; P30 path tracing = item 7.
+P37 helmet visor reflections and refraction (owner, 2026-12-13): 0.41.0-0.41.2 failed, the last crashed on launch.
+P36 RT in the inventory and character menus (owner, 2026-12-13): the character preview there is not ray traced.
+P35 screen memory, DONE for water 0.39.0 (2026-12-13): off-screen spots keep the look they had on screen.
+P34 layered materials at ray hits (2026-12-13): hits read only the first layer of a material.
+P33 normal maps on off-screen metal in reflections (2026-12-13): patterned metal goes flat when off screen.
+P32 thin laser-beam reflections (2026-12-10): beams are left out of ray tracing since 0.24.15 because our copy was metres thick.
+P17 settings in OSF Settings (2026-12-08): its JSON schema + C++ API would replace our `.esm` gameplay options; 1.2.0 has no picture field and its menu loads no images, so screenshot previews need the author (ozooma10, github.com/ozooma10/osf-settings). Owner decided (2026-12-08) to wait for pictures before moving. 1.3.0 added them (`preview`, .dds): page built in 0.6.125, in test. To do: a run for better preview pictures (see OPEN ISSUES P17).
+P16 better logs for beta reports (2026-12-07): PC and driver, overlays and plugins, position with each probe, session summary, no user name in paths. In test (0.6.68).
 
 Details, ranked by fit with what Starlight already has (written 2026-12-04, during 0.6.8 testing):
 
@@ -64,15 +72,38 @@ Details, ranked by fit with what Starlight already has (written 2026-12-04, duri
 3. **Cache quality (SHaRC practice).** Jitter the lookup position by up to half a cell (hides the cube grid), cap accumulation lower where the light changes, and drop entries whose neighbours disagree strongly (hash collisions). Small; do it if 0.6.8 shows blocks, leaks or breathing.
 4. **Fog and smoke lit by RT lamps.** The game's volumetric fog is shadowed by its own shadow maps, not by our RT shadows, so light shafts can disagree with RT shadows. Needs the game's froxel volume found first. Post-beta.
 5. **Speed: opacity micromaps and shader execution reordering.** Up to 2.3x / 2x in Microsoft's best cases; alpha-tested foliage would gain most. Both need Agility SDK 1.619 / Shader Model 6.9, but the game ships D3D12Core 1.608 and its exe pins that version. NVAPI's own micromap API might work on RTX 40/50 regardless; unverified. SER only applies to raygen shaders, not our inline RayQuery compute passes.
-6. **Glass refraction.** RTX Remix replaces the surface behind glass with the refracted one. Big change to the OIT composite; post-1.0.
+6. **Glass refraction (P31).** A slab shift (0.6.137-0.6.142), shelved, on again by default since 0.32.0 (ini only).
+   Findings: `docs/future/GLASS_REFRACTION.md`.
+7. **Path tracing (P30, owner 2026-12-10).** a) Real 2-3 bounce paths for bounce-light rays that land off screen (chosen
+   first; being built). b) One path-traced mode replacing GI, RT lamps and reflections. c) A photo-mode path tracer that
+   accumulates many bounces while standing still.
 
 **Research follow-up (2026-12-05, 0.6.47):**
 
+- Status 0.6.97: P14, P10, P11 in test; P12 has a timing switch; P13 and P5 advised against (see OPEN ISSUES).
+- **P21. Turn the game's remaining light off** (owner 2026-12-09). In test 0.6.99: Ctrl+Numpad * (game ambient in GI),
+  Ctrl+Numpad / (game fill lamps). 0.6.101: fill lamps default = spot (and fire) lamps stay; ambient switch still undecided.
 - **P10. Roughness-dependent reflection ray range.** First performance prototype. Keep the existing range for mirrors and reduce it smoothly on rough surfaces in `TraceGlossy`, which currently sends every ray to `MaxDistance`. Start with an A/B switch and the existing smoothed probe fallback. Check distant reflected objects, brightness transitions, and reflections GPU time at a fixed view. [Ray Tracing in Control, §46.2.1](https://developer.download.nvidia.com/ray-tracing-gems/rtg2-chapter46-preprint.pdf#page=5).
 - **P11. Adaptive reflection ray density.** Use the existing rotating 2x2 trace grid as the starting point. Keep polished surfaces and newly revealed pixels full-rate; try lower ray density on stable rough patches. Add variance-guided promotion only after the fixed-rate version is clean. Check depth and normal boundaries, camera motion, and both Ray Reconstruction modes. [AMD FidelityFX SSSR tile classification](https://gpuopen.com/manuals/fidelityfx_sdk/techniques/stochastic-screen-space-reflections/).
 - **P12. Clustered lamp lists for secondary hits.** `LocalLights` still walks up to 512 records per hit, even where shadow rays are capped. Profile loop cost first; if warranted, build a conservative 3D light list reusable by reflections and GI with a full-list fallback on overflow or outside the grid. Validate in a lamp-heavy interior, including off-screen hits. [Ray Tracing in Control, §46.1.4](https://developer.download.nvidia.com/ray-tracing-gems/rtg2-chapter46-preprint.pdf#page=4).
+- **P18. Foliage shadows from lamps the game leaves unshadowed** (owner, 2026-12-08, spaceport planter ferns). The lamp
+  pass traces shadows only for lamps the game shadows (0.5.38: fill lamps sit inside or behind geometry and darkened whole
+  rooms). The ferns' wall spots (flags 0x6a210011 / 0x6a21001f) are such fill lamps, so plants under them cast no lamp
+  shadow, while a plant under a game-shadowed spot (0x6a31002d) does. Idea: for the strongest unshadowed lamp at a pixel,
+  trace an alpha-tested ray against vegetation (family 3) only, never opaque geometry. Done (0.6.73, owner confirmed the ferns); 0.6.74 then shadows every lamp. Measure PERF
+  RT lamps.
+- **P19. Glow light range and strength settings** (2026-12-08, competitor post "New Atlantis with Raytracing WIP 04",
+  r/starfieldmods: emissive lighting with on/off, strength 0-16, range 6-200 m). Ours (P1 screen lights, GI emission,
+  `fScreenGlowBoost`, `fEmissiveScale`) has no range control. Add `fScreenLightRange` (how far the emitter list's
+  shadowed light reaches) and one user-facing strength, both in the P17 menu.
+  **0.6.85:** range done without a setting (owner's call): it follows the quality level, Ultra 200 m, others 60 m.
+- **P20. Comparison shots** (same post): Jemison Mercantile kiosk, Terrabrew Coffee, the lounge with the orange sofa and
+  lit table. Take RT on/off shots at those spots; the strongest effect in theirs is coloured spill from big neon signs
+  onto the wall next to them, and mirror-like polished floors. Fix what ours lacks.
+  0.6.88: near signs always take part in the per-pixel emitter pick (steadier, more visible spill); shots still wanted.
 - **P15. Flickering firelight** (owner idea, 2026-12-06). Vary a fire lamp's intensity (and slightly its shadow position)
   over time in the lamp pass and secondary hits. Done (0.6.61, owner confirmed): intensity only, lamps with no blue.
+  0.6.91: braziers (8.8% blue) now count as fire (test: blue <= 10% of red); deeper, quicker flicker; fires out of step.
 - **P14. Glowing window panels light the room** (2026-12-06, greenhouse probes). Family 13 panes are mask 0x20, which no
   GI ray hits, so backlit panels add no bounce light. Learn each pane's brightness from the screen and add it to GI rays
   that cross it. Not started; first compare with RT off.
@@ -80,6 +111,42 @@ Details, ranked by fit with what Starlight already has (written 2026-12-04, duri
 
 **P5 implementation reference:** NVIDIA's [DXR self-intersection guide](https://developer.nvidia.com/blog/solving-self-intersection-artifacts-in-directx-raytracing/) derives the offset from triangle and transform error. Start with secondary rays spawned from known RT triangle hits. A floating-point offset alone cannot reconcile the game's drawn depth with a different RT detail mesh.
 
+
+Beta options (owner, 2026-12-07, done in 0.6.67): Ultra only (other quality levels later), Reflection Amount starts at
+Maximum, soak monitor on so testers can send data, no overlay for users.
+
+### Research pass, 2026-12-09 (P22-P29)
+
+Already matching published advice, so not listed: compile-time ray flags, stop at first hit for shadow rays, fast-trace
+static BLAS and fast-build character BLAS, packed normal/roughness and specular hit distance with camera matrices and
+colour-before-transparency for Ray Reconstruction. ReSTIR PT Enhanced's paired spatial reuse is worth a look only if our
+ReSTIR GI spatial pass ever costs much. The MegaLights slides were not read (file too large to fetch).
+
+P22 leaf mip level (ray cones; tried, slower, removed 0.6.119), P23 opacity micromaps by NVAPI, P24 BLAS compaction (done, 0.25.0 / 0.25.1), P25 16x8 groups (tried, slower, removed 0.25.7), P26 specular motion
+vectors, P27 build costs, P28 SHaRC ideas, P29 AMD denoiser (checked 2026-12-10: FSR Ray Regeneration 1.2.1, RX 9000+, needs separate diffuse and
+specular signals, so it goes inside our passes; details in OPEN ISSUES). 0.6.145 did the general AMD readiness fixes. Details in OPEN ISSUES.txt.
+
+Sources:
+- https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/
+- https://developer.nvidia.com/blog/rtx-best-practices/
+- https://developer.nvidia.com/blog/tips-acceleration-structure-compaction
+- https://jcgt.org/published/0010/01/01/paper.pdf (ray cones)
+- https://github.com/NVIDIA-RTX/OMM and https://docs.nvidia.com/nvapi/
+- https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS_RR.md
+- https://github.com/nvpro-samples/vk_denoise_dlssrr
+- https://github.com/NVIDIA-RTX/SHARC/blob/main/docs/Integration.md
+- https://research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced/
+- https://gpuopen.com/amd-fsr-rayregeneration/
+
+## Beta release checklist (no date: it ships when the owner says)
+
+The target of the night of 2026-12-11 was dropped by the owner on 2026-12-10, with its feature freeze.
+1. Release zip: new tools script (no developer keys but F8, no soak monitor, quiet log, no overlay, preview textures).
+2. Nexus text: Insane, Water Reflections, glass refraction, OSF Settings (optional), known issues, new fps numbers.
+3. Owner: one-hour soak on the final build (loads, tram, interiors, a fight, map, photo mode) and check the 0.32.x untested
+   changes (water, water setting, refraction); anything bad that can't be fixed quickly is switched off by default.
+4. Owner: benchmark on the final build for the page's numbers; before / after screenshots.
+5. Source for the released version on GitHub (GPL-3.0), only when the owner says to push. Owner uploads to Nexus.
 
 ## Beta release on Nexus (decided 2026-11-24; version left open on 2026-12-05: it ships when the owner says)
 
@@ -203,3 +270,5 @@ To build it:
 | 5 | DLSS Ray Reconstruction | 0.5.5 |
 
 The full history is in [CHANGELOG.md](../CHANGELOG.md).
+
+2026-12-09 (0.6.109): P6 measured, not built (swap holds already cover it). P7 started: fog lamp pass found, log-only hook.

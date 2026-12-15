@@ -1,4 +1,4 @@
-﻿# Starlight - Starfield Ray Tracing 0.6.63
+﻿# Starlight - Starfield Ray Tracing 0.42.8
 
 _Called "Starfield RT" (StarfieldRT.dll, GitHub repository StarfieldRT) before 0.5.264._
 
@@ -13,8 +13,10 @@ An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global ill
 | Sun shadows | Ray-traced, soft (several rays toward the sun's disc plus a penumbra filter), alpha-tested foliage and fences. They replace the game's shadow cascades | Numpad 3 |
 | Reflections | Glossy RT reflections at every roughness, replacing the game's cubemaps. Lit by the sun, the game's lamps and emissive surfaces | Numpad 0 cycles off / on / debug views |
 | Thin glass | RT reflections on windows and other see-through surfaces, with a smoke filter | Numpad 4 (Ctrl = debug colours) |
-| RT lamps | Every lamp is lit by rays and every lamp the game shadows casts ray-traced soft shadows (0.6.0: the strongest few with a full shadow ray, the rest sampled and reused across frames and neighbours) | Numpad 2 compares with the game's lamps; Ctrl+Alt+Numpad 2 compares old and new lamp shadows |
+| RT lamps | Every lamp is lit by rays and every lamp the game shadows casts ray-traced soft shadows (0.6.0: the strongest few with a full shadow ray, the rest sampled and reused across frames and neighbours). The game's fill lamps (placed lamps it never shadows) are lit and shadowed by rays too (`iGameFillLamps`) | Numpad 2 compares with the game's lamps; Ctrl+Alt+Numpad 2 compares old and new lamp shadows |
 | GI | One-bounce diffuse GI, with material emission and last frame's lighting at hits | Numpad 1 (Ctrl+Numpad 5 = debug view) |
+| Steam and fog | Lamp light in the game's steam, dust and fog is blocked by what is really in the way (up to 60-80 m) | Follows RT lamps |
+| Screens and signs | Video screens and glowing signs light their surroundings with shadows (High and up; `fScreenLightStrength`), learned as they come into view | Ctrl+Alt+Numpad 7 |
 | DLSS Ray Reconstruction | NVIDIA's AI denoiser runs in place of DLSS-SR whenever DLSS is on. Works with Frame Generation | Numpad 5 (or Ctrl+Numpad 0) |
 
 - **Numpad 0-5** switch one effect each on / off (0.6.43): reflections, GI, RT lamps, sun shadows, thin glass, Ray Reconstruction. NumLock must be on.
@@ -23,7 +25,9 @@ An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global ill
 
 **Known limits:**
 - The beta blockers in [docs/PLAN.md](docs/PLAN.md) are still open: VRAM over long sessions, some wrong distant shadows, a bright tram at night, and photo mode.
-- Video screens don't yet cast light.
+- Screens light the room only once the camera or a ray has seen them.
+- Sunlight in fog isn't shadowed (no sun shafts) while RT sun shadows are on.
+- Only NVIDIA RTX has been tested.
 - Lamp shadows from weaker lamps are sampled, so they can be slightly grainy until Ray Reconstruction settles them.
 
 ## Requirements
@@ -37,22 +41,27 @@ An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global ill
 
 1. Put `Starlight.dll` and `Starlight.ini` in a mod at `SFSE\Plugins\`.
 2. For the in-game options, put `Starlight.esm` at the mod's root and `Scripts\SFRT_OptionsQuest.pex` in its `Scripts\` folder. Both are in [dist/](dist/).
-3. Enable the mod, tick `Starlight.esm` in the plugin list, and launch through SFSE.
+3. Optional, for [OSF Settings](https://github.com/ozooma10/osf-settings): copy `dist\SFSE\Plugins\OSF` into the mod's `SFSE\Plugins\` and `dist\textures` to the mod's root.
+4. Enable the mod, tick `Starlight.esm` in the plugin list, and launch through SFSE.
 
 ## Settings
 
+- **With OSF Settings** (optional, 1.3.0 for the preview pictures): open it (F10) and choose **Starlight - Ray Tracing**. It has the options below, applies them live and keeps them across saves. The Gameplay Options are then ignored.
 - **In game:** Settings > Gameplay Options > **Starlight - Ray Tracing** has these options. They apply live, are saved with the game, and need `Starlight.esm`.
   - **Ray Tracing** (On / Off; Off is the same as F8).
-  - **Ray Tracing Quality** (Low / Medium / High / Ultra).
-  - One On / Off switch per effect: **Reflections**, **Bounce Lighting**, **RT Lamps**, **Sun Shadows**, **Glass Reflections**, **Ray Reconstruction**. An effect switched Off stays off through quality changes, F8 and Ray Tracing Off/On.
+  - **Ray Tracing Quality** (Low / Medium / High / Ultra, starts at Ultra; the menu's choice overrides the ini's levels). Low has no ray-traced glass reflections.
+  - `iReflectionQuality=5` / `iShadowQuality=5` in the ini selects **Insane** (every range and count maxed, full-resolution GI; much slower) until the menu's quality is changed.
+  - **Reflection Amount** is Less / Medium / Maximum (starts at Maximum).
+  - One On / Off switch per effect: **Reflections**, **Bounce Lighting**, **RT Lamps**, **Sun Shadows**, **Glass Reflections**, **Water Reflections**, **Ray Reconstruction**. An effect switched Off stays off through quality changes, F8 and Ray Tracing Off/On.
 - **Everything else:** `Starlight.ini`, next to the DLL. Every setting is explained in the file. The quality levels (`iReflectionQuality`, `iShadowQuality`) set the individual values unless they are `-1` (custom).
 
 ## Logs and reporting problems
 
 - Plugin log: `Documents\My Games\Starfield\SFSE\Logs\Starlight.log`. It shows the settings, the scene size, `PERF` timing lines, and DRED reports after a GPU crash. Each game start moves the previous run's log to `Logs\Starlight Logs\`, named by the time that run ended. The newest 30 are kept.
 - Crash logs: `Documents\My Games\Starfield\SFSE\Crashlogs\`
+- **Ctrl+F8** wipes the ray-traced scene and rebuilds it (also done automatically after loads; `bResetOnLoad`).
 - **Numpad .** (probe) logs what the ray through the crosshair hits and what blocks its sunlight. Take a screenshot at the same moment.
-- **Overlay** (**F7**, `[Overlay]`): a see-through, always-on-top window over the game with RT on/off, quality, fps, VRAM, RAM, the RT GPU time per pass, DLSS/RR/Frame Generation state, everything the soak monitor finds and every on-screen notification (newest first), and a second page (Ctrl+F7) listing every hotkey with its current setting. It never takes focus from the game; drag its title bar to move it (the position is saved), drag its bottom-right corner to resize it, and scroll with the mouse wheel. It needs borderless or windowed mode.
+- **Overlay** (**F7**, `[Overlay]`; developers only: needs an empty `Starlight.dev` file next to the ini): a see-through, always-on-top window over the game with RT on/off, quality, fps, VRAM, RAM, the RT GPU time per pass, DLSS/RR/Frame Generation state, everything the soak monitor finds and every on-screen notification (newest first), and a second page (Ctrl+F7) listing every hotkey with its current setting. It never takes focus from the game; drag its title bar to move it (the position is saved), drag its bottom-right corner to resize it, and scroll with the mouse wheel. It needs borderless or windowed mode.
 - **Soak monitor** (for long test runs, `[Soak] bSoakMonitor=1`): a second log, `Logs\Starlight Logs\Soak <start time>.log`, with a heartbeat every second (frame times, GPU time per pass, memory, scene and character counts), every shadow pop and flicker it sees on screen with what changed in the scene at that moment, automatic probes, hitches, loads and Ray Reconstruction changes. **Alt+Numpad .** marks a moment you saw something. `py -3 tools\soak_report.py` turns the newest soak log into a report (`.md` and `.html` next to the log).
 - If something is missing, an on-screen warning says why once a save is loaded: a GPU without DXR 1.1 means RT stays off, and wrong Streamline files mean Ray Reconstruction stays off.
 
@@ -89,10 +98,10 @@ py -3 tools\make_options_esm.py
 | `src/` | The plugin (C++23). `main.cpp`: load, settings, pass hooks, hotkeys. `DeviceHooks`: D3D12 device and descriptor tracking, DRED. `Blas`: BLAS/TLAS. `RtShadows`: sun shadows and the probe. `Reflections`: reflections, GI, lamps, glass, RR guides. `StreamlineHooks`: DLSS-RR. `GpuTimer`: profiler |
 | `src/generated/` | Compiled shaders as C headers (from `tools/build_shaders.ps1`; don't edit) |
 | `shaders/` | HLSL compute shaders |
-| `dist/` | Files that ship: the ini, the esm and the compiled script |
+| `dist/` | Files that ship: the ini, the esm, the compiled script, the OSF Settings page and its pictures (`tools/make_previews.py`) |
 | `papyrus/` | Source of the options script |
 | `tools/` | The shader build script, the esm generator, and the reverse-engineering scripts for PIX captures |
-| `docs/` | [ARCHITECTURE.md](docs/ARCHITECTURE.md), [PLAN.md](docs/PLAN.md), [TESTING.md](docs/TESTING.md) (regression routine), [RT_FINDINGS.md](docs/RT_FINDINGS.md) (reverse-engineering notes) |
+| `docs/` | [ARCHITECTURE.md](docs/ARCHITECTURE.md), [PLAN.md](docs/PLAN.md), [TESTING.md](docs/TESTING.md) (regression routine), [RT_FINDINGS.md](docs/RT_FINDINGS.md) (reverse-engineering notes), [HISTORY.md](docs/HISTORY.md) (old handoff notes) |
 | `external/` | CommonLibSF (GPL-3.0) and the NVIDIA Streamline SDK headers (MIT) |
 
 ### Reverse-engineering tools

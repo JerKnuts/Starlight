@@ -39,6 +39,7 @@ namespace rt::overlay
     // Opens the window (once). The callbacks run on the overlay thread a few times a second.
     void Start(const Settings& s, LiveFn live, KeysFn keys);
     bool Running();
+    void HoldHidden(bool hold);  // 0.6.127: kept out of the way while pictures are taken
 
     // A line in the found/notification list (tag: KEY, POP, FLICKER, SHIMMER, PROBE, SWEEP, HITCH, GPU, RR, LOAD, MARK, WARN...).
     void Notify(std::string_view tag, std::string_view text);

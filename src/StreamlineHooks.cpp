@@ -6,6 +6,7 @@
 #include <SFSE/SFSE.h>  // CommonLibSF must come before any Windows headers
 
 #include "StreamlineHooks.h"
+#include "Report.h"
 #include "Blas.h"  // 0.5.105: SceneSettling
 #include "Soak.h"  // 0.5.205
 
@@ -128,7 +129,7 @@ namespace rt
             else if (problem.empty()) problem = "nvngx_dlssd.dll is missing";
             char narrow[MAX_PATH * 3]{};
             WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, narrow, sizeof(narrow), nullptr, nullptr);
-            REX::INFO("Starlight: [SL] Streamline files in {}:{}", narrow, versions);
+            REX::INFO("Starlight: [SL] Streamline files in {}:{}", rt::report::NoUser(narrow), versions);
             if (problem.empty() && haveRef && (ref[0] < 2 || (ref[0] == 2 && ref[1] < 14)))
                 problem = std::format("Streamline {}.{}.{} is too old (needs 2.14 or newer)", ref[0], ref[1], ref[2]);
             return problem;
@@ -147,6 +148,9 @@ namespace rt
             sl::DLSSOptions o{};
             bool have = false;
             bool rrOk = false;  // RR options accepted for this viewport this session
+            // 0.29.1: RR has run here, so Streamline holds RR's images for this viewport number until we free them
+            bool rrUsed = false;
+            std::uint64_t offTick = 0;  // when the game switched DLSS off here (0 = on)
             // 0.5.202 (audit H3): this viewport's own guide tags. Before, one global "tagged" flag (set, never cleared) and one
             // global set of guide resource descriptions served every viewport: a tag on one viewport could authorize RR on
             // another, and a later failed or missing tag left the flag true.
@@ -188,6 +192,8 @@ namespace rt
         bool                      g_rrFeatureOn = false;  // 0.5.25: RR plugin loaded (after the main menu)
         // 0.5.4: when the game last ran DLSS (ms tick). The RR guide pass only runs while DLSS is actually in use.
         std::atomic<std::uint64_t> g_lastDlssEval{ 0 };
+        std::atomic<unsigned> g_dlssOffs{ 0 };  // 0.25.3
+        std::atomic<std::uint64_t> g_renderSize{ 0 };  // 0.6.143: width << 32 | height of the latest ScalingInputColor tag
 
         // 0.5.4: support-check hooks, log only. 0.5.3 loaded Streamline 2.14.16 fine but the game never used DLSS:
         // these show which check it failed.
@@ -319,6 +325,9 @@ namespace rt
 
         sl::Result H_slSetTag(const sl::ViewportHandle& viewport, const sl::ResourceTag* tags, uint32_t numTags, sl::CommandBuffer* cmd)
         {
+            for (uint32_t i = 0; tags && i < numTags; ++i)  // 0.6.143: remember the render size
+                if (tags[i].type == sl::kBufferTypeScalingInputColor && tags[i].extent.width >= 640u)
+                    g_renderSize = (static_cast<std::uint64_t>(tags[i].extent.width) << 32) | tags[i].extent.height;
             g_tagCalls.fetch_add(1);
             for (uint32_t i = 0; tags && i < numTags; ++i) {
                 const sl::ResourceTag& t = tags[i];
@@ -395,9 +404,86 @@ namespace rt
             return g_slSetTag(viewport, tags, numTags, cmd);
         }
 
+        // 0.29.1: video memory grew 300-600 MB with every new DLSS viewport (the game takes one at each menu toggle) and was
+        // never given back: 7.3 GB to 14.9 GB in 14 minutes on 2026-12-10, past the budget, and the frame rate halved. We
+        // run Ray Reconstruction on those viewports, so freeing its part is on us: when the game frees the viewport, or 2 s
+        // after it switches DLSS off there (nothing of ours is still in flight by then).
+        using PFn_slFreeResources = sl::Result (*)(sl::Feature, const sl::ViewportHandle&);
+        PFn_slFreeResources g_slFreeResources = nullptr;
+        constexpr std::uint64_t kRrReleaseAfterMs = 2000;
+
+        // 0.41.10: Streamline holds a reference on every image tagged to a viewport number. The game takes a new number
+        // after each menu and we never cleared the old tags, so each left a full set of guide images (and the game's colour
+        // copy) allocated: 14 sets after a 40-minute session.
+        void UntagViewport(uint32_t v)
+        {
+            Microsoft::WRL::ComPtr<ID3D12Resource> keep;
+            {
+                std::lock_guard lock(g_rrLock);
+                ViewportDlss* vs = FindViewport(v);
+                if (!vs || !vs->tagTick || !g_slSetTag) return;
+                vs->tagged = false;
+                vs->tagTick = 0;
+                keep.Swap(vs->cbtKeep);
+            }
+            constexpr sl::BufferType kTypes[5] = { sl::kBufferTypeAlbedo, sl::kBufferTypeSpecularAlbedo, sl::kBufferTypeNormalRoughness,
+                                                   sl::kBufferTypeSpecularHitDistance, sl::kBufferTypeColorBeforeTransparency };
+            std::vector<sl::ResourceTag> none;
+            for (const sl::BufferType type : kTypes) none.emplace_back(nullptr, type, sl::ResourceLifecycle::eValidUntilPresent);
+            const sl::Result r = g_slSetTag(sl::ViewportHandle(v), none.data(), static_cast<uint32_t>(none.size()), nullptr);
+            static std::atomic<int> logged{ 0 };
+            if (logged.fetch_add(1) < 60)
+                REX::INFO("Starlight: [RR] viewport {}: guide tags cleared -> {}", v, static_cast<int>(r));
+        }
+
+        void FreeRr(uint32_t v, const char* why)
+        {
+            const sl::Result r = g_slFreeResources(sl::kFeatureDLSS_RR, sl::ViewportHandle(v));
+            REX::INFO("Starlight: [RR] viewport {}: Ray Reconstruction's memory released ({}) -> {}", v, why, static_cast<int>(r));
+            soak::Event("RR", std::format("viewport {} released ({}) -> {}", v, why, static_cast<int>(r)));
+            UntagViewport(v);  // 0.41.10
+        }
+
+        void ReleaseOffViewports(uint32_t current)
+        {
+            if (!g_slFreeResources) return;
+            std::vector<uint32_t> release;
+            {
+                std::lock_guard lock(g_rrLock);
+                const std::uint64_t now = GetTickCount64();
+                for (auto& [v, vs] : g_vp) {
+                    if (v == current || !vs.rrUsed || vs.have || !vs.offTick || now - vs.offTick < kRrReleaseAfterMs) continue;
+                    vs.rrUsed = false;
+                    release.push_back(v);
+                }
+            }
+            for (const uint32_t v : release) FreeRr(v, "DLSS off there");
+        }
+
+        sl::Result H_slFreeResources(sl::Feature feature, const sl::ViewportHandle& viewport)
+        {
+            const uint32_t v = static_cast<uint32_t>(viewport);
+            bool ours = false;
+            if (feature == sl::kFeatureDLSS) {
+                std::lock_guard lock(g_rrLock);
+                if (ViewportDlss* vs = FindViewport(v); vs && vs->rrUsed) {
+                    vs->rrUsed = false;
+                    ours = true;
+                }
+            }
+            if (ours) FreeRr(v, "the game freed the viewport");
+            else if (feature == sl::kFeatureDLSS) UntagViewport(v);  // 0.41.10: tagged, but RR never ran there
+            const sl::Result r = g_slFreeResources(feature, viewport);
+            static std::atomic<int> logged{ 0 };
+            if (logged.fetch_add(1) < 40)
+                REX::INFO("Starlight: [SL] slFreeResources {} ({}) viewport {} -> {}", feature, FeatureName(feature), v, static_cast<int>(r));
+            return r;
+        }
+
         sl::Result H_slEvaluateFeature(sl::Feature feature, const sl::FrameToken& frame, const sl::BaseStructure** inputs, uint32_t numInputs,
             sl::CommandBuffer* cmd)
         {
+            if (feature == sl::kFeatureDLSS) ReleaseOffViewports(ViewportOf(inputs, numInputs));  // 0.29.1
             const uint64_t n = g_evalCalls.fetch_add(1);
             if (n < 6 || n % 3600 == 0) {
                 std::string in;
@@ -425,7 +511,7 @@ namespace rt
                 // nor for 2 s after the game switches Frame Generation on or off. 0.5.104 hung entering an interior with
                 // the usual FG signature (only FG's pacer list unfinished) 5 s after the load toggled FG off and on;
                 // the 0.5.84 bisect showed these hangs need FG and RR together.
-                const bool loadHold = rt::SceneSettling();
+                const bool loadHold = rt::SceneSettling() || rt::RrHeldAfterReturn();  // 0.42.0
                 const bool fgHold = GetTickCount64() - g_fgChangedTick.load() < 2000;
                 if (use && (loadHold || fgHold)) {
                     use = false;
@@ -440,6 +526,10 @@ namespace rt
                 if (use) {
                     const sl::Result r = g_slEvaluateFeature(sl::kFeatureDLSS_RR, frame, inputs, numInputs, cmd);
                     if (r == sl::Result::eOk) {
+                        {
+                            std::lock_guard lock(g_rrLock);
+                            if (ViewportDlss* vs = FindViewport(vp)) vs->rrUsed = true;  // 0.29.1
+                        }
                         if (g_rrState.exchange(1) != 1) {
                             REX::INFO("Starlight: [RR] DLSS Ray Reconstruction is running in place of DLSS Super Resolution");
                             soak::Event("RR", "DLSS Ray Reconstruction running");
@@ -461,7 +551,22 @@ namespace rt
             return g_slEvaluateFeature(feature, frame, inputs, numInputs, cmd);
         }
 
+        sl::Result H_slSetConstantsImpl(const sl::Constants& c, const sl::FrameToken& frame, const sl::ViewportHandle& viewport);
+        std::atomic<int> g_slResetCalls{ 0 };  // 0.6.76
         sl::Result H_slSetConstants(const sl::Constants& c, const sl::FrameToken& frame, const sl::ViewportHandle& viewport)
+        {
+            // 0.6.76: after a scene reset, tell DLSS (SR / RR) to drop its history, so nothing from the old area is
+            // blended into the new one. A few calls: the game may set constants for more than one viewport.
+            int left = g_slResetCalls.load();
+            while (left > 0 && !g_slResetCalls.compare_exchange_weak(left, left - 1)) {}
+            if (left > 0) {
+                sl::Constants r = c;
+                r.reset = sl::Boolean::eTrue;
+                return H_slSetConstantsImpl(r, frame, viewport);
+            }
+            return H_slSetConstantsImpl(c, frame, viewport);
+        }
+        sl::Result H_slSetConstantsImpl(const sl::Constants& c, const sl::FrameToken& frame, const sl::ViewportHandle& viewport)
         {
             const uint64_t n = g_constCalls.fetch_add(1);
             if (n < 2 || n % 3600 == 0) {
@@ -578,11 +683,15 @@ namespace rt
                     }
                     vs.o = o;
                     vs.have = true;
+                    vs.offTick = 0;
                 } else if (ViewportDlss* vs = FindViewport(vpi)) {
                     // 0.5.202: marked invalid, not erased: Streamline may still hold its guide resource descriptions until present.
-                    if (vs->have)
+                    if (vs->have) {
+                        if (vpi == 0) ++g_dlssOffs;
                         REX::INFO("Starlight: [RR] viewport {}: DLSS off or invalid there (mode {}, {}x{}): no Ray Reconstruction on it",
                             vpi, static_cast<int>(o.mode), o.outputWidth, o.outputHeight);
+                    }
+                    if (vs->have || !vs->offTick) vs->offTick = GetTickCount64();  // 0.29.1
                     vs->o = o;
                     vs->have = false;
                     vs->rrOk = false;
@@ -704,6 +813,8 @@ namespace rt
         }
     }
 
+    void RequestDlssHistoryReset() { g_slResetCalls = 4; }
+
     void InstallStreamlineLogging(bool rayReconstruction)
     {
         static bool done = false;
@@ -719,6 +830,7 @@ namespace rt
         }
         constexpr const char* kDll = "sl.interposer.dll";
         g_slInit = reinterpret_cast<PFn_slInit>(PatchImport(kDll, "slInit", reinterpret_cast<void*>(&H_slInit)));
+        g_slFreeResources = reinterpret_cast<PFn_slFreeResources>(PatchImport(kDll, "slFreeResources", reinterpret_cast<void*>(&H_slFreeResources)));
         g_slSetTag = reinterpret_cast<PFn_slSetTag>(PatchImport(kDll, "slSetTag", reinterpret_cast<void*>(&H_slSetTag)));
         g_slEvaluateFeature = reinterpret_cast<PFn_slEvaluateFeature>(PatchImport(kDll, "slEvaluateFeature", reinterpret_cast<void*>(&H_slEvaluateFeature)));
         g_slSetConstants = reinterpret_cast<PFn_slSetConstants>(PatchImport(kDll, "slSetConstants", reinterpret_cast<void*>(&H_slSetConstants)));
@@ -743,9 +855,26 @@ namespace rt
     bool ToggleRrPaused() { return !g_rrPaused.exchange(!g_rrPaused.load()); }
     bool RrPaused() { return g_rrPaused.load(); }  // 0.5.77
     int FrameGenMode() { return g_fgMode.load(); }  // 0.5.90
+
+    DlssInfo GetDlssInfo()  // 0.6.143
+    {
+        DlssInfo info;
+        const std::uint64_t size = g_renderSize.load();
+        info.inWidth = static_cast<unsigned>(size >> 32);
+        info.inHeight = static_cast<unsigned>(size);
+        std::lock_guard lock(g_rrLock);
+        if (g_haveDlss) {
+            info.mode = static_cast<int>(g_lastDlss.mode);
+            info.outWidth = g_lastDlss.outputWidth;
+            info.outHeight = g_lastDlss.outputHeight;
+        }
+        return info;
+    }
     void SetRrPaused(bool paused) { g_rrPaused = paused; }
 
     bool RayReconstructionRunning() { return g_rrWanted && g_rrState.load() == 1 && DlssRunning(); }
+
+    unsigned DlssOffCount() { return g_dlssOffs.load(); }
 
     bool DlssRunning()
     {

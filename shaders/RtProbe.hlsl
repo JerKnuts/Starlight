@@ -10,6 +10,18 @@
 //   48 sun mesh index, 52 world x, 56 world y, 60 world z
 //   64..159  primary instance record (96)   160..239 primary LOD entries (4 x 20)   240..291 primary mesh record (52)
 //   292 toSun xyz (sample 0), 304 PerScene row 16 xyz (sample 0), 316 sun hit front face (1/0)
+//   688 0.6.70 the sun pass's own answer: bit 0 blocked, 1 character contact, 2 contact, 3 sun ray, 4 front face,
+//       5 started at our surface; 692 blocking instance, 696 distance, 700 start-inside object
+//   1520 0.6.71 contact-ray blocker instance, 1524 its distance, 1528 hit group | front << 8 | alpha-tested << 9,
+//        1532 the pixel's own instance as the pass found it
+//   1536 0.6.80 water ray (mask 0x40, the RT water pass's own test): hit, 1540 distance, 1544 instance, 1548 its LOD dword
+//   1552 0.6.80 every object the camera ray passes up to 5 m past the surface, any mask (count, max 8), then at 1556
+//        8 x { instance, distance, LOD dword } (12 B each)
+//   1664 0.37.0 reflection ray from the surface, mirrored about a flat horizontal surface (up = +z, a puddle): hit, 1668 t,
+//        1672 instance, 1676 hit group | front << 8, 1680 hit xyz, 1692 direction xyz, 1704 origin xyz, 1716 1 = not traced
+//        (the mirrored ray points down or the pixel is sky); 1720 "ground below" ray (mask 0x01, 3 m above the surface,
+//        straight down): hit, 1724 t, 1728 instance, 1732 hit group | front << 8
+//   1792..2019 reflection hit instance record, LODs, mesh (228)   2020..2247 ground-below hit instance record, LODs, mesh (228)
 //   320..415 sun instance record (96)       416..495 sun LOD entries (80)           496..547 sun mesh record (52)
 //   552 alpha candidate count
 //   560..687 up to 4 alpha candidates, 32 B each: +0 instance, +4 type | material << 8 | alpha mode << 24, +8 opacity texture,
@@ -45,9 +57,14 @@ cbuffer Params : register(b2)
     uint  VegMaterialCount;
     uint  AlphaParamsCount;  // 0.1.26
     uint  ProbeFlags;  // 0.5.184: bit 0 = rigid objects use LOD entry 1 (was padding)
+    uint  SoftFlags;   // 0.6.70: the next four are the sun pass's own settings, for SunTrace.hlsli
+    float DepthScale;
+    float MaxDistance;
+    uint  AlphaFlags;
 };
 
-static const uint SampleBytes = 1536;  // 0.1.28: 1440..1503 holds the UV fetch debug
+static const uint SampleBytes = 2304;  // 0.37.0: 1664 -> 2304 (reflection ray layer, sample 0 only)
+// was: 1664  // 0.1.28: 1440..1503 holds the UV fetch debug; 0.6.80: 1536 -> 1664 (water layer)
 
 #define RT_RIGID_LOD1 (ProbeFlags & 1u)  // 0.5.184
 #include "AlphaTest.hlsli"
@@ -62,6 +79,121 @@ float3 SunDirectionWorld()
     const float3 u = cross(r, f);
     const float3 v = ContactRows[5].xyz;
     return normalize(r * v.x + u * v.y + f * v.z);
+}
+
+static const uint kSolidMask = 0x83u;  // as RtSunShadow.hlsl
+#include "SunTrace.hlsli"
+
+// 0.6.70: what the sun pass decides at this pixel (toward the centre of the sun, before its filtering).
+void SunPassAnswer(uint o, float2 ndc, float depth, float3 toSun)
+{
+    uint flags = 0u, inst = 0xFFFFFFFFu;
+    float t = -1.0f;
+    if (depth > 0.0f)
+    {
+        const float4 h = ndc.x * PerSceneRows[13] + ndc.y * PerSceneRows[14] + depth * PerSceneRows[15] + PerSceneRows[16];
+        const float3 posRel = h.xyz / h.w;  // the pass reads the raw depth, then scales by DepthScale
+        const float viewDist = length(posRel);
+        bool fromTlas;
+        const float3 origin = ShadowRayOrigin(posRel, viewDist, toSun, fromTlas);
+        const float selfGap = 0.1f + viewDist * (fromTlas ? 0.02f : 0.06f);
+        const float3 pw = PerSceneRows[0].xyz + posRel * DepthScale;
+        if (!g_pixelOnChar && CharContactShadow(pw, toSun, viewDist))
+            flags |= 2u;
+        if (!g_pixelOnChar && ContactShadow(pw, toSun, viewDist))
+            flags |= 4u;
+        float hitT;
+        if (TraceSun(origin, toSun, selfGap, hitT))
+        {
+            flags |= 8u;
+            RayDesc r;
+            r.Origin = origin;
+            r.Direction = toSun;
+            r.TMin = max(hitT - 0.011f, 0.0f);
+            r.TMax = MaxDistance;
+            bool front, giant;
+            if (TraceSunNearest(r, hitT, front, giant, inst))
+            {
+                t = hitT;
+                flags |= front ? 16u : 0u;
+            }
+        }
+        if (flags & 14u)
+            flags |= 1u;
+        flags |= fromTlas ? 32u : 0u;
+    }
+    Out.Store(o + 688, flags);
+    Out.Store(o + 692, inst);
+    Out.Store(o + 696, asuint(t));
+    Out.Store(o + 700, g_shellInst);
+    // 0.6.71: what the contact ray hit (the spaceport wall patch said "contact ray" with no instance)
+    Out.Store(o + 1520, (flags & 4u) ? g_contactInst : 0xFFFFFFFFu);
+    Out.Store(o + 1524, asuint((flags & 4u) ? g_contactT : -1.0f));
+    Out.Store(o + 1528, (flags & 4u) ? g_contactBits : 0u);
+    Out.Store(o + 1532, g_pixelInst);
+}
+
+// 0.37.13: sun watch (soak monitor, ProbeFlags bit 1): every frame, 32 bytes per grid point with what the sun pass decides:
+// 0 flags (bit 0 blocked, 1 character contact, 2 contact, 3 sun ray), 4 blocker instance, 8 distance, 12 its LOD dword,
+// 16 its mesh, 20 its size (m), 24 pixel distance, 28 magic.
+void SunWatch(uint sample)
+{
+    const float2 uv = (float2(sample % GridX, sample / GridX) + 0.5f) / float2(GridX, GridY);
+    uint2 depthSize;
+    Depth.GetDimensions(depthSize.x, depthSize.y);
+    const float depth = Depth[min(uint2(uv * float2(depthSize)), depthSize - 1)];
+    const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+    const uint o = sample * 32u;
+    uint flags = 0u, inst = 0xFFFFFFFFu, bucket = 0u, mesh = 0u;
+    float t = -1.0f, size = 0.0f, viewDist = 0.0f;
+    if (depth > 0.0f)
+    {
+        const float3 toSun = SunDirectionWorld();
+        const float4 h = ndc.x * PerSceneRows[13] + ndc.y * PerSceneRows[14] + depth * PerSceneRows[15] + PerSceneRows[16];
+        const float3 posRel = h.xyz / h.w;
+        viewDist = length(posRel);
+        bool fromTlas;
+        const float3 origin = ShadowRayOrigin(posRel, viewDist, toSun, fromTlas);
+        const float selfGap = 0.1f + viewDist * (fromTlas ? 0.02f : 0.06f);
+        const float3 pw = PerSceneRows[0].xyz + posRel * DepthScale;
+        if (!g_pixelOnChar && CharContactShadow(pw, toSun, viewDist))
+            flags |= 2u;
+        if (!g_pixelOnChar && ContactShadow(pw, toSun, viewDist))
+        {
+            flags |= 4u;
+            inst = g_contactInst;
+            t = g_contactT;
+        }
+        float hitT;
+        if (TraceSun(origin, toSun, selfGap, hitT))
+        {
+            flags |= 8u;
+            RayDesc r;
+            r.Origin = origin;
+            r.Direction = toSun;
+            r.TMin = max(hitT - 0.011f, 0.0f);
+            r.TMax = MaxDistance;
+            bool front, giant;
+            uint sunInst = 0xFFFFFFFFu;
+            if (TraceSunNearest(r, hitT, front, giant, sunInst))
+            {
+                t = hitT;
+                inst = sunInst;
+            }
+        }
+        if (flags & 14u)
+            flags |= 1u;
+        if (inst != 0xFFFFFFFFu)
+        {
+            bucket = Lods.Load(inst * 80u);
+            mesh = RecordMesh(inst);
+            const uint mb = mesh * 52u;
+            size = asfloat(Meshes.Load(mb + 48u)) * 32767.0f * ((Meshes.Load(mb) & 0x40000000u) ? 2.0f : 1.0f)
+                 * asfloat(Instances.Load(inst * 96u + 44u));
+        }
+    }
+    Out.Store4(o, uint4(flags, inst, asuint(t), bucket));
+    Out.Store4(o + 16u, uint4(mesh, asuint(size), asuint(viewDist), 0x57534E53u));
 }
 
 void DumpInstance(uint instance, uint base, out uint mesh)  // base includes the sample offset
@@ -100,6 +232,12 @@ void DumpMaterial(uint instance, uint base)
 void main(uint3 tid : SV_DispatchThreadID)
 {
     const uint sample = tid.x;
+    if (ProbeFlags & 2u)  // 0.37.13
+    {
+        if (sample < GridX * GridY)
+            SunWatch(sample);
+        return;
+    }
     if (sample > GridX * GridY)
         return;
     const uint o = sample * SampleBytes;
@@ -158,7 +296,103 @@ void main(uint3 tid : SV_DispatchThreadID)
     }
     Out.Store(o + 1516, glassHit);
 
+    // 0.6.80: what water the RT water pass can see here. Owner at New Atlantis: RT on/off made no difference to the water;
+    // the probes hit a 32 m standard-material mesh (type 0, material 76) at the water surface, not the family 12 material 38
+    // tiles that get mask 0x40. Only the screen-centre sample (the grid doesn't need it).
+    if (sample == 0)
+    {
+        RayDesc wr = primary;
+        wr.TMin = 0.05f;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> wq;
+        wq.TraceRayInline(Scene, RAY_FLAG_NONE, 0x40u, wr);
+        wq.Proceed();
+        const bool wHit = wq.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+        Out.Store4(o + 1536, uint4(wHit ? 1u : 0u, asuint(wHit ? wq.CommittedRayT() : -1.0f),
+                                   wHit ? wq.CommittedInstanceID() : 0xFFFFFFFFu, wHit ? Lods.Load(wq.CommittedInstanceID() * 80u) : 0u));
+        RayDesc ar = primary;
+        ar.TMin = 0.05f;
+        ar.TMax = dist + 5.0f;
+        RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> aq;
+        aq.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFFu, ar);
+        uint n = 0u;
+        while (aq.Proceed())
+        {
+            if (aq.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
+                continue;
+            if (n < 8u)
+            {
+                const uint ci = aq.CandidateInstanceID();
+                Out.Store3(o + 1556 + n * 12u, uint3(ci, asuint(aq.CandidateTriangleRayT()), Lods.Load(ci * 80u)));
+            }
+            ++n;  // never committed: every candidate along the ray is listed
+        }
+        Out.Store(o + 1552, n);
+    }
+
+    // 0.37.0: the reflection ray a flat puddle at this pixel would trace (the probe has no normal: up = +z mirrors the view
+    // ray), with the same mask the reflection pass uses (0x09), and a ray straight down from 3 m above the surface for the
+    // RT ground there. Owner at Akila: puddle reflections flash and the visible ground is missing from the RT scene.
+    if (sample == 0)
+    {
+        for (uint z = 0; z < 36; ++z)
+            Out.Store(o + 1664 + z * 4, 0u);
+        uint skip = 1u;
+        if (depth > 0.0f)
+        {
+            float3 rd = primary.Direction;
+            rd.z = -rd.z;
+            const float3 ro = world + float3(0.0f, 0.0f, 0.03f);
+            Out.Store3(o + 1692, asuint(rd));
+            Out.Store3(o + 1704, asuint(ro));
+            if (rd.z > 0.0f)
+            {
+                skip = 0u;
+                RayDesc rr;
+                rr.Origin = ro;
+                rr.Direction = rd;
+                rr.TMin = 0.0f;
+                rr.TMax = 3000.0f;
+                RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
+                rq.TraceRayInline(Scene, RAY_FLAG_NONE, 0x09u, rr);
+                rq.Proceed();
+                const bool rHit = rq.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+                Out.Store(o + 1664, rHit ? 1u : 0u);
+                if (rHit)
+                {
+                    const uint ri = rq.CommittedInstanceID();
+                    Out.Store(o + 1668, asuint(rq.CommittedRayT()));
+                    Out.Store(o + 1672, ri);
+                    Out.Store(o + 1676, rq.CommittedInstanceContributionToHitGroupIndex() | (rq.CommittedTriangleFrontFace() ? 0x100u : 0u));
+                    Out.Store3(o + 1680, asuint(ro + rd * rq.CommittedRayT()));
+                    uint rm;
+                    DumpInstance(ri, o + 1792, rm);
+                }
+            }
+            RayDesc dr;
+            dr.Origin = world + float3(0.0f, 0.0f, 3.0f);
+            dr.Direction = float3(0.0f, 0.0f, -1.0f);
+            dr.TMin = 0.0f;
+            dr.TMax = 200.0f;
+            RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> dq;
+            dq.TraceRayInline(Scene, RAY_FLAG_NONE, 0x01u, dr);
+            dq.Proceed();
+            const bool dHit = dq.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+            Out.Store(o + 1720, dHit ? 1u : 0u);
+            if (dHit)
+            {
+                const uint di = dq.CommittedInstanceID();
+                Out.Store(o + 1724, asuint(dq.CommittedRayT()));
+                Out.Store(o + 1728, di);
+                Out.Store(o + 1732, dq.CommittedInstanceContributionToHitGroupIndex() | (dq.CommittedTriangleFrontFace() ? 0x100u : 0u));
+                uint dm;
+                DumpInstance(di, o + 2020, dm);
+            }
+        }
+        Out.Store(o + 1716, skip);
+    }
+
     const float3 toSun = SunDirectionWorld();
+    SunPassAnswer(o, ndc, depth, toSun);  // 0.6.70
     RayDesc sun;
     // 0.1.22: same origin rule as the shadow pass (start just in front of the TLAS surface).
     sun.Origin = (pHit && abs(pq.CommittedRayT() - dist) < max(0.15f, dist * 0.05f))
@@ -206,7 +440,7 @@ void main(uint3 tid : SV_DispatchThreadID)
                 }
             }
             Out.Store(dbg + 28, uvh);
-            ByteAddressBuffer uvBuf = ResourceDescriptorHeap[kBindlessBase + (uvh & 0x3FFFu)];
+            ByteAddressBuffer uvBuf = ResourceDescriptorHeap[NonUniformResourceIndex(kBindlessBase + (uvh & 0x3FFFu))];
             [unroll] for (uint j = 0; j < 3; ++j)
                 Out.Store(dbg + 32 + j * 4, uvBuf.Load(((uvh >> 6) & 0xFFFF00u) + vi[j] * 4));
             Out.Store(dbg + 52, Meshes.Load(mb + 44));

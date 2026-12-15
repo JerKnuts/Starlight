@@ -1,0 +1,69 @@
+#include "SettingsPage.h"
+
+#include <SFSE/SFSE.h>
+
+#include "OSFSettings.h"
+
+#include <mutex>
+
+namespace rt::osf
+{
+    namespace
+    {
+        constexpr const char* kMod = "starlight";
+        constexpr const char* kEffectKey[7] = { "reflections", "bounceLight", "rtLamps", "sunShadows", "glassReflections",
+            "rayReconstruction", "waterReflections" };
+
+        OSFSettings::API::Client g_client;
+        std::mutex g_lock;
+        Values     g_values;
+        bool       g_have = false;
+
+        // Called by OSF Settings (an SFSE task) once its values are ready and again after every change: reread them all.
+        void OnChanged(const char*, const char*, void*) noexcept
+        {
+            using OSFSettings::API::Status;
+            Values v;
+            // The first read decides whether the page is there at all (an OSF Settings without our schema: UnknownMod).
+            if (const auto status = g_client.GetBool(kMod, "rayTracing", &v.rayTracing); status != Status::Ok) {
+                REX::WARN("Starlight: OSF Settings: cannot read 'rayTracing' (status {})", static_cast<std::uint32_t>(status));
+                return;
+            }
+            for (int e = 0; e < 7; ++e) g_client.GetBool(kMod, kEffectKey[e], &v.effect[e]);
+            char text[32]{};
+            std::uint32_t required = 0;
+            if (g_client.GetEnum(kMod, "quality", text, sizeof(text), &required) == Status::Ok) {
+                const std::string_view q = text;
+                v.quality = q == "low" ? 1 : q == "medium" ? 2 : q == "high" ? 3 : q == "insane" ? 5 : 4;
+            }
+            if (g_client.GetEnum(kMod, "reflectionAmount", text, sizeof(text), &required) == Status::Ok) {
+                const std::string_view a = text;
+                v.reflectionAmount = a == "less" ? 0 : a == "medium" ? 1 : 2;
+            }
+            const std::scoped_lock lock(g_lock);
+            if (!g_have) REX::INFO("Starlight: settings come from OSF Settings (Gameplay Options choices are ignored)");
+            g_values = v;
+            g_have = true;
+        }
+    }
+
+    void Init()
+    {
+        if (!g_client.Init()) {
+            REX::INFO("Starlight: OSF Settings not installed; using Gameplay Options (Starlight.esm)");
+            return;
+        }
+        OSFSettings::API::Subscription subscription = 0;
+        const auto status = g_client.Subscribe(kMod, &OnChanged, nullptr, &subscription);
+        if (status != OSFSettings::API::Status::Ok)
+            REX::WARN("Starlight: OSF Settings found but Starlight's page is not (status {}); using Gameplay Options",
+                static_cast<std::uint32_t>(status));
+    }
+
+    bool Read(Values& out)
+    {
+        const std::scoped_lock lock(g_lock);
+        if (g_have) out = g_values;
+        return g_have;
+    }
+}

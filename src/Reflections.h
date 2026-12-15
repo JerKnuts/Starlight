@@ -52,6 +52,7 @@ namespace rt
         float fireFlicker = 1.0f;       // 0.6.60: [RT] fFireFlicker: how much firelight flickers (0 = steady, as the game)
         float fireBrightness = 1.6f;    // 0.6.61: [RT] fFireBrightness: firelight brightness against the game's (1 = the same)
         bool  rtLampSpatial = true;     // 0.5.289: [RT] bRTLampSpatialReuse: and from neighbouring pixels (spatial reuse)
+        bool  rtAllLampShadows = true;  // 0.6.74: [RT] bRTAllLampShadows: the game's unshadowed (fill) lamps get shadows too
         int   lampShadowsSampled = -1;  // 0.5.290: full lamp shadow rays while sampling is on (quality preset; -1 = localShadowRays)
         // 0.3.0: RT diffuse GI (replaces the game's indirect diffuse, GatherIndirect SV_Target0)
         int   giMode = 1;               // 0 off, 1 on, 2 debug: GI light alone on grey surfaces
@@ -69,8 +70,12 @@ namespace rt
         float giRestirHistory = 16.0f;  // 0.6.14: [RT] iGIRestirHistoryFrames: frames blended while ReSTIR GI is on (faster to react)
         float giRestirMaxBright = 16.0f;  // 0.6.15: [RT] fGIRestirMaxBright: cap on one GI ray's light while ReSTIR GI is on (x exposure white; 4 = old)
         bool  giRestir = true;          // 0.6.13: [RT] bGIRestir: ReSTIR GI (bounce-light rays reuse each other's samples)
+        int   giBounces = 1;            // 0.6.142 (P30a): [RT] iGIBounces: 1..3 real bounces for bounce-light rays that land off screen
         bool  giCacheOffscreen = true;  // 0.6.8: [RT] bGICacheOffscreen: GI rays hitting off screen teach the cache (one more bounce ray)
+        float screenLightStrength = 2.0f; // 0.6.151: [RT] fScreenLightStrength: how bright screens and signs light things
+        bool  screenLightFast = true;   // 0.25.4: [RT] bScreenLightFastShadows: fewer shadow rays where a screen or sign adds little
         bool  screenLights = true;      // 0.6.11: [RT] bScreenLights: screens and glowing signs light their surroundings (RT lamp pass, shadowed)
+        float screenLightRange = 60.0f; // 0.6.85: how far from the camera a screen or sign can be and still light things (quality level: Ultra 200 m)
         bool  giSkyLight = true;        // 0.6.1: [RT] bGISkyLight: escaping GI rays take the sky in their direction (learned from screen)
         float giScreenLight = 1.0f;     // 0.3.3: light taken from last frame's image at GI hits (0 = off, 1 = physical)
         bool  reflTemporal = true;      // 0.3.4: temporal accumulation of RT reflections
@@ -84,6 +89,7 @@ namespace rt
         float waterRough = 0.08f;       // [RT] fRTWaterRoughness (GGX roughness of the reflection, before the blur)
         float waterWaves = 0.15f;       // 0.5.237: [RT] fRTWaterWaves: slope of the animated ripples (0 = flat)
         float waterBase = 0.35f;        // 0.5.239: [RT] fRTWaterReflectivity: reflection weight looking down (rises to 1 at grazing angles)
+        float waterBlurPx = 2.5f;       // 0.6.82: [RT] fRTWaterBlurPx: blur radius of the water reflection, pixels at 1440p
         float waterReplace = 0.6f;      // [RT] fRTWaterReplace: how much of the game's own water colour the RT reflection replaces (x Fresnel)
         float rtLampAlphaRadius = 0.012f; // 0.5.234: [RT] fRTLampGrateSoftness: the same for grates, fences, leaves (alpha-tested)
         int   hitLampShadowRays = 0;    // 0.4.5: lamp shadow rays at reflection / GI hits (0 = unshadowed: much less noise)
@@ -94,6 +100,8 @@ namespace rt
     // Hotkey: cycles off -> RT reflections (5) -> debug views: world normal (1), mirror hit (2), roughness (3),
     // RT reflection colour (4) -> off. Returns the new mode.
     void PrewarmPipelines(ID3D12Device* device);  // 0.6.55: build the RT pipelines in the background at the main menu
+    bool PipelinesReady();  // 0.6.88: the background pipeline build has finished (RT passes can run)
+    bool LampPipelineReady();  // 0.6.88: the RT lamp shader (built on its own, ~1 minute cold) is ready
     int  CycleReflectionDebug();
     int  ReflectionDebugMode();
     // 0.2.28: live brightness of reflected objects (PageUp / PageDown): multiplies the probe light by `factor`.
@@ -104,6 +112,7 @@ namespace rt
     void SetDirectLightsRaw(int mode);    // 0 = the game's lamps, 1 = RT lamps
     void SetThinGlassMode(int mode);      // 0 off, 1 on, 2 debug colours
     int  ThinGlassMode();                 // 0.5.77 (F8 master switch)
+    void SetWaterReflections(bool on);    // 0.31.0: the Water Reflections setting
     // 0.5.126: GPU address of the "glass-tagged but drawn solid" bits (1 per instance record), or 0. Always a UAV.
     D3D12_GPU_VIRTUAL_ADDRESS GlassSolidBits();
     // 0.5.87: GPU time of a recorded call, averaged and logged every 600 frames as "PERF <name>". Channels:
@@ -189,12 +198,46 @@ namespace rt
     bool ToggleLocalLights();
     float CycleLocalLights();  // 0.5.192: Numpad 5, 100% -> 50% -> 25% -> off
     float LocalLightScaleNow();
+    bool ToggleFeatureBit(int bit);  // 0.6.97: 0 window glow off, 1 short rough rays off, 2 ray reuse off, 3 hit lamps off, 5 no game ambient in GI, 6 fill lamps off, 7 video screen learning on, 8 steam and fog shadows on, 9 shown red
+    void SetFillLamps(int mode);  // 0.6.101: [RT] iGameFillLamps
+    // 0.6.114 (P7): RT lamp shadows in the game's fog volume and on steam, on by default (0.6.115). Ctrl+Numpad - goes
+    // on -> off -> on with blocked light shown red (test). CycleAirShadows returns 0 off, 1 on, 2 red.
+    int CycleAirShadows();
+    // 0.6.142: Alt+Numpad 5 steps the bounces 1 -> 2 -> 3 over the ini value; the benchmark clears it.
+    void SetCoverCheck(bool on);  // 0.24.13: run the roof check
+    int CameraRoofHits();         // how many of 9 rays up from the camera hit something (-1 = no recent answer)
+    void SetGlassRefraction(int mode);  // 0.6.137: [RT] iGlassRefraction: 0 off, 1 window pane, 2 thick glass
+    int CycleGiBounces();
+    void ClearGiBouncesKey();
+    bool SetAirShadows(bool on);  // 0.6.122 (benchmark): returns whether they were on
+    bool AirShadowsWanted();
+    const char* RecordFogShadow(ID3D12Device* device, ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS tlas,
+        D3D12_GPU_VIRTUAL_ADDRESS perScene, D3D12_GPU_VIRTUAL_ADDRESS fogData, D3D12_GPU_DESCRIPTOR_HANDLE uavTable);
+    struct SteamInputs
+    {
+        D3D12_GPU_VIRTUAL_ADDRESS   tlas, perScene, list, index, particles, emitters, transforms;
+        D3D12_GPU_DESCRIPTOR_HANDLE uavTable;       // the game's descriptor for the particle light texture
+        UINT                        constants[4];   // the game pass's first root constants
+        UINT                        level;          // 0..3
+        ID3D12CommandSignature*     signature;      // the pass's own indirect dispatch, replayed
+        UINT                        maxCount;
+        ID3D12Resource*             args;
+        UINT64                      argOffset;
+        ID3D12Resource*             count;
+        UINT64                      countOffset;
+    };
+    const char* RecordSteamShadow(ID3D12Device* device, ID3D12GraphicsCommandList* list, const SteamInputs& in);
+    int CycleFillLamps();  // 0.6.100: Ctrl+Numpad /: 0 all on, 1 off except spot lamps, 2 all off
+    bool ToggleGiEmission();  // 0.36.0: debug: GI ignores material emission (Ctrl+Alt+Numpad 6); true = emission on
     bool ToggleGiSky();  // 0.6.1: debug: GI sky light (0.6.3: and light cache) on/off (Ctrl+Alt+Numpad 1)
     bool ToggleTerminatorFix();  // 0.6.5: debug: lamp shadow terminator fix on/off (Ctrl+Alt+Numpad 3)
-    bool ToggleScreenLights();  // 0.6.11: debug: screens and signs as lights on/off (Ctrl+Alt+Numpad 7)
+    int CycleScreenLights();    // 0.6.11: debug: screens and signs as lights (Ctrl+Alt+Numpad 7): returns the strength, 0 = off
+    void ClearScreenLightsKey();
     bool ToggleGiRestir();  // 0.6.13: debug: ReSTIR GI on/off (Ctrl+Numpad 1)
     bool ToggleCacheOffscreen();  // 0.6.8: debug: the light cache learning off screen on/off (Ctrl+Alt+Numpad 5)
     bool ToggleLampSampling();  // 0.5.286: debug: sampled shadow ray for the other lamps on/off (Ctrl+Alt+Numpad 2)
+    int CycleLampTestView();  // 0.29.0: lamp test views 0 normal, 1 no shadows, 2 no light, 3 overloaded tiles red (Ctrl+Numpad 6)
+    bool ToggleAllLampShadows();  // 0.6.74: shadows for every lamp, the game's fill lamps too (Ctrl+Numpad 2)
     bool ToggleSkipFlashlight();  // 0.5.254: debug: leave the flashlight out of the RT lamps (Alt+Numpad 2)  // 0.5.206: overlay (0 = off)
     bool ToggleOffscreenProbeFloor();  // 0.5.32: Ctrl+Numpad 5
     // 0.2.62: F8: the next thin-glass pass logs what it hits at the screen centre (instance + material record).
@@ -202,4 +245,5 @@ namespace rt
     // 0.2.63: drop the remembered reflection inputs and the light copy (call while the scene loads: the buffers they
     // point at are freed and reallocated, and the glass pass must not reuse them on the first frame afterwards).
     void ForgetReflectionInputs();
+    void ResetLearnedState();  // 0.6.65: fresh, empty glass scores, caches and histories
 }

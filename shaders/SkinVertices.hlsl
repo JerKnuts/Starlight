@@ -20,7 +20,7 @@ RWByteAddressBuffer OutIndices : register(u1);  // 0.2.35: uint32 per index, cla
 // cast a second, T-pose shadow in third person. 0.5.51: a body near the camera is collapsed once it has stayed frozen
 // through kFrozenFrames frames in which some other character moved. When the whole game stops (pause, photo mode)
 // nothing moves, so nothing new is collapsed; a body already collapsed comes back when its own pose changes.
-// At 4096: the last frame in which any character's pose changed.
+// At kBank (8192 since 0.6.86): the last frame in which any character's pose changed.
 RWByteAddressBuffer SlotState  : register(u2);
 
 cbuffer Params : register(b0)
@@ -33,7 +33,7 @@ cbuffer Params : register(b0)
     uint FirstIndex;     // 0.2.35: first 16-bit index in IndexPool
     uint Slot;           // 0.5.50
     uint Frame;          // 0.5.51: frame number (low 32 bits, never 0)
-    uint Dump;           // 0.5.53: 1 = copy this instance's records to SlotState 8192 + Slot * 176 (probe)
+    uint Dump;           // 0.5.53: 1 = copy this instance's records to SlotState kRecords + Slot * 176 (probe)
     // 0.5.215: shadow copy guard. GuardOn = 1: this copy's usual object-space box (learned on the CPU from earlier frames,
     // already widened by a margin). A skinned vertex outside it (a bone palette the game hasn't updated for a distant
     // character, a half-written mesh) is pulled onto the box, and a non-finite one to the box centre, so a 1.5 m character
@@ -46,13 +46,18 @@ cbuffer PerScene : register(b1) { float4 PerSceneRows[1]; };  // row 0 = camera 
 static const uint  kFrozenFrames = 60;
 // 0.5.208: soak monitor: each slot's object-space bounds (cm, int) in two banks by frame parity, 32 B per slot:
 // stamp (Frame), min xyz, max xyz, count of non-finite positions. Thread 0 resets the other bank's entry for next frame.
-static const uint  kBoundsOff = 8192u + 128u * 176u + 128u * 32u;
+// 0.6.86: 256 slots. Layout (Blas.cpp kSkin*): state A [0, kBank), last-move frame at kBank, probe records at kRecords
+// (176 B per slot), state B, then two banks each of bounds, bind-pose bounds and posed-box centres.
+static const uint  kBank = 256u * 32u;
+static const uint  kRecords = kBank + 256u;
+static const uint  kStateB = kRecords + 256u * 176u;
+static const uint  kBoundsOff = kStateB + kBank;
 // 0.5.272: each slot's bind-pose bounds (cm, int), after the two bounds banks, also two banks by frame parity, 32 B per slot:
 // stamp, min xyz, max xyz, unused. CullStretched compares this frame's posed size with it (kBindOff in Blas.cpp).
-static const uint  kBindOff = kBoundsOff + 2u * 4096u;
+static const uint  kBindOff = kBoundsOff + 2u * kBank;
 // 0.5.282: each slot's posed-box centre of its last frame (CullStretched), two banks by frame parity, 32 B per slot:
 // frame, instance, mesh, 0, centre xyz (m), 0.
-static const uint  kJumpOff = kBindOff + 2u * 4096u;
+static const uint  kJumpOff = kBindOff + 2u * kBank;
 static const float kFrozenRadius = 6.0f;
 
 static const uint kBindlessBase = 32768;
@@ -79,7 +84,6 @@ void main(uint3 tid : SV_DispatchThreadID)
     // and thread 0 writes the next one into the other copy. Before, thread 0 updated the state other thread groups were
     // still reading, so on a freeze transition one BLAS mixed live vertices with zeroed ones (collapsed to the
     // character's origin): stretched triangles, blob shadows. Copy B starts at kStateB (after the probe dumps).
-    const uint kStateB = 8192 + 128 * 176;  // must match kSkinStateB in Blas.cpp
     const uint so = ((Frame & 1u) != 0u ? kStateB : 0u) + Slot * 32;  // read: written last frame
     const uint sw = ((Frame & 1u) != 0u ? 0u : kStateB) + Slot * 32;  // write: read next frame
     const uint4 st = SlotState.Load4(so + 12);  // frames unchanged, instance id, 0.5.204: frame written
@@ -95,7 +99,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (Dump != 0 && v < 44)  // 0.5.53: instance record (24 dwords) then LOD record (20 dwords)
     {
         const uint src = v < 24 ? Instances.Load(Instance * 96 + v * 4) : Lods.Load(Instance * 80 + (v - 24) * 4);
-        SlotState.Store(8192 + Slot * 176 + v * 4, src);
+        SlotState.Store(kRecords + Slot * 176 + v * 4, src);
     }
     if (v == 0)
     {
@@ -108,24 +112,24 @@ void main(uint3 tid : SV_DispatchThreadID)
         if (same)
         {
             // frozen: count this frame only if some other character moved in this or the previous frame
-            const uint lastMove = SlotState.Load(4096);
+            const uint lastMove = SlotState.Load(kBank);
             count = st.x + ((lastMove + 1u >= Frame && lastMove != 0u) ? 1u : 0u);
             count = min(count, 100000u);
         }
         else
         {
             uint dummy;
-            SlotState.InterlockedMax(4096, Frame, dummy);
+            SlotState.InterlockedMax(kBank, Frame, dummy);
         }
         SlotState.Store3(sw, asuint(sig));
         SlotState.Store3(sw + 12, uint3(count, Instance, Frame));  // 0.5.204: + frame written
     }
     if (v == 0)
     {
-        const uint nb = kBoundsOff + ((Frame + 1u) & 1u) * 4096u + Slot * 32u;
+        const uint nb = kBoundsOff + ((Frame + 1u) & 1u) * kBank + Slot * 32u;
         SlotState.Store4(nb, uint4(Frame + 1u, 0x7FFFFFFFu, 0x7FFFFFFFu, 0x7FFFFFFFu));
         SlotState.Store4(nb + 16u, uint4(0x80000000u, 0x80000000u, 0x80000000u, 0u));
-        const uint nbb = kBindOff + ((Frame + 1u) & 1u) * 4096u + Slot * 32u;  // 0.5.272
+        const uint nbb = kBindOff + ((Frame + 1u) & 1u) * kBank + Slot * 32u;  // 0.5.272
         SlotState.Store4(nbb, uint4(Frame + 1u, 0x7FFFFFFFu, 0x7FFFFFFFu, 0x7FFFFFFFu));
         SlotState.Store4(nbb + 16u, uint4(0x80000000u, 0x80000000u, 0x80000000u, 0u));
     }
@@ -162,7 +166,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         const float3 bp = BindPosition(v, pre);
         if (all(isfinite(bp)))
         {
-            const uint bb = kBindOff + (Frame & 1u) * 4096u + Slot * 32u;
+            const uint bb = kBindOff + (Frame & 1u) * kBank + Slot * 32u;
             const int3 qb = int3(clamp(bp * 100.0f, -2.0e9f, 2.0e9f));
             SlotState.InterlockedMin(bb + 4u, qb.x);
             SlotState.InterlockedMin(bb + 8u, qb.y);
@@ -174,7 +178,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     }
     if (!frozen)  // 0.5.208
     {
-        const uint b = kBoundsOff + (Frame & 1u) * 4096u + Slot * 32u;
+        const uint b = kBoundsOff + (Frame & 1u) * kBank + Slot * 32u;
         if (guarded)
             SlotState.InterlockedAdd(b + 28u, 0x10000u);  // 0.5.215: high half = vertices the guard pulled in
         if (any(!isfinite(p)))
@@ -292,6 +296,20 @@ void CullStretched(uint3 tid : SV_DispatchThreadID)
     const uint tri = tid.x;
     if (tri >= IndexCount / 3u || GuardOn == 0u)
         return;
+    // 0.6.66: big flat sheets. CJ's room (owner screenshots 23:56, probe 23:57): skinned meshes of only 16-20 triangles,
+    // 9-12 m across and under 1 m thick (meshes 4754, 4430), solid to our rays though the game draws nothing there (the
+    // camera ray hit one 1.3 m away, the surface on screen was 7 m away). They shut off the ceiling lamps: a dark room
+    // and slow lamp rays. No body part or banner (1,670 triangles) has so few triangles with 2 m edges.
+    if (IndexCount / 3u <= 256u)
+    {
+        const uint3 s = OutIndices.Load3(tri * 12u);
+        const float3 q0 = asfloat(Out.Load3(s.x * 12u)), q1 = asfloat(Out.Load3(s.y * 12u)), q2 = asfloat(Out.Load3(s.z * 12u));
+        if (max(length(q1 - q0), max(length(q2 - q1), length(q0 - q2))) > 2.0f)
+        {
+            OutIndices.Store3(tri * 12u, uint3(0u, 0u, 0u));
+            return;
+        }
+    }
     // 0.6.56: not for big props with a few bones (the twisted flagpole banners: 5 bones, ~16 m). The tests below assume a
     // body, where a vertex stays within ~2.5 m of its bind pose; a banner's bones move it much farther, so almost every
     // triangle was collapsed and only the bare pole cast a shadow (owner, 0.6.55). Up close the game poses the banner itself
@@ -299,7 +317,40 @@ void CullStretched(uint3 tid : SV_DispatchThreadID)
     {
         const uint boneCount = Instances.Load(Instance * 96 + 4) >> 24;
         const float meshHalf = abs(asfloat(Meshes.Load(Mesh * 52 + 48))) * 32767.0f;
-        if (boneCount <= 8u && meshHalf > 4.0f && meshHalf < 100.0f)
+        // 0.6.64: but not one-bone objects. A 16 m one-bone object in The Viewport cafe (mesh 10262, nothing the game draws
+        // there) had garbage bone data, and without the tests its shards covered the floor in huge flickering dark shapes
+        // (owner video 23:45; the camera ray hit it 0.84 m away, in front of the floor). The banners have 5 bones.
+        // 0.6.76: only while it is still learning its normal size or has learned a big one (a banner: ~16 m), and not when
+        // this frame is far over it. A broken robot or NPC part can have a few bones and a big mesh scale too; with the
+        // exemption it skipped every test below, learned its exploded size as normal and kept it (0.6.75 fight: a copy
+        // with a 19-21 m "normal" size, parts 4+ m off the body).
+        bool bigOk = boneCount >= 2u && boneCount <= 8u && meshHalf > 4.0f && meshHalf < 100.0f && (GuardMinX <= 0.0f || GuardMinX > 4.0f) &&
+                     GuardMinY <= 0.5f;  // 0.6.79: a held copy (caught lately) is not exempt
+        const uint bq = kBoundsOff + (Frame & 1u) * kBank + Slot * 32u;
+        const int4 qa = asint(SlotState.Load4(bq)), qb = asint(SlotState.Load4(bq + 16u));
+        if (qa.x == int(Frame) && qa.y <= qb.x)
+        {
+            const float3 qmn = float3(qa.yzw) * 0.01f, qmx = float3(qb.xyz) * 0.01f, ext = qmx - qmn, mid = (qmn + qmx) * 0.5f;
+            const float big = max(ext.x, max(ext.y, ext.z));
+            if (bigOk && GuardMinX > 0.0f)
+                bigOk = big <= GuardMinX * 2.0f + 0.75f;
+            // 0.6.79: a cloud of broken data. 0.6.78 fight (probe 21:40:46): robot copy 144151 mesh 15160 posed as a 37 m
+            // cube centred on the robot (-17..18 m on every axis); the camera ray hit it 0.94 m in front of the player and
+            // four lamp rays were blocked by it. It had few bones and a big mesh scale, so the banner exemption above skipped
+            // every test while it was "still learning". Characters and creatures stand on their origin (never centred
+            // vertically) and a banner is thin; a box over 4 m, roughly cubic and centred on the origin on every axis is
+            // random data. Left out (and held) like an exploded copy, exempt or not.
+            const bool cloud = big > 4.0f && min(ext.x, min(ext.y, ext.z)) >= 0.5f * big &&
+                               all(abs(mid) <= 0.3f * ext);
+            if (cloud)
+            {
+                OutIndices.Store3(tri * 12u, uint3(0u, 0u, 0u));
+                if (tri == 0u)
+                    SlotState.Store(kBindOff + (Frame & 1u) * kBank + Slot * 32u + 28u, 1u);
+                return;
+            }
+        }
+        if (bigOk)
             return;
     }
     // 0.5.282: a part that jumps. The 0.5.281 log's far hits: robot parts 0.45-0.8 m big whose position, over 10 frames,
@@ -309,20 +360,20 @@ void CullStretched(uint3 tid : SV_DispatchThreadID)
     // more than kMaxJump per frame since the last one we saw means wrong bones. Left out like an exploded copy (and held).
     bool jumped = false;
     {
-        const uint b = kBoundsOff + (Frame & 1u) * 4096u + Slot * 32u;
+        const uint b = kBoundsOff + (Frame & 1u) * kBank + Slot * 32u;
         const int4 pa = asint(SlotState.Load4(b)), pb = asint(SlotState.Load4(b + 16u));
         if (pa.x == int(Frame) && pa.y <= pb.x)
         {
             const float3 c = (float3(pa.yzw) + float3(pb.xyz)) * 0.005f;
-            const uint4 l0 = SlotState.Load4(kJumpOff + ((Frame + 1u) & 1u) * 4096u + Slot * 32u);
-            const float3 lc = asfloat(SlotState.Load3(kJumpOff + ((Frame + 1u) & 1u) * 4096u + Slot * 32u + 16u));
+            const uint4 l0 = SlotState.Load4(kJumpOff + ((Frame + 1u) & 1u) * kBank + Slot * 32u);
+            const float3 lc = asfloat(SlotState.Load3(kJumpOff + ((Frame + 1u) & 1u) * kBank + Slot * 32u + 16u));
             const uint gap = Frame - l0.x;  // frames since that record (copies aren't always rebuilt every frame)
             if (l0.y == Instance && l0.z == Mesh && gap >= 1u && gap <= 3u && all(isfinite(lc)))
                 jumped = length(c - lc) > kMaxJump * float(gap);
             if (tri == 0u)
             {
-                SlotState.Store4(kJumpOff + (Frame & 1u) * 4096u + Slot * 32u, uint4(Frame, Instance, Mesh, jumped ? 1u : 0u));
-                SlotState.Store4(kJumpOff + (Frame & 1u) * 4096u + Slot * 32u + 16u, uint4(asuint(c), 0u));
+                SlotState.Store4(kJumpOff + (Frame & 1u) * kBank + Slot * 32u, uint4(Frame, Instance, Mesh, jumped ? 1u : 0u));
+                SlotState.Store4(kJumpOff + (Frame & 1u) * kBank + Slot * 32u + 16u, uint4(asuint(c), 0u));
             }
         }
     }
@@ -335,7 +386,7 @@ void CullStretched(uint3 tid : SV_DispatchThreadID)
     {
         OutIndices.Store3(tri * 12u, uint3(0u, 0u, 0u));
         if (tri == 0u)
-            SlotState.Store(kBindOff + (Frame & 1u) * 4096u + Slot * 32u + 28u, 1u);  // caught: the CPU holds it out ~0.5 s
+            SlotState.Store(kBindOff + (Frame & 1u) * kBank + Slot * 32u + 28u, 1u);  // caught: the CPU holds it out ~0.5 s
         return;
     }
     // 0.5.276: a copy caught in the last ~0.5 s stays out (GuardMinY = 1, set on the CPU): the owner's recording (one robot,
@@ -344,7 +395,7 @@ void CullStretched(uint3 tid : SV_DispatchThreadID)
     {
         OutIndices.Store3(tri * 12u, uint3(0u, 0u, 0u));
         if (tri == 0u)  // 2 = held out: the CPU doesn't learn from it, and (unlike 1 = caught) it doesn't renew the hold
-            SlotState.Store(kBindOff + (Frame & 1u) * 4096u + Slot * 32u + 28u, 2u);
+            SlotState.Store(kBindOff + (Frame & 1u) * kBank + Slot * 32u + 28u, 2u);
         return;
     }
     // 0.5.272: the whole copy, when its posed size this frame is far beyond its bind-pose size. 0.5.270/0.5.271 fights
@@ -354,8 +405,8 @@ void CullStretched(uint3 tid : SV_DispatchThreadID)
     // A posed copy more than 1.5x its bind-pose extent + 0.75 m (on its longest axis) is left out for this frame: every
     // triangle collapses. Bounds are complete here (UAV barrier after main()). A frozen copy writes no bounds: skipped.
     {
-        const uint b = kBoundsOff + (Frame & 1u) * 4096u + Slot * 32u;
-        const uint bb = kBindOff + (Frame & 1u) * 4096u + Slot * 32u;
+        const uint b = kBoundsOff + (Frame & 1u) * kBank + Slot * 32u;
+        const uint bb = kBindOff + (Frame & 1u) * kBank + Slot * 32u;
         const int4 pa = asint(SlotState.Load4(b)), pb = asint(SlotState.Load4(b + 16u));
         const int4 ba = asint(SlotState.Load4(bb)), bz = asint(SlotState.Load4(bb + 16u));
         if (pa.x == int(Frame) && ba.x == int(Frame) && pa.y <= pb.x && ba.y <= bz.x)
@@ -404,7 +455,13 @@ void CullStretched(uint3 tid : SV_DispatchThreadID)
             {
                 away = max(max(abs(pmn.x), abs(pmx.x)), max(abs(pmn.y), abs(pmx.y))) > 3.0f || pmn.z < -1.5f || pmx.z > 5.0f;
             }
-            if (garbage || overNormal || away || posed > rest * 1.5f + 0.75f)
+            // 0.6.77: far below the feet, whatever the bind pose says. 0.6.76 fight (21:28:10-20, ~20 M char-blocked
+            // pixel-lamps/s, mostly 4+ m off a body): robot parts (meshes 13265, 12761) with bind-pose boxes over 2.5 m (so
+            // the column test above was skipped) learned 22-26 m as their normal size in their first 10 frames and kept
+            // it; their boxes reached 6-7.6 m below the robot's feet. Every character stands on its origin (lowest points
+            // logged: 0 to -0.31 m), so a posed box 2.5 m below it is broken data.
+            const bool below = pmn.z < -2.5f;
+            if (garbage || overNormal || away || below || posed > rest * 1.5f + 0.75f)
             {
                 OutIndices.Store3(tri * 12u, uint3(0u, 0u, 0u));
                 if (tri == 0u)
@@ -426,5 +483,5 @@ void CullStretched(uint3 tid : SV_DispatchThreadID)
         return;
     OutIndices.Store2(tri * 12u + 4u, uint2(idx.x, idx.x));
     // counted with the vertex guard's (high half of the bounds entry's last dword): the soak monitor's "the guard acted"
-    SlotState.InterlockedAdd(kBoundsOff + (Frame & 1u) * 4096u + Slot * 32u + 28u, 0x10000u);
+    SlotState.InterlockedAdd(kBoundsOff + (Frame & 1u) * kBank + Slot * 32u + 28u, 0x10000u);
 }

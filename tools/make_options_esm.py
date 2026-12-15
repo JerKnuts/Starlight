@@ -2,7 +2,8 @@
 
 Light master (ESM + ESL flags, like Creation Kit output) with:
   GLOB SFRT_RayTracing      - read by the SFSE plugin every 30 frames (0.5.92: replaces the two quality globals)
-  GPOF SFRT_GPO_RayTracing  - Ray Tracing: Off / On (default On); quality comes from Starlight.ini
+  GPOF SFRT_GPO_RayTracing  - Ray Tracing: Off / On (default On)
+  GPOF/GLOB SFRT_GPO_RTQuality / SFRT_RTQuality - Ray Tracing Quality: Low .. Insane = 1..5 (back in 0.6.123)
   GPOF/GLOB SFRT_GPO_<Effect> / SFRT_<Effect> - 0.6.42: one Off / On option per effect (Reflections .. Ray Reconstruction)
   GPOG SFRT_Options                                 - the "Starlight" group in the menu
   QUST SFRT_OptionsQuest (start game enabled)       - script SFRT_OptionsQuest copies the options into the globals
@@ -48,10 +49,16 @@ EFFECTS = [
 for i, (key, _, _) in enumerate(EFFECTS):
     IDS["SFRT_GPO_" + key] = 0x01000810 + 2 * i
     IDS["SFRT_" + key] = 0x01000811 + 2 * i
+# Form ids 0x0100081E, 1F were Glass Refraction (0.6.140 to 0.6.147): don't reuse them.
 # 0.6.58: how reflective surfaces are: 0 Default, 1 Maximum
 IDS["SFRT_GPO_ReflectionAmount"] = 0x0100081C
 IDS["SFRT_ReflectionAmount"] = 0x0100081D
-QUALITY_LEVELS = ["Low", "Medium", "High", "Ultra"]
+# 0.31.0: Water Reflections. Own form ids (the per-effect run above would land on Reflection Amount's).
+EFFECTS.append(("WaterReflections", "Water Reflections", "Ray-traced reflections on pools, ponds and lakes. Off uses the "
+                "game's own water. Needs Glass Reflections (not used on Low quality)."))
+IDS["SFRT_GPO_WaterReflections"] = 0x01000822
+IDS["SFRT_WaterReflections"] = 0x01000823
+QUALITY_LEVELS = ["Low", "Medium", "High", "Ultra", "Insane"]
 QUALITY_DEFAULT = 4  # Ultra (0.5.157)
 
 
@@ -112,24 +119,24 @@ def vmad_quest(script, props):
 def build():
     option = gpof("SFRT_GPO_RayTracing", "Ray Tracing",
                   "Ray-traced reflections, bounce lighting (GI), lamp and sun shadows, glass reflections and DLSS Ray "
-                  "Reconstruction. Off returns to the game's own lighting. Quality is set in Starlight.ini. F8 also "
+                  "Reconstruction. Off returns to the game's own lighting. F8 also "
                   "switches everything off and on.")
     quality = gpof("SFRT_GPO_RTQuality", "Ray Tracing Quality",
-                   "Quality of every ray-traced effect. Low and Medium are faster; Ultra traces reflections at every "
-                   "pixel and GI with more rays. Has no effect while Ray Tracing is Off.",
-                   QUALITY_LEVELS, [1, 2, 3, 4], QUALITY_DEFAULT)
+                   "Quality of every ray-traced effect. Lower levels run faster; Insane looks best and runs far slower. Low has no glass "
+                   "reflections. Has no effect while Ray Tracing is Off.", QUALITY_LEVELS, [1, 2, 3, 4, 5], QUALITY_DEFAULT)
     effects = [gpof("SFRT_GPO_" + key, name, desc + " Has no effect while Ray Tracing is Off.") for key, name, desc in EFFECTS]
     amount = gpof("SFRT_GPO_ReflectionAmount", "Reflection Amount",
-                  "How reflective surfaces are with ray-traced reflections. Default is the normal look, Less is subtler; Maximum makes floors "
-                  "and other surfaces sharper and much more mirror-like. Has no effect while Reflections are Off.",
-                  ["Less", "Default", "Maximum"], [0, 1, 2], 1)
+                  "How reflective surfaces are with ray-traced reflections. Maximum makes floors "
+                  "and other surfaces sharp and mirror-like; Medium and Less are subtler. Has no effect while Reflections are Off.",
+                  ["Less", "Medium", "Maximum"], [0, 1, 2], 2)
     gpog = record("GPOG", IDS["SFRT_Options"], [
         sub("EDID", zstr("SFRT_Options")),
         sub("NNAM", zstr("Starlight - Ray Tracing")),
         sub("BNAM", b"\0"),
         sub("GOGL", struct.pack("<%dI" % (3 + len(EFFECTS)), IDS["SFRT_GPO_RayTracing"], IDS["SFRT_GPO_RTQuality"],
                                 IDS["SFRT_GPO_Reflections"], IDS["SFRT_GPO_ReflectionAmount"],
-                                *[IDS["SFRT_GPO_" + k] for k, _, _ in EFFECTS if k != "Reflections"])),
+                                *[IDS["SFRT_GPO_" + k] for k in ("BounceLight", "LampShadows", "SunShadows", "GlassReflections",
+                                                                 "WaterReflections", "RayReconstruction")])),
     ])
     quest = record("QUST", IDS["SFRT_OptionsQuest"], [
         sub("EDID", zstr("SFRT_OptionsQuest")),
@@ -143,14 +150,14 @@ def build():
     ])
     groups = [
         group("GLOB", [glob("SFRT_RayTracing", DEFAULT_LEVEL), glob("SFRT_RTQuality", QUALITY_DEFAULT)]
-                      + [glob("SFRT_" + k, DEFAULT_LEVEL) for k, _, _ in EFFECTS] + [glob("SFRT_ReflectionAmount", 1)]),
+                      + [glob("SFRT_" + k, DEFAULT_LEVEL) for k, _, _ in EFFECTS] + [glob("SFRT_ReflectionAmount", 2)]),
         group("QUST", [quest]),
         group("GPOF", [option, quality] + effects + [amount]),
         group("GPOG", [gpog]),
     ]
-    count = 8 + 2 * len(EFFECTS)  # GLOB x2, QUST, GPOF x2, GPOG + a GLOB and a GPOF per effect
+    count = 8 + 2 * len(EFFECTS)  # GLOB x3, QUST, GPOF x3, GPOG + a GLOB and a GPOF per effect
     header = record("TES4", 0, [
-        sub("HEDR", struct.pack("<fII", 0.96, count, 0x01000820)),
+        sub("HEDR", struct.pack("<fII", 0.96, count, 0x01000824)),
         sub("CNAM", zstr("JerKnuts")),
         sub("SNAM", zstr("Starlight: Ray Tracing on/off, quality and per-effect on/off in Gameplay Options.")),
         sub("MAST", zstr("Starfield.esm")),

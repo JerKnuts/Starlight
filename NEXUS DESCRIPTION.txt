@@ -1,4 +1,4 @@
-NEXUS PAGE - FULL DESCRIPTION (draft for the 0.8.0 beta)
+NEXUS PAGE - FULL DESCRIPTION (draft for the beta)
 Mod name: Starlight - Starfield Ray Tracing.
 One block per section header image (images\Starlight\nexus-description-headers), in this order. Put the header
 image first, then the text under it. Lines starting with "-" are bullet points.
@@ -6,115 +6,167 @@ image first, then the text under it. Lines starting with "-" are bullet points.
 ==================================================================================================
 [01-description.png]
 
-Starlight adds real-time ray tracing to Starfield. Sun shadows, lamp shadows, reflections, glass and indirect
-lighting are traced against the actual scene instead of being faked with shadow maps, screen-space tricks and
-baked cubemaps. Shadows land where objects really are, reflections show what is really there (including things
-off screen), and light bounces off coloured surfaces into the room around them.
+Real-time ray tracing for Starfield. Shadows land where objects really are, reflections show what is really
+there (even off screen), and light bounces off coloured surfaces into the room around them.
 
-This is an EXPERIMENTAL BETA. Every effect works in game, but expect rough edges, and expect it to be heavy on the
-GPU. Press F8 at any time to switch ray tracing off and compare with the vanilla look.
+This is an EXPERIMENTAL BETA. Expect rough edges and a heavy load on your graphics card. Press F8 at any
+time to switch ray tracing off and compare with the vanilla look.
 
-==================================================================================================
-[02-how-to-use.png]
-
-Starlight works on its own once it's installed: load a save and ray tracing is on.
-
-- F8: switches every ray-traced effect off and back on, instantly. Use it to compare with the vanilla look, and to
-  check whether a problem comes from Starlight.
-- Settings > Gameplay Options > Starlight - Ray Tracing:
-  - Ray Tracing: On / Off (the same as F8).
-  - Ray Tracing Quality: Low / Medium / High / Ultra. Lower it if your frame rate is too low.
-  Both apply instantly and are saved with your game.
-- Starlight.ini (in Data\SFSE\Plugins, next to the DLL): every other setting, each one explained in the file.
-- DLSS: with DLSS on and an NVIDIA RTX card, Starlight uses DLSS Ray Reconstruction to clean up the ray-traced
-  image. It works with Frame Generation.
-
-==================================================================================================
-[03-installation.png]
-
-With Mod Organizer 2 or Vortex:
-1. Install SFSE first (see Requirements) and make sure the game starts through it.
-2. Install Starlight with your mod manager like any other mod.
-3. Enable it, and tick Starlight.esm in your plugin list (it adds the in-game options).
-4. Start the game through SFSE and load a save.
-
-Manual install: copy the contents of the archive into your Starfield Data folder (Starlight.esm and the Scripts
-folder go in Data, Starlight.dll and Starlight.ini in Data\SFSE\Plugins), then enable Starlight.esm.
-
-Uninstalling: disable or remove the mod. It doesn't change your saves; a save made with it will mention the
-missing Starlight.esm once, which is harmless.
+Not recommended for long play sessions yet. The longer you play, the more things can get finicky, wonky or just
+plain messed up. If that starts to happen, restart the game.
 
 ==================================================================================================
 [04-main-features.png]
 
-- Ray-traced sun shadows: soft, accurate shadows that replace the game's shadow maps, including leaves, fences and
-  grates, and contact shadows where objects meet the ground.
-- Ray-traced lamps: every lamp in a room is lit with rays and casts soft ray-traced shadows, including your
-  flashlight, characters and see-through grates.
-- Ray-traced reflections: on floors, metal, glossy and rough surfaces, replacing the game's baked cubemaps. Objects
-  off screen and behind the camera show up in reflections too.
-- Glass: windows and display cases reflect the real scene instead of a baked cubemap.
-- Global illumination: light bounces off walls, floors and coloured surfaces, so rooms pick up the colour and
-  brightness of what is around them.
-- DLSS Ray Reconstruction (NVIDIA RTX): NVIDIA's AI denoiser for ray-traced images, with Frame Generation support.
-- F8 on/off comparison, and in-game options with four quality levels.
-
-==================================================================================================
-[05-planned-features.png]
-
-- Better performance, the top priority after the beta.
-- Separate settings for each effect in Gameplay Options (on/off and quality for shadows, reflections, lamps, GI).
-- Ray-traced water reflections (a first version is in, but barely visible yet).
-- Video screens and other glowing surfaces that light up their surroundings.
-- More light bounces, sky light, and lit fog and smoke.
-- Flashlight settings (brightness, beam softness).
+Shadows
+- Soft, accurate sun shadows, including leaves, fences, grates and where objects meet the ground.
+- Lamps are lit with rays and cast soft shadows, your flashlight included.
+- The game's fill lamps, which never cast shadows, cast them now.
+- Characters and their gear cast shadows from the sun and from lamps.
+Reflections
+- Floors, metal, water and rough surfaces reflect the real scene, including what is behind you, instead of the
+game's pre-made reflection pictures.
+- Mirrors that only showed a dull smear can now reflect the room.
+- Windows and display cases reflect what is really around them.
+- Water and polished surfaces remember what they have reflected, so it keeps its real look after it leaves the screen.
+Light
+- Bounce lighting: light bounces around rooms and picks up the colour of what it hits.
+- Glowing screens and signs light their surroundings (High and Ultra).
+- Steam, dust and fog: walls, beams and railings block the lamp light in them.
+Image quality and control
+- DLSS Ray Reconstruction (NVIDIA RTX) cleans up the ray-traced image, with Frame Generation support.
+- Four quality levels, Low to Ultra, plus an Insane level in the ini for screenshots.
+- Every effect can be switched on or off on its own, from a menu or with a hotkey (Numpad 0-5, NumLock on).
+- A reflection amount setting: Less, Medium or Maximum.
+- F8 switches all of it off and back on, live.
+- An on-screen warning tells you if your graphics card or your Streamline files are not up to it.
 
 ==================================================================================================
 [06-requirements.png]
 
-- Starfield version 1.16.244 (Steam). Starlight refuses to load on any other version, so a game update can't make
-  it crash: it stays off until it's updated.
+Required
+- Starfield 1.16.244 (Steam). On any other version Starlight stays off.
 - Starfield Script Extender (SFSE) for 1.16.244.
-- A graphics card with hardware ray tracing (DirectX 12 DXR 1.1):
-  - NVIDIA RTX 20 series or newer. RTX 40 / 50 series recommended.
-  - AMD RX 6000 series or newer should work, but hasn't been tested yet.
-  - If your card can't ray trace, Starlight shows a message in game and stays off.
-- For DLSS Ray Reconstruction only (optional, NVIDIA RTX): NVIDIA Streamline 2.14.16 runtime files (sl.*.dll,
-  including sl.dlss_d.dll) and nvngx_dlssd.dll 310.9.16 in the game folder. All sl.*.dll files must be the same
-  version: a mixed set crashes the game at start-up. Without them everything else works; Ray Reconstruction stays
-  off and the game says so.
-  [TO DECIDE before release: bundle these files or link where to get them - licence check pending.]
+- Address Library for SFSE Plugins.
+- A graphics card with hardware ray tracing: NVIDIA RTX 20 series or newer (40 / 50 series recommended). AMD RX 6000
+or newer should work but hasn't been tested.
+Recommended
+- OSF Settings 1.3.0 or newer: an in-game Starlight menu with preview pictures.
+- For NVIDIA cards, DLSS Ray Reconstruction: the NVIDIA Streamline 2.14.16 files, from
+NVIDIA's Streamline SDK (direct download): https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip.
+It is also linked under Requirements on this page. How to install them is below. Everything else in Starlight works
+without them.
+
+PERFORMANCE
+
+Average of five places on an RTX 5080 at 2560x1440, DLSS Quality, Frame Generation off:
+- Ray tracing off: about 93 fps
+- Low: about 60 fps
+- Medium: about 55 fps
+- High: about 47 fps
+- Ultra: about 40 fps
+Crowded cities run lower and interiors higher. Your results will depend on your card and resolution.
+
+==================================================================================================
+[03-installation.png]
+
+Starlight
+1. Install SFSE and Address Library.
+2. Install Starlight with Mod Organizer 2 or Vortex, and make sure Starlight.esm is ticked in your plugin list.
+3. Start the game through SFSE.
+Manual install: copy the archive's contents into your Starfield Data folder, then enable Starlight.esm.
+
+Streamline files (for DLSS Ray Reconstruction, NVIDIA only)
+These go in the game folder itself (where Starfield.exe is), not in Data.
+1. Download streamline-sdk-v2.14.16.zip: https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip and open it.
+2. Go into the bin\x64 folder. Use the files there, not the ones in its "development" folder.
+3. You need these files: sl.interposer.dll, sl.common.dll, sl.dlss.dll, sl.dlss_d.dll, sl.dlss_g.dll, sl.nis.dll,
+sl.pcl.dll, sl.reflex.dll, nvngx_dlss.dll, nvngx_dlssd.dll and nvngx_dlssg.dll.
+4. Put them in the game folder, with a Root mod (MO2) or by hand, as below.
+
+With Mod Organizer 2: make a Root mod
+A Root mod puts files in the game folder while leaving your real install untouched.
+1. Install the Root Builder plugin by Kezyma into MO2 (follow the instructions on its download page).
+2. In your MO2 mods folder, make a new folder, for example "Streamline 2.14.16".
+3. Inside it, make a folder named Root and copy the eleven files into it. You should end up with
+mods\Streamline 2.14.16\Root\sl.interposer.dll and so on.
+4. Refresh MO2 and tick the new mod.
+5. Turn on Root Builder's automatic build, or press its Build button before you start the game.
+
+Without MO2: copy them by hand
+1. Back up any sl.*.dll and nvngx_*.dll files already in the game folder.
+2. Copy the eleven files next to Starfield.exe, replacing the old ones.
+3. To undo it, restore your backup or use Steam's "Verify integrity of game files".
+
+Important: every sl.*.dll file must come from the same Streamline version, or the game crashes at start-up.
+Turn off other mods that bring their own Streamline or DLSS files (and check MO2's Overwrite folder for leftovers).
+
+Uninstalling
+Remove the mod. A save made with it mentions the missing Starlight.esm once, which is harmless.
+
+==================================================================================================
+[02-how-to-use.png]
+
+Load a save and ray tracing is on.
+
+OSF Settings (HIGHLY recommended)
+With OSF Settings 1.3.0 or newer installed, press F10 and choose Starlight - Ray Tracing. You get
+preview pictures of what each option does, and changes apply live. I strongly recommend this over the in-game options.
+
+Without OSF Settings
+The same settings are in Settings > Gameplay Options > Starlight - Ray Tracing. They apply instantly and are saved with
+your game. When OSF Settings is installed, these are ignored.
+
+The settings
+- Ray Tracing: On / Off (the same as F8).
+- Ray Tracing Quality: Low / Medium / High / Ultra (starts at Ultra). Low has no ray-traced glass.
+- Reflection Amount: Less / Medium / Maximum.
+- An On / Off switch for each effect.
+Advanced settings are in Starlight.ini (Data\SFSE\Plugins), each explained in the file.
+
+==================================================================================================
+[10-known-issues.png]
+
+- Long play sessions can get finicky and messed up. Restart the game if they do.
+- Some lights and shadows can flicker or pop, especially as objects change detail level.
+- Yellow-tinted windows in some indoor and underwater places.
+- Character shadows can stretch wildly during fights, mostly in first person with the flashlight on.
+- Jemison: some distant building shadows are wrong, the tram is too bright at night, and parts of the MAST district
+have random floor shadows.
+- Photo mode may be blurry and slow with ray tracing on.
+- The character in the inventory and character menus isn't ray traced yet.
+- Video screens light a room only once they've been in view, and not with Bounce Lighting off.
+
+==================================================================================================
+[11-reporting-problems.png]
+
+1. Press F8. If the problem goes away, it's Starlight; if it stays, it's the game or another mod.
+2. Take a screenshot with ray tracing on and one with it off.
+3. Report it in the Bugs tab. Say where you were, your graphics card and your quality setting.
+4. Add links to your screenshots and to your log. The log is Documents\My Games\Starfield\SFSE\Logs\Starlight.log;
+upload it to a file-sharing site such as Google Drive and paste the link.
+Grab the log before you start the game again. Older logs are kept in the "Starlight Logs" folder beside it.
+If the game crashed, add the newest file from Documents\My Games\Starfield\SFSE\Crashlogs.
+
+==================================================================================================
+[05-planned-features.png]
+
+- Better performance, the top priority.
+- Stability over long play sessions.
+- Ray tracing in the inventory and character menus.
+- Reflections on helmet visors.
+- Sun shafts in fog.
+- More light bounces.
+- Flashlight settings (brightness, beam softness).
 
 ==================================================================================================
 [08-shout-outs.png]
 
 - The SFSE team, for the Starfield Script Extender.
 - The CommonLibSF developers (Starfield Reverse Engineering), whose library Starlight is built on.
+- ozooma10, for OSF Settings.
 - NVIDIA, for DXR, the Streamline SDK and DLSS Ray Reconstruction.
 - Everyone who tests the beta and sends logs.
 
-Starlight is open source under the GPL-3.0 licence: https://github.com/JerKnuts/Starlight
+Starlight is open source under the GPL-3.0 licence: github.com/JerKnuts/Starlight
 Starfield is a trademark of Bethesda Softworks. This mod isn't affiliated with Bethesda or NVIDIA.
-
-==================================================================================================
-[10-known-issues.png]
-
-- Performance: ray tracing is expensive. Expect a large frame-rate drop, most of all at Ultra and outdoors.
-- Some distant building shadows in Jemison look wrong.
-- Random floor shadows in parts of the MAST district.
-- The tram is too bright at night in Jemison.
-- Photo mode is blurry and slow with ray tracing on.
-- Video screens don't light their surroundings yet.
-- Some shadows can briefly pop when objects change detail level as you move.
-
-==================================================================================================
-[11-reporting-problems.png]
-
-Your reports shape the next versions. To report a problem:
-1. Press F8. If the problem goes away, it's Starlight; if it stays, it's the game or another mod.
-2. Take a screenshot with ray tracing on and one with it off (F8).
-3. Post them in the Bugs tab with the log: Documents\My Games\Starfield\SFSE\Logs\Starlight.log
-   (logs from earlier sessions are in the "Starlight Logs" folder next to it).
-4. Say where you were, your graphics card, and your quality setting.
-
-If the game crashed, also include the newest file from Documents\My Games\Starfield\SFSE\Crashlogs.

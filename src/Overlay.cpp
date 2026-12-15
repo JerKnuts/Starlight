@@ -28,6 +28,7 @@ namespace rt::overlay
         std::atomic<bool> g_started{ false };
         std::atomic<bool> g_running{ false };
         HWND              g_wnd = nullptr;
+        std::atomic<bool> g_heldHidden{ false };
         bool              g_wantVisible = true;
         int               g_page = 0;  // 0 live, 1 keys & settings
         int               g_scroll[2]{};
@@ -293,7 +294,7 @@ namespace rt::overlay
                     }
                 }
                 wasDown = down;
-                const bool show = g_wantVisible && (game || !g_set.hideWhenGameInactive);
+                const bool show = !g_heldHidden.load() && g_wantVisible && (game || !g_set.hideWhenGameInactive);
                 if (show != (IsWindowVisible(wnd) != FALSE)) ShowWindow(wnd, show ? SW_SHOWNOACTIVATE : SW_HIDE);
                 static int tick = 0;
                 if (show && ++tick % 5 == 0) InvalidateRect(wnd, nullptr, FALSE);  // repaint 4 times a second
@@ -358,6 +359,8 @@ namespace rt::overlay
         g_keys = keys;
         std::thread(Thread).detach();
     }
+
+    void HoldHidden(bool hold) { g_heldHidden = hold; }
 
     bool Running() { return g_running.load(); }
 

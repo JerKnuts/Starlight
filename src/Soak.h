@@ -85,6 +85,13 @@ namespace rt::soak
         kGpuBlas = 0, kGpuTlas, kGpuSun, kGpuSoft, kGpuReflections, kGpuGi, kGpuLamps, kGpuGlass, kGpuCapture, kGpuGuides, kGpuChannels
     };
     void GpuMs(GpuChannel ch, double ms);
+    void GpuSlow(const char* pass, double ms, double usual);  // 0.25.8: one GPU timing far above its usual
+    std::uint32_t SlowRayFrames();                            // 0.26.0: bounce ray passes over 4x their usual, so far
+    // 0.6.122: pops + flickers so far in the shadow, reflection, GI and lamp watchers; false with the monitor off.
+    bool BenchEvents(std::uint64_t (&totals)[4]);
+    bool CameraPosition(float (&pos)[3]);
+    void BenchReset();                       // 0.6.120: start a fresh average of every pass (monitor on or off)
+    void BenchRead(double (&ms)[kGpuChannels]);  // average per measured frame since BenchReset; 0 = the pass did not run
 
     // 0.5.208: the plugin's CPU time per section, for the heartbeat and hitches. CpuScope times a block.
     enum CpuSection : std::uint32_t { kCpuScene = 0, kCpuSkin, kCpuTlas, kCpuSun, kCpuRefl, kCpuGi, kCpuLamps, kCpuGlass, kCpuSoak, kCpuSections };

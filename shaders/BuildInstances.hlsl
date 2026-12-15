@@ -16,11 +16,14 @@ ByteAddressBuffer   VegMaterials : register(t5);  // 0.1.23: vegetation material
 RWByteAddressBuffer Out       : register(u0);  // D3D12_RAYTRACING_INSTANCE_DESC[Limit]
 RWByteAddressBuffer Counter   : register(u1);  // 0.2.2: active instance count (compaction)
 // 0.2.32: skinned characters. SkinSlots: [slot * 4] = instance record index (0xFFFFFFFF = free),
-// [256 + slot * 8] = uint64 BLAS address (that slot's skinned BLAS, built this frame). SkinCands: skinned instances
+// [1024 + slot * 8] (0.6.86; was 512, 256 slots) = uint64 BLAS address (that slot's skinned BLAS, built this frame). SkinCands: skinned instances
 // near the camera, for the CPU to assign slots: [0] = count, entries at 16 + i * 16 = (instance, mesh, distance, 0).
 ByteAddressBuffer   SkinSlots : register(t6);
+// 0.37.24: the game's per-instance bounds (scene table +3, 32 B: centre, flags at +12, extents, radius), read by its own
+// GPU culling next to the instance record.
+ByteAddressBuffer   GameBounds : register(t7);
 RWByteAddressBuffer SkinCands : register(u2);
-static const uint kSkinCandidates = 2048;  // 0.5.119: was 256 (must match Blas.cpp)
+static const uint kSkinCandidates = 4096;  // 0.42.8: was 2048, full at a research station (must match Blas.cpp)
 
 cbuffer Params : register(b0)
 {
@@ -41,6 +44,13 @@ cbuffer Params : register(b0)
     float MinAngle;      // 0.6.0 work (0.5.100): leave out rigid objects whose bounding radius / distance is below this (0 = off)
     uint  UseSolidBits;  // 0.5.126: bit 0 = SolidBits is bound; 0.5.172: bits 1+ = watched record + 1 (0 = none)
     uint  UsePhantomBits;  // 0.5.134: 1 = PhantomBits is bound
+    // 0.33.0: the automatic slowdown test (soak monitor). Records [LeaveFrom, LeaveTo) are left out, or only listed
+    // (LeaveKinds bit 4). LeaveKinds: bit 0 = big objects near the camera, bit 1 = alpha-tested, bit 2 = kinds the main
+    // rays don't trace, bit 3 = list the big objects near the camera, bit 4 = list the records of the range.
+    uint  LeaveFrom;
+    uint  LeaveTo;
+    uint  LeaveKinds;
+    uint  LeavePad;
 };
 // 0.5.134: 1 bit per record: objects the game doesn't draw (phantom detector in the sun pass).
 RWByteAddressBuffer PhantomBits : register(u4);
@@ -69,12 +79,16 @@ static const uint kWantMax = 150;
 static const uint kLodRecords = 1u << 19;
 // 0.5.205: 16 B per record: +0 census (entry 0 + 1, entry 1 + 1), +8 soak journal state (mesh in the scene + 1 or 0, info).
 RWByteAddressBuffer LodPrev : register(u5);
+RWByteAddressBuffer Outdoor : register(u6);  // 0.37.20: 8 B per record: newest and settled hash of its transform while outdoors
 // 0.5.216: LodPrev is 32 B per record; +16: the scene hold (AlphaTest bit 6): last traced mesh + 1, sticky kind (bit 0 effect,
 // bit 1 set, bits 8-15 frames the new kind has lasted), place hash, frames held on the old mesh.
 static const uint kHoldFrames = 120;   // keep the old mesh at most 2 s while the new one's BLAS is built
 // 0.5.244: a switch to another mesh that HAS a BLAS waits until the game has asked for it this many frames in a row.
 static const uint kSwapDwell = 30;
 static const uint kScaleHoldFrames = 30;  // 0.6.26: keep the last scale this many frames when a record's scale reads 0. 0.6.30: 8 -> 30 (0.6.29 soak: 19 objects of material 692 ~43 m away read scale 0 for longer during a detail swap and left the scene, shadows and all)
+// 0.37.14: size settle, 16 B per record after the 32 B records: accepted size k, pending size, frames the pending size has held.
+static const uint kSettleOff = 32u * kLodRecords;
+static const uint kBigSettleFrames = 12;
 static const uint kStickyFrames = 30;  // a change of kind (effect or not) must last 0.5 s
 
 // 0.5.205: soak monitor scene journal (AlphaTest bit 5). Per record (rigid, first 2^19) the last frame's state is kept in
@@ -85,6 +99,15 @@ static const uint kStickyFrames = 30;  // a change of kind (effect or not) must 
 // changed, 5 hit group changed. Reasons: 1 bad record, 3 no BLAS yet, 4 too big, 5 past the cull distance, 6 too small on screen.
 static const uint kJournalOff = 4096u + 2u * kHashSlots * 4u;
 static const uint kJournalMax = 128u;
+// 0.33.0: the suspect list in Counter: count at kListOff, then kListMax entries of 48 B at kListOff + 16.
+static const uint kListOff = kJournalOff + 8192u;
+static const uint kListMax = 192u;
+// 0.34.3: always on: how many big objects (>= 27 m across) sit within 60 m of the camera, and their lowest and highest record
+// (4 dwords: count, min, max). Read back every frame, so it works when the list does not.
+static const uint kBigOff = kListOff + 16u + kListMax * 48u;
+// 0.37.18: object dump (probe key): 112 B per compacted slot from kDumpOff + 16. Must match Blas.cpp.
+static const uint kDumpOff = 4096u + 2u * kHashSlots * 4u + 8192u + 16384u;
+static const uint kDumpMax = 120000u;
 
 void JournalNote(uint id, float3 t, float k, uint cur, uint info)
 {
@@ -159,6 +182,20 @@ void WriteNull(uint slot)
     Out.Store4(o + 48, uint4(0, 0, 0, 0));  // mask 0, null BLAS = inactive
 }
 
+// 0.37.25: the leftover buffer at u4 (RtReflectDebug.hlsl PhantomScan; must match): votes per run of record numbers.
+static const uint kLeftSeen = 65536u + (1u << 21);      // bit per record: counted as drawn
+static const uint kLeftGone = kLeftSeen + 65536u;       // bit per record: counted as not drawn
+static const uint kLeftRun256 = kLeftGone + 65536u;     // 2048 x { drawn, not drawn }
+static const uint kLeftRun1024 = kLeftRun256 + 16384u;  // 512 x { drawn, not drawn }
+
+// A run of 256 is out when more of its records were judged not drawn than drawn (4 at least); one with no drawn record at
+// all also goes when its run of 1024 is clearly out.
+bool LeftoverRun(uint id)
+{
+    const uint2 a = PhantomBits.Load2(kLeftRun256 + (id >> 8) * 8u), b = PhantomBits.Load2(kLeftRun1024 + (id >> 10) * 8u);
+    return (a.y >= 4u && a.y > a.x) || (a.x == 0u && b.y >= 12u && b.y > 2u * b.x);
+}
+
 [numthreads(64, 1, 1)]
 void main(uint3 tid : SV_DispatchThreadID)
 {
@@ -167,6 +204,21 @@ void main(uint3 tid : SV_DispatchThreadID)
     {
         if ((AlphaTest & 8u) != 0u && id < 2u * kHashSlots)  // 0.5.201: diagnostics only (audit M3)
             Counter.Store(kHashOff + id * 4u, 0u);  // 0.5.102
+        if ((AlphaTest & 0x1000u) != 0u && id < 16384u)  // 0.37.25: and its votes per record and per run
+        {
+            PhantomBits.Store(kLeftSeen + id * 4u, 0u);
+            PhantomBits.Store(kLeftGone + id * 4u, 0u);
+            if (id < 4096u)
+                PhantomBits.Store(kLeftRun256 + id * 4u, 0u);
+            if (id < 1024u)
+                PhantomBits.Store(kLeftRun1024 + id * 4u, 0u);
+        }
+        if ((AlphaTest & 0x1000u) != 0u && id < (1u << 19))  // 0.37.22: just walked in: the indoor detector starts clean
+        {
+            PhantomBits.Store(65536u + id * 4u, 0u);
+            if (id < 16384u)
+                PhantomBits.Store(id * 4u, 0u);
+        }
         if ((AlphaTest & 32u) != 0u && id < kJournalMax / 2u)  // 0.5.210: empty the journal slots (two per thread)
         {
             Counter.Store(kJournalOff + 32u + (id * 2u) * 48u + 4u, 0u);
@@ -191,6 +243,8 @@ void main(uint3 tid : SV_DispatchThreadID)
                 Counter.Store4(kJournalOff + 16u, uint4(0u, 0u, 0u, 0u));
             }
             SkinCands.Store(0, 0u);
+            Counter.Store(kListOff, 0u);  // 0.33.0; 0.37.0: every frame (the list is always on, like the big-object counter next to it)
+            Counter.Store4(kBigOff, uint4(0u, 0xFFFFFFFFu, 0u, 0u));  // 0.34.3
         }
         return;
     }
@@ -201,7 +255,28 @@ void main(uint3 tid : SV_DispatchThreadID)
             WriteNull(id);
         return;
     }
+    // 0.37.20: leftovers. Entering MAST from the city, ~87,000 of the city's records stayed in the game's table, unchanged and
+    // never drawn (owner's two object lists, 10,700 vs 98,500), and reflections showed them: dark shapes on floors, blobs in
+    // windows. While outdoors, remember what each slot holds (bit 10, every 30 builds;
+    // the last two are kept); indoors (bit 11) a record that still holds exactly that is left out.
+    if (id < InstanceCount && id < (1u << 19) && (AlphaTest & 0xC00u) != 0u)
+    {
+        const uint4 a = Instances.Load4(id * 96 + 16), c = Instances.Load4(id * 96 + 32);
+        uint h = 2166136261u;
+        [unroll] for (uint k0 = 0u; k0 < 4u; ++k0) h = (h ^ a[k0]) * 16777619u;
+        [unroll] for (uint k1 = 0u; k1 < 4u; ++k1) h = (h ^ c[k1]) * 16777619u;
+        h |= 1u;
+        if ((AlphaTest & 0x400u) != 0u)
+            Outdoor.Store2(id * 8u, uint2(h, Outdoor.Load(id * 8u)));
+        else if (any(Outdoor.Load2(id * 8u) == h.xx))  // 0.37.21: either of the two newest, not only the older
+            return;
+    }
     if (id >= InstanceCount)
+        return;
+    // 0.37.24: the two "never drawn" rules from the game's own culling (GPUCulling CS): record bit 24, and bounds flag bit 1
+    // without bit 0. Indoors with leftovers dropped (0x800) and the bounds bound (0x2000); rigid records only.
+    if ((AlphaTest & 0x2800u) == 0x2800u && (Instances.Load(id * 96 + 4) >> 24) == 0u &&
+        ((Instances.Load(id * 96) & 0x1000000u) != 0u || (GameBounds.Load(id * 32 + 12) & 3u) == 2u))
         return;
 
     // 0.5.183: detail-swap census (see kLodSwapOff). 0.5.201: only with diagnostics on (AlphaTest bit 3, bVerboseLog; audit M3).
@@ -242,6 +317,8 @@ void main(uint3 tid : SV_DispatchThreadID)
     bool water = false;   // 0.5.236: water tiles get mask 0x40 (RT water reflections find the surface with it)
     uint flags = kTriangleCullDisable;
     bool terrain = false;  // 0.5.186
+    bool beam = false;     // 0.24.15: a laser beam (see below)
+    bool litPanel = false;  // 0.41.4: a solid glowing sign or panel
     uint hitGroup = 0;  // 0.2.67: 1 = the player's own (first-person) body: rays ignore it within kHeadRadius of the camera
     bool rigidRec = false;   // 0.5.205: soak journal: a rigid record
     uint jMesh = 0u;         // 0.5.205: the mesh it uses
@@ -291,6 +368,11 @@ void main(uint3 tid : SV_DispatchThreadID)
         const bool usesEntry1 = bones == 0u && ((Lods.Load(id * 80) & 0x1Fu) == 3u || (AlphaTest & 4u) != 0u);
         valid = (mesh < MeshCount || usesEntry1) && abs(qq - 1.0f) < 0.01f && s > 0.0f && s < 1000.0f && all(isfinite(t)) &&
                 all(abs(t) < 1.0e6f);
+        // 0.41.8: a character standing exactly on the cell's zero point is the game's hidden copy of the player (the menu
+        // character; same body mesh as the player, never drawn). In a ship it stands inside the rooms and cast a head
+        // and shoulders shadow on a wall from the flashlight (owner; probes: record 1280 at (0, 0, 1.3)).
+        if (valid && bones != 0 && abs(t.x) < 0.02f && abs(t.y) < 0.02f)
+            valid = false;
         if (valid && bones != 0)
         {
             // 0.2.32: skinned instance. Near the camera it is a candidate for a skinning slot; if it has one, it uses
@@ -330,7 +412,7 @@ void main(uint3 tid : SV_DispatchThreadID)
                 {
                     if (SkinSlots.Load(i * 4) == id)
                     {
-                        blas = SkinSlots.Load2(512 + i * 8);  // 0.5.11: 128 slots, addresses after 128 ids
+                        blas = SkinSlots.Load2(1024 + i * 8);  // 0.5.11: slots, addresses after the ids (0.6.86: 256 slots)
                         valid = (blas.x | blas.y) != 0;
                         k = s;
                         // 0.5.12: characters (hit group 2) come back as candidates, so rays can ignore them right next to
@@ -465,10 +547,36 @@ void main(uint3 tid : SV_DispatchThreadID)
             valid = (blas.x | blas.y) != 0 && k > 0.0f && k <= MaxExtent;
             if (!valid)
                 why = (blas.x | blas.y) == 0 ? 3u : (k > MaxExtent ? 4u : 1u);
+            // 0.37.14: size settle. The game rewrites a record in pieces while streaming, and for a few frames a slot holds one
+            // object's mesh with another's scale: a 5 m plant at 170 m across, a shadow over half the screen for 0.25 s (owner;
+            // sun watch 22:42-22:44, soak "joined (was out: bad record)" on the same frames). A size over 8 m half-extent that
+            // is also 1.5x the slot's last accepted size is left out until it has held for kBigSettleFrames frames.
+            if (valid && (AlphaTest & 64u) != 0u && id < kLodRecords)
+            {
+                const uint so = kSettleOff + id * 16u;
+                const uint3 st = LodPrev.Load3(so);
+                const float have = asfloat(st.x);
+                uint3 now = uint3(asuint(k), 0u, 0u);
+                if (k > 8.0f && !(have > 0.0f && k <= have * 1.5f))
+                {
+                    const uint n = abs(k - asfloat(st.y)) <= k * 0.01f ? st.z + 1u : 1u;
+                    if (n < kBigSettleFrames)
+                    {
+                        now = uint3(st.x, asuint(k), n);
+                        valid = false;
+                        why = 4u;
+                    }
+                }
+                LodPrev.Store3(so, now);
+            }
             // 0.5.186: a coarse ground tile: the 288-triangle, 146-vertex landscape grid (16 or 32 m, unrotated). The game draws
             // the near ground through another path (no record matches it), and these tiles sit up to ~1.3 m off it. Akila: one
             // floated above a path, and the sun ray from the path left it through its underside 1.4 m up: a big angular
             // shadow. Tagged hit group 3 below (like giant blocks): sun and lamp shadow rays pass their back faces.
+            // 0.24.15: turret laser beams: one 104-triangle, 66-vertex family 12 mesh, scaled evenly to the beam's length (our
+            // copy came out metres thick; the game draws a thin line). Left to the game: no ray traces it. Water showed it as a
+            // wide bright band (Abbas Seaweed Farm probes 18:57, record 126084), and it blocked sun rays near the turret.
+            beam = valid && rigidRec && Meshes.Load(mb + 32) == 312u && Meshes.Load(mb + 44) == 66u;
             terrain = valid && Meshes.Load(mb + 32) == 864u && Meshes.Load(mb + 44) == 146u && abs(q.x) + abs(q.y) + abs(q.z) < 1e-4f;
             // 0.5.65: the first-person weapon (rigid, not skinned) showed in reflections. 0.5.68: the near-camera probe
             // showed it is ~50 records (63136..63185 in Neon) right next to the player's own skinned records
@@ -545,6 +653,12 @@ void main(uint3 tid : SV_DispatchThreadID)
             // the floor (material flags 0x13, never drawn: likely a hologram), lit brightly by our lamps. Solid materials in
             // the probes read 0x11, window glass 0x12.
             glass = (AlphaTest & 2u) && type == 0 && material < MaterialCount && ((Materials.Load(material * 288 + 108) & 3u) != 1u);
+            // 0.42.1: +108 & 15 is the material's LAYER COUNT (the game's shader code), so the test above called every
+            // 2-, 3- and 4-layer material glass. Four-layer ones are blended rock: a cave ceiling counted as glass, water
+            // reflections went through it and showed a "building" 25 m beyond (owner). Not glass, unless it also glows
+            // (light cards stay as they were).
+            if (glass && (Materials.Load(material * 288 + 108) & 15u) == 4u && Materials.Load(material * 288 + 16) == 0u)
+                glass = false;
             // 0.2.64: LOD dword 0 = material 0, the game's blank default entry: smoke sheets, haze volumes and other effect
             // meshes (F8 dump in Neon). Not glass: they get their own mask 0x04, which no reflection or glass ray traces.
             effect = (AlphaTest & 2u) && bucket == 0u;
@@ -563,7 +677,9 @@ void main(uint3 tid : SV_DispatchThreadID)
             // 0.6.41: family 6 is traced by nothing. Every family 6 record in the soak logs is a never-drawn stand-in: quads
             // 27-100 m across (materials 3, 4, 5) met in front of the real ground (43 and 201 sweep samples), sun pops, and
             // a >150 m stand-in at Cydonia. 0.6.39's phantom route left the ones that partly lie on the ground.
-            effect = effect || ((AlphaTest & 2u) && type == 6u);
+            // 0.6.81: except material 5: that one is water (see `water` below).
+            // 0.6.93: and material 7 (pond water, see `water` below).
+            effect = effect || ((AlphaTest & 2u) && type == 6u && material != 5u && material != 7u && !(material == 3u && k < 30.0f));  // 0.37.11
             // 0.5.216: sticky kind. A few family-12 objects' stable detail level itself switches material (7 <-> 84) every few
             // frames; a new kind (effect or not) now has to last kStickyFrames before it counts.
             if ((AlphaTest & 64u) != 0u && id < kLodRecords)
@@ -587,8 +703,10 @@ void main(uint3 tid : SV_DispatchThreadID)
             // invisible 16 m panels 0.4 m above the floor: instance 180 (standard material with emission, not drawn as a
             // solid surface: a light-shaft / hologram card) and instance 173 (family 7, the screen/hologram family).
             glowCard = glass && Materials.Load(material * 288 + 16) != 0u;  // emission flags set
+            litPanel = !glass && (AlphaTest & 2u) && type == 0u && material < MaterialCount && Materials.Load(material * 288 + 16) != 0u;
             screen = (AlphaTest & 2u) && type == 7u;
             fam12 = (AlphaTest & 2u) && type == 12u;
+            effect = effect || (fam12 && beam);  // 0.24.15
             fam6 = (AlphaTest & 2u) && type == 6u;
             // 0.6.41: a family 12 record at the camera (origin within 1.5 m) with a size over 30 m is garbage: records 53213
             // (material 103) and 62660 (material 185), 0.8 m from the camera, read 30 m to 9.8 km across, changing every
@@ -599,11 +717,43 @@ void main(uint3 tid : SV_DispatchThreadID)
                 valid = false;
                 why = 4u;
             }
+            // 0.37.12: tree parts with a bound over 200 m across are garbage sizes (New Atlantis, 2026-12-12 22:28: mesh 7166,
+            // normally ~11 m, joined at 36 to 763 m, and a hexagon of shadow with nothing above it appeared on the plaza
+            // within 0.2 s of that). Family 3 and the leaf materials 313 / 314 only; left out like an oversized instance.
+            if (valid && k > 100.0f && (type == 3u || (type == 0u && (material == 313u || material == 314u))))
+            {
+                valid = false;
+                why = 4u;
+            }
+            // 0.42.4: see-through shells over half a kilometre across are never panes (ship, soak 20.49.17: a dozen 1.7-2 km
+            // ones, mesh 971 / 1006, material 1315, the camera inside them and the game not drawing them). Sun and glass rays
+            // waded through every one: 5 ms -> 150-200 ms. Left out like an oversized instance.
+            if (valid && glass && k > 300.0f)
+            {
+                valid = false;
+                why = 4u;
+            }
             // 0.5.228: water surfaces (family 12 built-in material 38: the 41.6 m water tiles, mesh 1928, on every soak log).
             // The game draws water in its own forward pass (no shadow, not in the G-buffer); as a solid RT object it shadowed
             // and darkened the lake bed's GI and reflections, and the phantom detector kept flipping it in and out (GI pops
             // at Va'ruun'kai, 21:07). Traced by nothing now, like a glow card.
             water = fam12 && material == 38u;  // 0.5.236: own mask 0x40 (was a glow card, 0x10)
+            // 0.34.5: the water tiles come in 41.6, 50.7 and 55.4 m sizes (k 12 to 16) and the game gives one tile several
+            // material numbers over a few frames (soak 20.58.48 and 21.35.05: material 38 and 14, 82, 78, 53, 67, 43, 44, 19,
+            // 37, 46... at the same place, the same mesh, 1 to 3 frames apart). Only 38 was water, so the tile was a solid 55 m
+            // slab on the other frames: about 250 of 352 detailed shadow pops. Every family 12 sheet of tile size is water.
+            water = water || (fam12 && k >= 11.5f && k <= 16.5f);
+            // 0.6.81: and family 6 material 5: the water planes of pools and fountains (New Atlantis, 0.6.80 probes 22:02:
+            // a 2-triangle plane 1.2 m above the pool floor on every camera ray at the water, the same height in all three).
+            // The game draws water in its own pass, not the G-buffer, so these quads were the "never-drawn stand-ins met in
+            // front of the real ground" that 0.6.39/0.6.41 hid. With mask 0x40 nothing but the RT water pass traces them.
+            // 0.6.93: and material 7: a pond's water (0.6.92 probes 20:53-20:54, instance 18514, 2 m under a walkway): a plane
+            // 1.06 m above the pond bed on the camera ray, seen from behind through an underwater window. As an effect (0x04)
+            // the RT water pass never found it, so the pond did not reflect.
+            water = water || ((AlphaTest & 2u) && type == 6u && (material == 5u || material == 7u));
+            // 0.37.11: and material 3 under 52 m across (k < 30): New Atlantis pools (probes 22:25, records 45081 and 53020:
+            // a plane 0.8-1 m above the pool bed, "water is no longer reflecting"). The 85-100 m material 3 stand-ins stay out.
+            water = water || ((AlphaTest & 2u) && type == 6u && material == 3u && k < 30.0f);
             // 0.5.142: material family 13 is window glass (Neon storefront panes, the spaceport's glass roof: 16-triangle
             // panes in the lattice). Not tagged as glass before (the glass rule only reads family 0), so the roof panes
             // cast solid moon shadows and the phantom detector had to remove them, flickering, and taking thin real beams
@@ -677,6 +827,17 @@ void main(uint3 tid : SV_DispatchThreadID)
     bool matSolid = solidBound &&
         ((SolidBits.Load((1u << 19) / 8u + (mkey >> 5) * 4u) >> (mkey & 31u)) & 1u) != 0u &&
         ((SolidBits.Load((1u << 19) / 8u + 131072u + (1u << 19) / 8u + (mkey >> 5) * 4u) >> (mkey & 31u)) & 1u) == 0u;  // 0.6.16: not mixed
+    // 0.6.152: the same memory per shape (material + the object's mesh), kept in the upper half of the two arrays (material
+    // keys use only the lower half). What a shape has shown wins over its material: copies of a shape drawn solid start
+    // solid even when the material also has glass copies, and a shape seen to be see-through doesn't start solid because
+    // another shape of its material is. The soaks of 2026-12-10: ~1000 glass <-> solid switches per 6 min, one per object.
+    if (solidBound)
+    {
+        const uint skey = 0x80000u | (((mkey * 0x9E3779B1u) ^ (Lods.Load(id * 80 + 4) * 0x85EBCA77u)) >> 13);  // as GlassScoreUpdate
+        const bool shapeThrough = ((SolidBits.Load((1u << 19) / 8u + 131072u + (1u << 19) / 8u + (skey >> 5) * 4u) >> (skey & 31u)) & 1u) != 0u;
+        const bool shapeSolid = ((SolidBits.Load((1u << 19) / 8u + (skey >> 5) * 4u) >> (skey & 31u)) & 1u) != 0u;
+        matSolid = !shapeThrough && (shapeSolid || matSolid);
+    }
     // 0.6.27: the material's verdict is taken once, when the copy enters the scene (LodPrev +20 bit 13 = taken, bit 14 = solid),
     // and only the copy's own score changes it after that. The 0.6.25 soak: copies not scored yet (far or off screen) all
     // followed their material's bit, so when it changed they switched together, e.g. 11 copies of material 162 34-312 m away
@@ -690,7 +851,12 @@ void main(uint3 tid : SV_DispatchThreadID)
         else
             matSolid = (st & 0x4000u) != 0u;
     }
-    const bool drawnSolid = recSolid || (matSolid && !knownSeeThrough);
+    // 0.41.7: not the huge ones (half-size 12 m and up) of a material that also has see-through copies. A cave's 28 m mist
+    // sheets (material 2979) met the rock at the sampled pixels, turned solid and back, and a puddle reflected them as a
+    // "building" that isn't there (owner).
+    const bool bigMixed = solidBound && k >= 12.0f &&
+        ((SolidBits.Load((1u << 19) / 8u + 131072u + (1u << 19) / 8u + (mkey >> 5) * 4u) >> (mkey & 31u)) & 1u) != 0u;
+    const bool drawnSolid = !bigMixed && (recSolid || (matSolid && !knownSeeThrough));
     // 0.5.134: an object the game doesn't draw (phantom bit) gets mask 0x10: no shadow, reflection or GI ray traces it,
     // only the sun pass's phantom detector (mask 0x11), which clears the bit once the game draws it again.
     // 0.5.153: UsePhantomBits 2 = only family 12 objects (never-drawn panes in front of the Jemison window, materials 10,
@@ -712,8 +878,24 @@ void main(uint3 tid : SV_DispatchThreadID)
     // coverage anywhere, they had scored "drawn solid" (mask 0x03): a big angular sun shadow around the player, lamp shadows,
     // and a dark patch in the polished floor's reflection. The detector already counted them (visible 0, blocking 30-40
     // samples per probe grid) but mode 2 couldn't take them out. A glass pane the game draws is met at its drawn depth.
-    const bool phantom = (UsePhantomBits == 1u || (UsePhantomBits == 2u && (fam12 || fam6 || terrain || hitGroup == 3u || glass))) && (hitGroup == 0u || hitGroup == 3u) && id < (1u << 19) &&
+    // 0.35.1: and big rigid objects (k >= 8: 28 m and up). The big lag (soak 22.30.56, test 1): leaving out ONE 32-55 m object
+    // (record 29767, mesh 4893, material 845, 16,956 triangles, camera 9 m from it) took the ray passes from 535 ms to 14 ms;
+    // the sweep probe saw it in front of what the game draws on 65-68 of 144 rays, in every sweep. In soak 21.35.05 the same:
+    // meshes 1428, 1373, 1420 (32 m, 10-17k triangles) were the "in front" hits and the slowdown group. An object the game
+    // doesn't draw but we trace as a solid 32 m shell around the camera costs every ray of every pass (all passes were 50-100x
+    // slower at once) and casts the big wrong shadows and light. The detector (every object is counted) now takes them out
+    // like the other never-drawn kinds; a big object the game draws is met at its drawn depth and stays.
+    const bool bigRigid = rigidRec && k >= 8.0f;
+    const bool phantom = (UsePhantomBits == 1u || (UsePhantomBits == 2u && (fam12 || fam6 || terrain || hitGroup == 3u || glass || bigRigid))) && (hitGroup == 0u || hitGroup == 3u) && id < (1u << 19) &&
                          ((PhantomBits.Load((id >> 5) * 4u) >> (id & 31u)) & 1u) != 0u;
+    if (phantom && (AlphaTest & 0x4000u) != 0u)
+        Counter.InterlockedAdd(kBigOff + 12u, 1u);  // 0.37.26: for the log (Blas.cpp)
+    // 0.37.25: indoors after a walk-in (0x4000): a voted-out run goes whole, rigid records only
+    if ((AlphaTest & 0x4000u) != 0u && id < (1u << 19) && (Instances.Load(id * 96 + 4) >> 24) == 0u && LeftoverRun(id))
+    {
+        Counter.InterlockedAdd(kBigOff + 12u, 0x10000u);
+        return;
+    }
     // 0.6.29: a giant block (not a ground tile or family 12) taken out this way gets mask 0x80 instead: GI, reflection and
     // lamp rays still skip it, but sun rays (mask 0x83) keep it as before 0.6.27. The 0.6.28 soak near (-710, 1690): sun
     // pops 425 in 20 s vs 55 in 10 s on 0.6.25 with the camera still; probes showed 128 m blocks (records 32485, 32525,
@@ -729,6 +911,9 @@ void main(uint3 tid : SV_DispatchThreadID)
     // (weapons, robot parts, and maybe the shots they spawn), at any distance.
     if ((AlphaTest & 128u) != 0u && (hitGroup == 2u || (hitGroup == 1u && !rigidRec)))
         return;
+    // 0.26.0: bit 9 (the slow-frame test): family 7 screens and holograms (mask 0x08, met by reflection and bounce rays).
+    if ((AlphaTest & 512u) != 0u && mask == 0x08u)
+        return;
     if ((AlphaTest & 256u) != 0u && rigidRec && hitGroup != 2u)
     {
         [loop] for (uint i = 0; i < SkinSlotCount; ++i)
@@ -738,14 +923,71 @@ void main(uint3 tid : SV_DispatchThreadID)
                 return;
         }
     }
+    // 0.33.0: the slowdown test: list suspects, then leave out what this step asks for.
+    {
+        const float camDist = length(t - PerSceneRows[0].xyz);
+        const bool bigNear = rigidRec && k >= 8.0f && camDist < 60.0f;
+        const bool inRange = id >= LeaveFrom && id < LeaveTo;
+        const bool sel = ((LeaveKinds & 32u) != 0u) ? (inRange && bigNear) : inRange;  // 0.34.3: bit 32 = only big objects in the range
+        if (bigNear)
+        {
+            Counter.InterlockedAdd(kBigOff, 1u);
+            Counter.InterlockedMin(kBigOff + 4u, id);
+            Counter.InterlockedMax(kBigOff + 8u, id);
+        }
+        // 0.37.0: the big-object list is always filled (the suspect list printed "0 objects" in every run since 0.33.0 while the
+        // always-on counter next to it worked); bit 16 (the records of the test's range) still replaces it while a test asks.
+        if (((LeaveKinds & 16u) == 0u && bigNear) || ((LeaveKinds & 16u) != 0u && sel))
+        {
+            uint n;
+            Counter.InterlockedAdd(kListOff, 1u, n);
+            if (n < kListMax)
+            {
+                const uint o = kListOff + 16u + n * 48u;
+                const uint md = (rigidRec ? jMesh : Lods.Load(id * 80 + 4)) * 52u;
+                const bool haveMesh = md / 52u < MeshCount;
+                Counter.Store4(o, uint4(id, md / 52u, Lods.Load(id * 80), haveMesh ? Meshes.Load(md + 32) : 0u));
+                Counter.Store4(o + 16u, uint4(haveMesh ? Meshes.Load(md + 44) : 0u, mask | (hitGroup << 8) | (flags << 16), asuint(k), asuint(camDist)));
+                Counter.Store4(o + 32u, uint4(asuint(t), rigidRec ? 0u : 1u));
+            }
+        }
+        if (sel && (LeaveKinds & 16u) == 0u)
+            return;
+        if ((LeaveKinds & 1u) != 0u && bigNear)
+            return;
+        if ((LeaveKinds & 2u) != 0u && rigidRec && (flags & kForceNonOpaque) != 0u && hitGroup == 0u)
+            return;
+        if ((LeaveKinds & 4u) != 0u && (mask == 0x04u || mask == 0x10u || mask == 0x40u || mask == 0x80u))
+            return;
+    }
     uint slot;
     Counter.InterlockedAdd(0, 1u, slot);
     if (slot >= Limit)
         return;  // over this frame's limit; the CPU raises it from the read-back count
+    // 0.37.18: list this record, with its whole 96 B as the game has it. 0.37.19: always while the soak monitor is on
+    // (bit 5), at the record's own compacted slot: 0.37.18's own flag and counter came back empty in game.
+    if ((AlphaTest & 32u) != 0u && slot < kDumpMax)
+    {
+        const uint d = kDumpOff + 16u + slot * 112u;
+        Counter.Store4(d, uint4(id, rigidRec ? jMesh : Lods.Load(id * 80 + 4), Lods.Load(id * 80), mask | (hitGroup << 8) |
+            ((AlphaTest & 0x2000u) != 0u ? GameBounds.Load(id * 32 + 12) << 16 : 0u)));  // 0.37.24: the game's bounds flags
+        [loop] for (uint w = 0u; w < 6u; ++w)
+            Counter.Store4(d + 16u + w * 16u, Instances.Load4(id * 96 + w * 16u));
+    }
+    // 0.41.4: glowing signs lie exactly on the floor or wall behind them ("BODY SCAN AHEAD" on a New Atlantis ramp), and
+    // reflection rays hit one or the other at random: flickering speckles. Our copy sits 2 cm toward the camera.
+    float3 tp = t;
+    if (litPanel)
+    {
+        const float3 toCam = PerSceneRows[0].xyz - t;
+        const float dc = length(toCam);
+        if (dc > 0.1f)
+            tp += toCam * (0.02f / dc);
+    }
     const uint o = slot * 64;
-    Out.Store4(o + 0, asuint(float4(r0 * k, t.x)));
-    Out.Store4(o + 16, asuint(float4(r1 * k, t.y)));
-    Out.Store4(o + 32, asuint(float4(r2 * k, t.z)));
+    Out.Store4(o + 0, asuint(float4(r0 * k, tp.x)));
+    Out.Store4(o + 16, asuint(float4(r1 * k, tp.y)));
+    Out.Store4(o + 32, asuint(float4(r2 * k, tp.z)));
     if (glass && !effect && !glowCard)
         Counter.InterlockedAdd(4, 1u);
     // 0.5.101: breakdown of what stays in (the 0.5.100 size cut left 265k of 269k on the Neon walkways). Distance from

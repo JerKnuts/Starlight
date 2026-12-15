@@ -3,6 +3,8 @@
 // AlphaSampler; and uint MaterialCount, VegMaterialCount, AlphaParamsCount in a cbuffer, plus
 // ByteAddressBuffer AlphaParams (table +28, 32 B entries) and ByteAddressBuffer IndexPool (the 4 GB geometry
 // pool, table +7, as a root SRV). Needs SM 6.6 (ResourceDescriptorHeap).
+// 0.6.145: every index that can differ between pixels goes through NonUniformResourceIndex (required on AMD; NVIDIA
+// happens to work without it).
 // ---- 0.1.23 alpha test (RT_FINDINGS.md "Alpha-tested materials") ----
 // Alpha = opacity texture (red channel) at the material-transformed UV, times the vertex colour channel
 // when the material asks for it; the surface is solid where alpha >= the material threshold (the same test
@@ -113,7 +115,7 @@ float AlphaValue(uint instance, uint prim, float2 bary, out AlphaMaterial m, out
         idx[k] = LoadU16(IndexPool, (firstIndex + prim * 3 + k) * 2);
     const float w[3] = { 1.0f - bary.x - bary.y, bary.x, bary.y };
 
-    ByteAddressBuffer uvBuf = ResourceDescriptorHeap[kBindlessBase + (uvHandle & 0x3FFFu)];
+    ByteAddressBuffer uvBuf = ResourceDescriptorHeap[NonUniformResourceIndex(kBindlessBase + (uvHandle & 0x3FFFu))];
     const uint uvBase = (uvHandle >> 6) & 0xFFFF00u;
     float2 uv = 0;
     [unroll] for (uint j = 0; j < 3; ++j)
@@ -129,7 +131,7 @@ float AlphaValue(uint instance, uint prim, float2 bary, out AlphaMaterial m, out
         const uint cHandle = Meshes.Load(meshB + 12);
         if ((cHandle & 0x3FFFu) >= 8)
         {
-            ByteAddressBuffer cBuf = ResourceDescriptorHeap[kBindlessBase + (cHandle & 0x3FFFu)];
+            ByteAddressBuffer cBuf = ResourceDescriptorHeap[NonUniformResourceIndex(kBindlessBase + (cHandle & 0x3FFFu))];
             const uint cBase = (cHandle >> 6) & 0xFFFF00u;
             const uint shift[4] = { 16, 8, 0, 24 };  // channel order used by the game's vertex shader
             const uint sh = shift[min(m.channel, 3u)];
@@ -144,7 +146,7 @@ float AlphaValue(uint instance, uint prim, float2 bary, out AlphaMaterial m, out
     float texAlpha = 1.0f;
     if (m.tex < 98304u)
     {
-        Texture2D<float4> opacity = ResourceDescriptorHeap[m.tex];
+        Texture2D<float4> opacity = ResourceDescriptorHeap[NonUniformResourceIndex(m.tex)];
         texAlpha = opacity.SampleLevel(AlphaSampler, uv, 0).r;
     }
 

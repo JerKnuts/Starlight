@@ -9,7 +9,8 @@ Read [HANDOFF.md](HANDOFF.md) first: it has the current state, paths, commands a
 ## Versioning (`A.B.C`)
 
 - `1.0.0` is the public launch. Until then the major number stays `0`.
-- Bump **B** (`0.B.0`) for a big step forward, such as finishing a phase in [docs/PLAN.md](docs/PLAN.md) or a major new capability. The beta has no fixed version: it ships when the owner says so (2026-12-05). Reset C to 0.
+- Bump **B** (`0.B.0`) for **every new feature** (owner, 2026-12-10): anything new a player or tester gets, including one that is off by default or a test tool such as the benchmark. Reset C to 0. The beta has no fixed version: it ships when the owner says so (2026-12-05).
+- Versions 0.6.0 to 0.6.154 were recounted as 0.24.12 (mapping in the CHANGELOG). Numbers like 0.6.x in older notes and code comments are the old ones.
 - Bump **C** (`0.B.C`) for **every** other update: fixes, diagnostics, tweaks, refactors. Every rebuild that changes behavior gets a new C.
 - Keep these in sync on every bump: `VERSION`, `set_version` in `xmake.lua`, the version heading in `README.md`, a new `CHANGELOG.md` entry, and the "Current state" in `HANDOFF.md`.
 - Always rebuild after a bump so the DLL's embedded version matches, then copy it to `C:\GTS\mods\Starfield RT (Dev)\SFSE\Plugins\`. Copy `dist\Starlight.ini` too when it changed. Only install while Starfield is closed.

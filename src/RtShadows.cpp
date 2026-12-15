@@ -47,6 +47,7 @@ namespace rt
         struct OldVis { ComPtr<ID3D12Resource> res; std::uint64_t tick, frame; };
         std::vector<OldVis> g_oldVisBuffers;
         std::atomic<bool>           g_softLive{ true };
+        std::atomic<bool>           g_sunReset{ false };  // 0.6.76: ResetSunMemory asked for a fresh phantom buffer and history
         std::once_flag              g_once;
         bool                        g_ready = false;
 
@@ -128,7 +129,7 @@ namespace rt
         // 0.1.25: 1536 bytes per sample (alpha candidates and material dumps; layout in RtProbe.hlsl).
         constexpr UINT   kGridX = 16, kGridY = 9;
         constexpr UINT   kProbeSamples = 1 + kGridX * kGridY;
-        constexpr UINT64 kSampleBytes = 1536;
+        constexpr UINT64 kSampleBytes = 2304;  // 0.37.0: was 1664 (+ the reflection ray layer); 0.6.80: was 1536 (+ the water layer, RtProbe.hlsl)
         constexpr UINT64 kProbeBytes = kProbeSamples * kSampleBytes;
         ComPtr<ID3D12RootSignature> g_probeSig;
         ComPtr<ID3D12PipelineState> g_probePso;
@@ -138,6 +139,12 @@ namespace rt
         std::atomic<bool>           g_probeRequested{ false };
         std::uint64_t               g_probePendingFrame = 0;  // 0 = nothing in flight
         soak::ProbeRequest          g_probeReq{};             // 0.5.205: what the probe in flight is for (user key or the soak monitor)
+
+        constexpr UINT   kWatchX = 48, kWatchY = 27, kWatchN = kWatchX * kWatchY, kWatchSlots = 8;
+        constexpr UINT64 kWatchBytes = kWatchN * 32ull;
+        constexpr std::uint64_t kWatchBlink = 30, kWatchHistory = 20;
+        ComPtr<ID3D12Resource> g_watchOut, g_watchReadback[kWatchSlots];
+        std::uint64_t          g_watchFrame[kWatchSlots]{};
 
         ComPtr<ID3D12Resource> MakeBuffer(ID3D12Device* device, D3D12_HEAP_TYPE type, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state)
         {
@@ -161,7 +168,7 @@ namespace rt
                 D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0 };  // depth at table +0
             D3D12_ROOT_PARAMETER1 p[13]{};
             p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-            p[0].Constants = { 2, 0, 12 };
+            p[0].Constants = { 2, 0, 16 };  // 0.6.70: + the sun pass settings
             auto descriptor = [](D3D12_ROOT_PARAMETER1& q, D3D12_ROOT_PARAMETER_TYPE type, UINT reg, UINT space) {
                 q.ParameterType = type;
                 q.Descriptor = { reg, space, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
@@ -204,6 +211,12 @@ namespace rt
             }
             g_probeOut = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             g_probeReadback = MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+            // 0.37.13: sun watch buffers (small; used only with the soak monitor on)
+            g_watchOut = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            for (auto& r : g_watchReadback) {
+                r = MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+                if (!r) g_watchOut.Reset();
+            }
             return g_probeOut && g_probeReadback;
         }
 
@@ -264,6 +277,22 @@ namespace rt
             } else {
                 REX::INFO("Starlight: PROBE primary ray missed the TLAS (visible surface not in the TLAS)");
             }
+            {
+                // 0.6.80: the water layer: what the RT water pass (mask 0x40) sees, and every object along the camera ray.
+                auto fam = [](std::uint32_t lod) { return std::format("family {}, material {}", lod & 0x1Fu, (lod >> 13) & 0x7FFFu); };
+                if (u(1536))
+                    REX::INFO("Starlight: PROBE water ray (mask 0x40): HIT water tile instance {} at {:.2f} m ({}); the surface is {:.2f} m away",
+                        u(1544), f(1540), fam(u(1548)), f(12));
+                else
+                    REX::INFO("Starlight: PROBE water ray (mask 0x40): no water tile on this line of sight (the RT water pass does nothing here)");
+                const std::uint32_t n = u(1552);
+                std::string list;
+                for (std::uint32_t i = 0; i < (std::min)(n, 8u); ++i) {
+                    const std::size_t c = 1556 + i * 12;
+                    list += std::format("{}{} at {:.2f} m ({})", i ? " | " : "", u(c), f(c + 4), fam(u(c + 8)));
+                }
+                REX::INFO("Starlight: PROBE everything on the camera ray up to 5 m past the surface ({} found): {}", n, list.empty() ? "nothing" : list);
+            }
             if (u(32)) {
                 if (VerboseLog()) WatchInstanceRecord(u(40));  // 0.5.172: watch this blocker in the TLAS build every frame
                 REX::INFO("Starlight: PROBE sun ray BLOCKED by instance {} (mesh {}, triangle {}) {:.2f} m from the surface, {} face, "
@@ -279,6 +308,19 @@ namespace rt
             if (u(1504))  // 0.5.141
                 REX::INFO("Starlight: PROBE   sun ray passes instance {} at {:.2f} m, masked out (mask 0x10: marked not drawn by the phantom detector, or a glowing card)",
                     u(1508), f(1512));
+            {  // 0.6.70: the sun pass's own answer at the screen centre (SunTrace.hlsli, as the pass traces it)
+                const std::uint32_t fl = u(688);
+                REX::INFO("Starlight: PROBE sun PASS at the centre: {}{}{}{} | start {} | blocker instance {} at {:.2f} m, {} face | start inside instance {}",
+                    (fl & 1u) ? "SHADOWED by" : "lit", (fl & 2u) ? " character-contact ray" : "", (fl & 4u) ? " contact ray" : "",
+                    (fl & 8u) ? " sun ray" : "", (fl & 32u) ? "on our surface" : "at the depth point",
+                    static_cast<std::int32_t>(u(692)), f(696), (fl & 16u) ? "front" : "back", static_cast<std::int32_t>(u(700)));
+                if (fl & 4u) {  // 0.6.71: what the contact ray hit
+                    const std::uint32_t cb = u(1528);
+                    REX::INFO("Starlight: PROBE   contact ray blocker: instance {} at {:.3f} m, {} face, hit group {}, {} | the pixel's own instance {}",
+                        static_cast<std::int32_t>(u(1520)), f(1524), (cb & 0x100u) ? "front" : "back", cb & 0xFFu,
+                        (cb & 0x200u) ? "alpha-tested (cutout passed)" : "opaque", static_cast<std::int32_t>(u(1532)));
+                }
+            }
             LogCandidates(d, "centre");
             if (u(552)) {
                 REX::INFO("Starlight: PROBE   UV fetch debug: inst {} prim {} mesh {} firstIndex {} (vertex count {}, position handle {:#x}) "
@@ -344,6 +386,37 @@ namespace rt
             }
             REX::INFO("Starlight: PROBE GRID {}x{}: {} surface samples, {} sun-blocked, {} primary misses, {} primary/depth mismatches ({} TLAS in front, {} TLAS behind), {} distinct instances",
                 kGridX, kGridY, surfaces, shadowed, primaryMiss, mismatch, inFront, behind, by.size());
+            {  // 0.6.70: the sun pass's answer over the grid
+                int passShadow = 0, passChar = 0, passContact = 0, passRay = 0;
+                std::map<std::uint32_t, int> by6;
+                std::map<std::uint32_t, int> byContact;  // 0.6.71
+                std::map<std::uint32_t, const std::uint8_t*> contactSample;
+                for (std::uint32_t i = 1; i <= kGridX * kGridY; ++i) {
+                    const std::uint8_t* s = d + static_cast<std::size_t>(i) * kSampleBytes;
+                    const std::uint32_t fl = Dw(s, 688);
+                    passShadow += fl & 1u;
+                    passChar += (fl >> 1) & 1u;
+                    passContact += (fl >> 2) & 1u;
+                    passRay += (fl >> 3) & 1u;
+                    if (fl & 8u) ++by6[Dw(s, 692)];
+                    if (fl & 4u) {
+                        ++byContact[Dw(s, 1520)];
+                        contactSample.emplace(Dw(s, 1520), s);
+                    }
+                }
+                std::string who;
+                for (const auto& [inst, n6] : by6)
+                    if (who.size() < 600) who += std::format(" {}x{}", static_cast<std::int32_t>(inst), n6);
+                REX::INFO("Starlight: PROBE GRID sun PASS: {} shadowed (character contact {}, contact {}, sun ray {}); sun-ray blockers:{}",
+                    passShadow, passChar, passContact, passRay, who);
+                for (const auto& [inst, nc] : byContact) {  // 0.6.71: contact-ray blockers, one line each with a sample
+                    const std::uint8_t* cs = contactSample[inst];
+                    const std::uint32_t cb = Dw(cs, 1528);
+                    REX::INFO("Starlight: PROBE GRID   contact blocker instance {} x{}: e.g. at {:.3f} m, {} face, hit group {}, {}, on pixel instance {} at world ({:.1f}, {:.1f}, {:.1f})",
+                        static_cast<std::int32_t>(inst), nc, Fl(cs, 1524), (cb & 0x100u) ? "front" : "back", cb & 0xFFu,
+                        (cb & 0x200u) ? "alpha-tested" : "opaque", static_cast<std::int32_t>(Dw(cs, 1532)), Fl(cs, 52), Fl(cs, 56), Fl(cs, 60));
+                }
+            }
             REX::INFO("Starlight: PROBE GRID alpha test: {} alpha-tested surfaces met, {} counted as solid", alphaSeen, alphaSolid);
             {
                 int total = 0;
@@ -395,12 +468,167 @@ namespace rt
             }
         }
 
+        // ---- 0.37.13: sun watch ----
+        // Owner: shadows still pop for a quarter of a second; a hotkey probe is always too late. With the soak monitor on,
+        // every frame traces the sun pass's answer on a 48 x 27 grid and logs a blocker (or a patch of shade) that appears
+        // from nothing and is gone again within kWatchBlink frames.
+        struct WatchHit { int count = 0; float t = 0, size = 0, dist = 0; std::uint32_t inst = 0, lod = 0, mesh = 0, kind = 0; };
+        struct WatchFrame { std::uint64_t frame = 0; int surfaces = 0, shadowed = 0; std::map<std::uint64_t, WatchHit> by; };
+        struct WatchSpike { std::uint64_t start = 0; WatchHit peak; };
+
+        std::string WatchDescribe(const WatchHit& h)
+        {
+            static const char* const kKind[] = { "sun ray", "contact ray", "character contact" };
+            return std::format("{} -> instance {} (mesh {}, family {}, material {}, ~{:.1f} m) hit at {:.2f} m from a surface {:.1f} m away",
+                kKind[h.kind], static_cast<std::int32_t>(h.inst), h.mesh, h.lod & 0x1Fu, (h.lod >> 13) & 0x7FFFu, h.size, h.t, h.dist);
+        }
+
+        void AnalyzeWatch(const std::uint8_t* d, std::uint64_t frame)
+        {
+            static std::vector<WatchFrame> history;
+            static std::map<std::uint64_t, WatchSpike> spikes;
+            static std::uint64_t shadeStart = 0;
+            static float shadeBase = 0, shadePeak = 0;
+            static std::string shadeWho;
+            static int lines = 0;
+            WatchFrame f;
+            f.frame = frame;
+            for (UINT i = 0; i < kWatchN; ++i) {
+                std::uint32_t v[8];
+                std::memcpy(v, d + i * 32u, 32);
+                if (v[7] != 0x57534E53u || std::bit_cast<float>(v[6]) <= 0.0f) continue;
+                ++f.surfaces;
+                if (!(v[0] & 1u)) continue;
+                ++f.shadowed;
+                const std::uint32_t kind = (v[0] & 8u) ? 0u : (v[0] & 4u) ? 1u : 2u;
+                const std::uint32_t inst = kind == 2u ? 0xFFFFFFFFu : v[1];
+                auto& h = f.by[(static_cast<std::uint64_t>(kind) << 32) | inst];
+                if (!h.count++) {
+                    h.inst = inst;
+                    h.kind = kind;
+                    h.t = std::bit_cast<float>(v[2]);
+                    h.lod = v[3];
+                    h.mesh = v[4];
+                    h.size = std::bit_cast<float>(v[5]);
+                    h.dist = std::bit_cast<float>(v[6]);
+                }
+            }
+            if (f.surfaces < 100) {  // menus, sky
+                history.clear();
+                spikes.clear();
+                shadeStart = 0;
+                return;
+            }
+            const float frac = static_cast<float>(f.shadowed) / f.surfaces;
+            if (history.size() >= kWatchHistory / 2 && lines < 600) {
+                // one blocker from nothing to at least 6 % of the screen
+                for (const auto& [key, h] : f.by) {
+                    if (h.count * 100 < f.surfaces * 6 || spikes.contains(key)) continue;
+                    const bool seen = std::any_of(history.begin(), history.end(), [&](const WatchFrame& p) {
+                        const auto it = p.by.find(key);
+                        return it != p.by.end() && it->second.count * 100 >= p.surfaces;
+                    });
+                    if (!seen) spikes[key] = { frame, h };
+                }
+                for (auto it = spikes.begin(); it != spikes.end();) {
+                    const auto now = f.by.find(it->first);
+                    const int count = now == f.by.end() ? 0 : now->second.count;
+                    if (count > it->second.peak.count) it->second.peak = now->second;
+                    if (count * 100 >= f.surfaces * 2 && frame - it->second.start <= kWatchBlink) { ++it; continue; }
+                    if (count * 100 < f.surfaces * 2) {
+                        ++lines;
+                        REX::INFO("Starlight: SUNWATCH blocker blinked: {} of {} points, frames {}-{}: {}",
+                            it->second.peak.count, f.surfaces, it->second.start, frame, WatchDescribe(it->second.peak));
+                    }
+                    it = spikes.erase(it);
+                }
+                // the shaded share of the screen jumps by 15 points and falls back
+                float high = 0;
+                for (const auto& p : history) high = (std::max)(high, static_cast<float>(p.shadowed) / p.surfaces);
+                if (!shadeStart && frac - high >= 0.15f) {
+                    shadeStart = frame;
+                    shadeBase = high;
+                    shadePeak = 0;
+                }
+                if (shadeStart) {
+                    if (frac > shadePeak) {
+                        shadePeak = frac;
+                        std::vector<WatchHit> top;
+                        for (const auto& [key, h] : f.by) top.push_back(h);
+                        std::sort(top.begin(), top.end(), [](const WatchHit& a, const WatchHit& b) { return a.count > b.count; });
+                        shadeWho.clear();
+                        for (std::size_t i = 0; i < (std::min)(top.size(), std::size_t(4)); ++i)
+                            shadeWho += std::format(" | {} points: {}", top[i].count, WatchDescribe(top[i]));
+                    }
+                    if (frac <= shadeBase + 0.05f) {
+                        ++lines;
+                        REX::INFO("Starlight: SUNWATCH shade blinked: {:.0f} % -> {:.0f} % of the screen, frames {}-{}{}",
+                            shadeBase * 100.0f, shadePeak * 100.0f, shadeStart, frame, shadeWho);
+                        shadeStart = 0;
+                    } else if (frame - shadeStart > kWatchBlink) {
+                        shadeStart = 0;
+                    }
+                }
+            }
+            history.push_back(std::move(f));
+            if (history.size() > kWatchHistory) history.erase(history.begin());
+        }
+
+        void RecordSunWatch(ID3D12Device* device, ID3D12GraphicsCommandList* list, const SunShadowInputs& in)
+        {
+            if (!soak::Enabled() || !g_probeReady || !g_watchOut) return;
+            static std::uint64_t last = 0;
+            if (in.frame == last) return;
+            last = in.frame;
+            const UINT slot = static_cast<UINT>(in.frame % kWatchSlots);
+            if (g_watchFrame[slot] && in.frame >= g_watchFrame[slot] + 5) {
+                void* p = nullptr;
+                const D3D12_RANGE range{ 0, kWatchBytes };
+                if (SUCCEEDED(g_watchReadback[slot]->Map(0, &range, &p)) && p) {
+                    AnalyzeWatch(static_cast<const std::uint8_t*>(p), g_watchFrame[slot]);
+                    const D3D12_RANGE none{ 0, 0 };
+                    g_watchReadback[slot]->Unmap(0, &none);
+                }
+            }
+            struct { UINT w, h, px, py; float biasBase, biasPerUnit; UINT gridX, gridY, materials, vegMaterials, params, pad; UINT softFlags; float depthScale, maxDist; UINT alphaFlags; } c{
+                in.width, in.height, 0, 0, g_settings.biasBase, g_settings.biasPerUnit, kWatchX, kWatchY,
+                in.materials && in.indexPool ? in.materialCount : 0u, in.vegMaterials && in.indexPool ? in.vegMaterialCount : 0u,
+                in.alphaParams ? in.alphaParamsCount : 0u, (RigidLod1() ? 1u : 0u) | 2u,
+                g_depthOrigin.load() ? (1u << 28) : 0u, (std::clamp)(g_settings.depthScale, 0.9f, 1.1f), g_settings.maxDistance,
+                1u | (RigidLod1() ? 512u : 0u) };
+            list->SetComputeRootSignature(g_probeSig.Get());
+            list->SetPipelineState(g_probePso.Get());
+            list->SetComputeRoot32BitConstants(0, 16, &c, 0);
+            list->SetComputeRootConstantBufferView(1, in.perScene);
+            list->SetComputeRootConstantBufferView(2, in.contactData);
+            list->SetComputeRootShaderResourceView(3, in.tlas);
+            list->SetComputeRootShaderResourceView(4, in.instances);
+            list->SetComputeRootShaderResourceView(5, in.lods);
+            list->SetComputeRootShaderResourceView(6, in.meshes);
+            list->SetComputeRootUnorderedAccessView(7, g_watchOut->GetGPUVirtualAddress());
+            list->SetComputeRootDescriptorTable(8, in.blurTable);
+            list->SetComputeRootShaderResourceView(9, in.materials ? in.materials : in.lods);
+            list->SetComputeRootShaderResourceView(10, in.vegMaterials ? in.vegMaterials : in.lods);
+            list->SetComputeRootShaderResourceView(11, in.alphaParams ? in.alphaParams : in.lods);
+            list->SetComputeRootShaderResourceView(12, in.indexPool ? in.indexPool : in.lods);
+            rt::DredMark(list, L"SFRT RtShadows sunWatch");
+            list->Dispatch((kWatchN + 63) / 64, 1, 1);
+            D3D12_RESOURCE_BARRIER b{};
+            b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            b.Transition = { g_watchOut.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE };
+            list->ResourceBarrier(1, &b);
+            list->CopyBufferRegion(g_watchReadback[slot].Get(), 0, g_watchOut.Get(), 0, kWatchBytes);
+            b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            b.Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+            list->ResourceBarrier(1, &b);
+            g_watchFrame[slot] = in.frame;
+        }
+
         void RecordProbe(ID3D12Device* device, ID3D12GraphicsCommandList* list, const SunShadowInputs& in)
         {
             // 0.5.205: the user's key first, then the soak monitor's requests (pops, sweeps, marks); one probe in flight at a time
             // (a user request now waits for the one in flight instead of being dropped).
             if (!g_probeRequested.load() && !soak::Enabled()) return;
-            if (g_probePendingFrame) return;
             if (!in.instances || !in.lods || !in.meshes) {
                 if (g_probeRequested.exchange(false))
                     REX::WARN("Starlight: probe skipped: scene record buffers not resolved this frame");
@@ -408,19 +636,23 @@ namespace rt
             }
             std::call_once(g_probeOnce, [device] { g_probeReady = CreateProbe(device); });
             if (!g_probeReady) return;
+            RecordSunWatch(device, list, in);  // 0.37.13
+            if (g_probePendingFrame) return;
             soak::ProbeRequest req{};
             if (g_probeRequested.exchange(false)) req = { 0.5f, 0.5f, soak::kProbeUser, 0 };
             else if (!soak::TakeProbeRequest(req)) return;
             g_probeReq = req;
             const UINT px = (std::min)(static_cast<UINT>(std::clamp(req.u, 0.0f, 1.0f) * in.width), in.width ? in.width - 1 : 0u);
             const UINT py = (std::min)(static_cast<UINT>(std::clamp(req.v, 0.0f, 1.0f) * in.height), in.height ? in.height - 1 : 0u);
-            struct { UINT w, h, px, py; float biasBase, biasPerUnit; UINT gridX, gridY, materials, vegMaterials, params, pad; } c{
+            struct { UINT w, h, px, py; float biasBase, biasPerUnit; UINT gridX, gridY, materials, vegMaterials, params, pad; UINT softFlags; float depthScale, maxDist; UINT alphaFlags; } c{
                 in.width, in.height, px, py, g_settings.biasBase, g_settings.biasPerUnit, kGridX, kGridY,
                 in.materials && in.indexPool ? in.materialCount : 0u, in.vegMaterials && in.indexPool ? in.vegMaterialCount : 0u,
-                in.alphaParams ? in.alphaParamsCount : 0u, RigidLod1() ? 1u : 0u };  // 0.5.184: ProbeFlags
+                in.alphaParams ? in.alphaParamsCount : 0u, RigidLod1() ? 1u : 0u,  // 0.5.184: ProbeFlags
+                g_depthOrigin.load() ? (1u << 28) : 0u, (std::clamp)(g_settings.depthScale, 0.9f, 1.1f), g_settings.maxDistance,
+                1u | (RigidLod1() ? 512u : 0u) };  // 0.6.70
             list->SetComputeRootSignature(g_probeSig.Get());
             list->SetPipelineState(g_probePso.Get());
-            list->SetComputeRoot32BitConstants(0, 12, &c, 0);
+            list->SetComputeRoot32BitConstants(0, 16, &c, 0);
             list->SetComputeRootConstantBufferView(1, in.perScene);
             list->SetComputeRootConstantBufferView(2, in.contactData);
             list->SetComputeRootShaderResourceView(3, in.tlas);
@@ -737,6 +969,12 @@ namespace rt
     const char* RecordSunShadows(ID3D12Device* device, ID3D12GraphicsCommandList* list, const SunShadowInputs& in)
     {
         PollProbe(in.frame);
+        // 0.41.10: free replaced buffers every frame. They were only swept when the visibility buffer grew, so every load's
+        // fresh phantom and history buffers stayed for the whole session (~1 GB after 35 loads).
+        if (!g_oldVisBuffers.empty()) {
+            const std::uint64_t now = GetTickCount64();
+            std::erase_if(g_oldVisBuffers, [now](const auto& o) { return now - o.tick > 3000 && FrameDone(o.frame); });
+        }
         const int mode = g_liveMode.load() < 0 ? g_settings.mode : g_liveMode.load();
         if (!in.tlas) return "skipped: no TLAS yet";
         if (!in.perScene || !in.contactData) {
@@ -860,6 +1098,17 @@ namespace rt
         list->SetComputeRootShaderResourceView(9, in.alphaParams ? in.alphaParams : in.tlas);
         list->SetComputeRootShaderResourceView(10, in.indexPool ? in.indexPool : in.tlas);
         list->SetComputeRootUnorderedAccessView(11, g_visBuffer->GetGPUVirtualAddress());
+        // 0.6.76: scene reset (load): the phantom bits and counts are per record, and records are reused after a load, so
+        // objects in the new area inherited "the game doesn't draw this" from old ones (sun shadows missing or popping).
+        // Retired like a resized buffer (freed once the GPU is done); a new committed buffer starts zeroed.
+        if (g_sunReset.exchange(false)) {
+            const std::uint64_t now = GetTickCount64();
+            if (g_phantom) g_oldVisBuffers.push_back(OldVis{ std::move(g_phantom), now, LatestRecordedFrame() });
+            if (g_sunHist) g_oldVisBuffers.push_back(OldVis{ std::move(g_sunHist), now, LatestRecordedFrame() });
+            g_sunHistBytes = 0;
+            g_sunHistFrame = ~0ull;
+            REX::INFO("Starlight: [reset] sun pass: phantom memory and shadow history started over");
+        }
         // 0.5.134: phantom detector buffer (bits + counts), always a UAV; alphaFlags bit 8 = bound.
         if (!g_phantom) {
             D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
@@ -907,6 +1156,7 @@ namespace rt
 namespace rt
 {
     // 0.5.134: see the phantom detector (RtSunShadow.hlsl). 0 when off or not created yet.
+    void ResetSunMemory() { g_sunReset = true; }
     D3D12_GPU_VIRTUAL_ADDRESS PhantomBits() { return g_phantom && g_settings.phantomDetect ? g_phantom->GetGPUVirtualAddress() : 0; }
     unsigned PhantomMode() { return g_phantom && g_settings.phantomDetect ? static_cast<unsigned>(g_settings.phantomDetect) : 0u; }
 }
