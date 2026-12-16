@@ -3,10 +3,127 @@
 The page a new developer or AI assistant reads first. **Keep it short and current:** replace "Current state" with every
 version bump (AGENTS.md); older notes go to [docs/HISTORY.md](docs/HISTORY.md), per-version detail to [CHANGELOG.md](CHANGELOG.md).
 
-_Last updated: 2026-12-14, version 0.42.8._
+_Last updated: 2026-12-15, version 0.44.5._
 
-## Current state (0.42.8)
+## Current state (0.44.5)
 
+- **BETA ON NEXUS: Friday 2026-12-18, early evening. FEATURE FREEZE Wednesday 2026-12-16** (owner, 2026-12-15). After the freeze: fixes only, Nexus text, release zip (no dev keys except F8, no soak monitor, quiet log), benchmark numbers (the 0.44.4 trace-scale change made Low-High slower: the quality hint's fps is stale), owner's one-hour soak on Thursday. Plan: docs/PLAN.md "Beta release checklist".
+
+- 0.44.5 (installed): TLAS first allocation 393216 (Blas.cpp kFirstTlasCapacity) for the Ebbside load crash (grew 262144 -> 393216 mid-load, then device hung). Owner confirmed: Ebbside loads (closed in OPEN ISSUES). Reflections steady on all levels confirmed by the owner (0.44.4).
+
+- 0.44.4 (built): reflection trace scale 1 (a ray per pixel) on Low / Medium / High as on Ultra (kScale in ApplyQuality). Costs a few ms there; re-run the benchmark for the new fps and update the quality hint in starlight.json.
+
+- 0.44.3 (built): quality changes no longer reset Reflection Amount Maximum (AdjustReflectionGloss/Strength clamps widened to the menu's 0.03..1 / 0.5..10).
+
+- 0.44.2 (built): benchmark has a "Glass refraction off" step and baselines on Normal reflections (steps: Low, Maximum; Medium = the first picture); water step needs a view with water. rt::GlassRefractionMode() added. Unverified in game.
+
+- 0.44.1 (built): settings page hints carry "Performance impact: High / Medium / Low" per option (numbers from the benchmark runs 2-10 in this file; recompute them from new benchmark runs if the cost changes).
+
+- 0.44.0 (built): OSF Settings "Glass Refraction" On/Off (key glassRefraction, live via rt::SetGlassRefraction; main.cpp "0.44.0"). Owner test pending; no preview pictures; Gameplay Options fallback has none.
+
+- 0.43.21 (built): same behaviour as 0.43.20 (glint cap back on). The water shadows that slide with the crosshair are PARKED by the owner: see OPEN ISSUES "WATER SHADOWS SLIDE WITH THE CROSSHAIR" for what was tried.
+
+- 0.43.20 (built): the water glint cap now only brings pixels above 0.1 down to 0.1, in the glint zone (no more 8% darkening of every shadowed pixel). 0.43.19 (cap on all water) made it worse and is undone. Unknown still: why Numpad 0 / 4 remove ALL water shadows; open question for the next probe/clip.
+
+- 0.43.19 (built): water shadows no longer limited to the glint zone: the water pass's sun ray runs on all water, shadowed = x0.3 (glint zone fades to the old cap). Includes 0.43.18. Owner test pending. Water shadows come ONLY from this block (the sun pass leaves water pixels lit).
+
+- 0.43.18 (built): water reflection ray steps past hits within 1 m of the camera (the gun's reflection, which followed the crosshair). Same rule is NOT yet in the main reflection / glass / GI rays.
+
+- 0.43.17 (built): the main sun pass ignores hits within 1 m of the camera (the gun's shadow on the seabed under water). If walls beside the camera lose shadows, lower the 1.0.
+
+- 0.43.16 (built): Reflection Amount = Low (0.5 / 1.5) / Normal (0.2 / 3.0, default, the old Maximum) / Maximum (0.06 / 8.0 and the roughness
+  fade widened in LoadSurface "0.43.16"). New ini keys fReflectionNormal*; clamps widened in SetReflectionLook. Settings pictures not rebuilt.
+
+- 0.43.15 (built): water glint cap ignores blockers within 1 m of the camera (the black shape that followed the crosshair). 0.43.14 result: owner
+  says the weapon and the boxes are gone; the player-part count was 87-88 then (it read 0 earlier on the same day).
+
+- 0.43.14 (built): water glint cap no longer reads neighbouring pixels (race = flickering boxes). Open: gun shapes in the water.
+
+- 0.43.13 (built): water glint cap faded and made robust (RtReflectDebug.hlsl near "0.37.28"); the Seaweed Farm circle came from here, not from
+  the sun pass (Numpad 0/4 removed it, Numpad 3 did not). 0.43.12 and 0.43.11 sun-pass rules stay but were not the cause. Unverified.
+
+- 0.43.12 (built): sun pass writes "lit" for pixels whose surface is missing from the ray scene with a water tile in front (RtSunShadow.hlsl).
+  0.43.11's close-front-face pass did not stop the Seaweed Farm squares (probes 20:41: blockers differ per frame).
+
+- 0.43.11 (built): sun rays whose start has no surface in the ray scene pass front faces under 0.25 m (SunTrace.hlsli `g_startMissing`,
+  TraceSun pass rule). For the Seaweed Farm underwater slab (OPEN ISSUES "UNDERWATER SUN SHADOW"). Unverified in game.
+
+- 0.43.10 (built): family 7 / material 181 floor x2.0, family 0 / material 99 stays x1.5 (LoadSurface, "0.43.10").
+
+- 0.43.9 (built): floor boost x1.5 for family 0 / material 99 and family 7 / material 181 (LoadSurface, "0.43.9"). Next floors: add to
+  the same test. 0.43.8 ran clean on launch (no "pipeline unavailable"), owner: "even better".
+
+- 0.43.8 (built, not installed): material 99 (family 0) dark floors get reflection weight x1.25 in LoadSurface (RtReflectDebug.hlsl,
+  "0.43.8"). Owner request from the 19:56 probe. Shader changed: watch the first launch for "pipeline unavailable".
+
+- 0.43.7 (built, installed if Starfield was closed): benchmark nudge direction alternates (main.cpp g_nudgeDir) against the
+  view drift seen in run 9. Unverified: do a benchmark and read the logged max turn.
+
+- 0.43.6 (installed): the OSF pictures carry "about N fps (+/-gain)" captions from the ten-place benchmark averages (make_previews.py). Not yet seen in game.
+- 0.43.5 (installed): documentation and pictures only. Ten-place averages (RT off 108, Low 66, Medium 54, High 47, Ultra 41,
+  Insane 15 fps; effects at Ultra: RT lamps +10 fps when off, reflections +10, bounce +9, glass +4, RR +3, sun +1, water 0) are in
+  the settings hints, ini comment and Nexus text. OSF pictures rebuilt from the runs (`tools/make_previews.py`, PLAN table).
+  `tools/make_charts.py` writes the ten Nexus charts; "Nexus Images" holds those plus before/after pictures per place.
+  Default quality left at Ultra. Not in git (owner decides).
+- 0.43.4 (installed): benchmark step 1 waits for 4 s of calm (no frame over 60 ms, no loading), at most 45 s; log lines
+  "[bench] the game ran calmly after N s". Unverified in game.
+- Benchmark run 10: **Jemison Mercantile** (New Atlantis shop, night; "... 00.54.08 - Run 10 Jemison Mercantile"), 2560x1440, FG off.
+  fps: RT off 93; Low 60, Medium 48, High 42.7, Ultra 34.6 first / 36.1 last, Insane 10.75 (bounce 67 ms). Without: reflections 44,
+  bounce 43, lamps 41.5, glass 38, sun 37.4, RR 36.3, water none. All 16 shots aligned, view still (0.7 degrees). Soak
+  "Soak 2026-12-15 00.52.38": one 19 s slow stretch at the Insane step (85 ms), no device removal; a few EXPLODED copies of
+  characters 0.5 m away (known).
+- Benchmark run 9: **The Lodge** (indoors library with a glass orb; "... 00.47.13 - Run 9 The Lodge"), 2560x1440, FG off.
+  fps: RT off 123; Low 61, Medium 48, High 40.5, Ultra 34.9 first / 35.4 last, Insane 10 (bounce 75 ms). Without: reflections 44,
+  bounce 45, lamps 50.4 (RT lamps cost 8 ms here), glass 38, RR 38, sun none (indoors), water none. Soak report
+  "Soak 2026-12-15 00.45.15": one slow stretch of 20 s at the Insane step (93 ms), expected. DRIFT: the view slowly turned
+  2.4 degrees (limit 3): shots 1-7 sit 35 px off the end shot, 8-9 17 px, the rest 0. The nudge-and-back does not return exactly.
+- Benchmark run 8: **New Atlantis UC** (night, landing pad area; "... 00.39.16 - Run 8 New Atlantis UC"), 2560x1440, FG off.
+  fps: RT off 98.6; Low 72, Medium 59, High 52, Ultra 45.9 first / 45.0 last, Insane 18 (bounce 33 ms). Without: reflections 58,
+  bounce 55, lamps 51, glass 50.4, RR 50.5, sun 47.9, water none. No slow stretch, no crash. Soak report: run
+  "Soak 2026-12-15 00.37.05" (make it with py -3 tools/soak_report.py "<log>" when the newest log is a new session).
+- Benchmark run 7: **The Eye Tube** (glass tunnel in space, "... 00.32.00 - Run 7 The Eye Tube"), 2560x1440, FG off. fps:
+  RT off 123.5; Low 82.6, Medium 66, High 61, Ultra 57.6 first / 57.1 last, Insane 31 (bounce 15 ms). Without: reflections 71,
+  bounce 65, lamps 64, glass 65.5, RR 64 (RT ms unchanged: the gain is the DLSS-RR denoiser), sun 61, water none.
+  FINDING: with RT lamps on the tunnel floor is dark grey; with RT off or RT lamps off it is bright white (the game's look).
+  Lamp shadow rays are probably blocked by the glass tube / rings. Not looked into.
+- Benchmark run 6: **Seaweed Farm** (outdoors, dusk, water; "... 00.19.55 - Run 6 Seaweed Farm"), 2560x1440, FG off. fps:
+  RT off 96; Low 65, Medium 55, High 49.5, Ultra 43.5 first / 43.3 last, Insane 18 (bounce 32 ms). Without: reflections 53,
+  bounce 51, lamps 51, glass 47, RR 46.7, sun 44.6, water none. No slow stretch, 2 CHAR lines.
+- Benchmark run 5: **Akila The Rock** (bar, "... 00.08.18 - Run 5 Akila The Rock"), 2560x1440, FG off. fps: RT off 107;
+  Low 52, Medium 42, High 36, Ultra 31.0 first / 30.4 last, Insane 9.8 (bounce 71 ms). RT lamps cost 10.6 ms (off: 46 fps),
+  reflections off 38, bounce off 38, glass 32, RR 32.5, sun 0 ms (indoors).
+- Benchmark run 4: **Akila** (night, outdoors; "... 23.57.52 - Run 4 Akila"), 2560x1440, FG off, step 1 waited 8.0 s
+  (calm at once). fps: RT off 83; Low 52, Medium 45, High 39, Ultra 34.05 first / 33.85 last, Insane 10.5 (bounce 69 ms).
+  Ultra without reflections 42, bounce 43, lamps 41, glass 35.5, RR 36, sun 34.9 (sun 1.0 ms), water none.
+  Ebbside is skipped (load crash, see OPEN ISSUES).
+- Benchmark run 3: **Ryujin Lobby** ("... 23.41.01 - Run 3 Ryujin Lobby"), 2560x1440, FG off. fps: RT off 134; Low 86,
+  Medium 69, High 58, Ultra 48.7 first / 53.0 last (the first step began ~1 min after the load: GI 50 ms spike and a
+  197 ms frame at 23:41:06; noise about +-3 fps), Insane 19 (bounce 33 ms). Idea: make step 1 wait until the scene has
+  settled (rt::SceneSettling) before measuring.
+- Benchmark run 2: **Neon walkway** ("... 23.33.07 - Run 2 Neon walkway"), 2560x1440, FG off. fps: RT off 119; Low 66,
+  Medium 53, High 44.5, Ultra 38.1/38.3, Insane 9.5 (bounce 82.7 ms); Ultra without bounce 50, reflections 48, lamps 48,
+  glass 40, RR 41; sun and water no change. During it the soak log has ~40 CHAR EXPLODED lines, mostly one instance
+  (12433, slot 29, 0.6 m from the camera): not looked into.
+- Benchmark run 1 (owner): **Astral Lounge**, "Bench 2026-12-14 23.23.48 - Run 1 Astral Lounge", 2560x1440, FG off.
+  fps: RT off 106; Low 59, Medium 50, High 43, Ultra 37-39, Insane 14; Ultra without reflections 46, bounce 47,
+  RT lamps 54, glass 41, RR 41, sun 38, water 38. The game names no place here, so the pictures were renamed by hand.
+  The earlier "Lab" run is not one of the numbered runs (the owner moved in it).
+- 0.43.3: pictures named "<place> - <setting>.jpg"; moving > 0.3 or turning > 3 degrees cancels (needs the soak monitor;
+  unverified in game).
+- First 0.43.2 run ("Bench 2026-12-14 23.10.53", a lab, renamed by hand "Lab - ..."): HUD gone, weapon holstered, idle
+  camera off, FG off confirmed. RT off 115 fps, Ultra 40, High 47, Medium 54, Low 69, Insane 11 (bounce 71.6 ms against
+  4.1 on Ultra; the settings hint says Insane is half of Ultra). Output was 2560x1409, not 1440 (window title bar).
+- Benchmark setup (owner, 2026-12-14): 2560x1440 full screen with the Windows display at 2560x1440 (a window gave 2560x1409), Frame
+  Generation off. Set in the MO2 profile
+  "RT Clean" StarfieldPrefs.ini (backup StarfieldPrefs.ini.ultrawide-backup: restore it when the benchmarks are done).
+  uiFrameGenerationTech=0 = off is assumed: check info.txt of the first run.
+- 0.43.2 (installed): benchmark re-hides the HUD menus each step and keeps Starlight's own messages quiet.
+- 0.43.1 (installed): benchmark steps 5 s settle + 10 s measure (~4 min, 16 steps, last repeats the first).
+- 0.43.0 (installed 2026-12-14; 0.42.8 DLL saved as scratchpad Starlight_0428.dll): quick benchmark (main.cpp namespace bench). Alt+Numpad 4 (dev) or iBenchmarkKey.
+  UNVERIFIED in game: HUD hide via UIMessageQueue ("HUDMenu", "HUDMessagesMenu"; log "[bench] HUD menu closed / STILL
+  OPEN") and holster via Actor::DrawWeaponMagicHands(false), vtable index from CommonLibSF (crash risk at run start;
+  fallback the saved 0.42.8). Owner restarts the game between places. Pictures feed tools/make_previews.py: point
+  its run names at the new Bench folders (water_on/off now exists too, not in its PLAN yet).
 - 0.42.8 (installed 2026-12-14; 0.42.7 DLL saved as scratchpad Starlight_0427.dll): from the run read of soak 21.27.01 (0.42.7, 9.6 min, 8 loads, research station: no
   device removal, no slow stretches, no W/E lines, mirrors confirmed). Skin candidate list 2048 -> 4096; soak no longer
   learns a negative character size. NOT exercised in that run: 0.42.4, 0.42.5, 0.42.6 (no ship, space or desert).

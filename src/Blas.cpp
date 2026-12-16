@@ -1813,7 +1813,10 @@ namespace rt
                 // 0.5.124: 262144 (about 120 MB). Both 0.5.122/0.5.123 Frame Generation hangs came 4-5 s after the TLAS
                 // buffers grew 131072 -> 196608 in play (one when a menu opened, one 11 s after a menu closed): the active
                 // count plus 25% headroom crossed 131072. Allocating enough up front keeps that swap out of play.
-                constexpr std::uint64_t kFirstTlasCapacity = 262144;
+                // 0.44.5: 393216 (about 156 MB). Ebbside's load asks for 310272 instances (244907 active; a normal scene is ~62000),
+                // which grew the buffers 262144 -> 393216 in the middle of the load, and the GPU hung in "SFRT Blas tlas" a moment
+                // later (21:57:08 -> 21:57:11, the same as 2026-12-14 try 2). Allocating that much up front keeps the swap out of the load.
+                constexpr std::uint64_t kFirstTlasCapacity = 393216;
                 const std::uint64_t grown = (std::max<std::uint64_t>)((std::max<std::uint64_t>)(instances, std::uint64_t(g_tlas.capacity) * 3 / 2),
                     g_tlas.capacity ? 0 : kFirstTlasCapacity);
                 const std::uint64_t cap = (std::max<std::uint64_t>)(static_cast<std::uint64_t>((std::max)(g_settings.tlasMaxInstances, 1024)), instances);

@@ -12,6 +12,8 @@ there (even off screen), and light bounces off coloured surfaces into the room a
 This is an EXPERIMENTAL BETA. Expect rough edges and a heavy load on your graphics card. Press F8 at any
 time to switch ray tracing off and compare with the vanilla look.
 
+Tested on NVIDIA only. AMD cards should work but are untested.
+
 Not recommended for long play sessions yet. The longer you play, the more things can get finicky, wonky or just
 plain messed up. If that starts to happen, restart the game.
 
@@ -37,7 +39,7 @@ Image quality and control
 - DLSS Ray Reconstruction (NVIDIA RTX) cleans up the ray-traced image, with Frame Generation support.
 - Four quality levels, Low to Ultra, plus an Insane level in the ini for screenshots.
 - Every effect can be switched on or off on its own, from a menu or with a hotkey (Numpad 0-5, NumLock on).
-- A reflection amount setting: Less, Medium or Maximum.
+- A reflection amount setting: Low, Normal or Maximum.
 - F8 switches all of it off and back on, live.
 - An on-screen warning tells you if your graphics card or your Streamline files are not up to it.
 
@@ -48,8 +50,9 @@ Required
 - Starfield 1.16.244 (Steam). On any other version Starlight stays off.
 - Starfield Script Extender (SFSE) for 1.16.244.
 - Address Library for SFSE Plugins.
-- A graphics card with hardware ray tracing: NVIDIA RTX 20 series or newer (40 / 50 series recommended). AMD RX 6000
-or newer should work but hasn't been tested.
+- A graphics card with hardware ray tracing:
+  - NVIDIA: RTX 20 series or newer (40 / 50 series recommended). Everything works, including DLSS Ray Reconstruction.
+  - AMD: RX 6000 or newer. Untested. DLSS Ray Reconstruction and its Streamline files are NVIDIA only, so skip those steps. The frame rates below are from an NVIDIA card. If you try it, please send your log.
 Recommended
 - OSF Settings 1.3.0 or newer: an in-game Starlight menu with preview pictures.
 - For NVIDIA cards, DLSS Ray Reconstruction: the NVIDIA Streamline 2.14.16 files, from
@@ -59,12 +62,15 @@ without them.
 
 PERFORMANCE
 
-Average of five places on an RTX 5080 at 2560x1440, DLSS Quality, Frame Generation off:
-- Ray tracing off: about 93 fps
-- Low: about 60 fps
-- Medium: about 55 fps
+Average of ten places on an RTX 5080 at 2560x1440, DLSS Quality, Frame Generation off:
+- Ray tracing off: about 108 fps
+- Low: about 66 fps
+- Medium: about 54 fps
 - High: about 47 fps
-- Ultra: about 40 fps
+- Ultra: about 41 fps (31 in the slowest place, 57 in the fastest)
+- Insane (ini only, for screenshots): about 15 fps
+At Ultra, RT lamps, reflections and bounce lighting cost about 10 fps each, glass reflections and Ray Reconstruction
+about 3 to 4, sun shadows about 1, water reflections almost nothing.
 Crowded cities run lower and interiors higher. Your results will depend on your card and resolution.
 
 ==================================================================================================
@@ -120,7 +126,7 @@ your game. When OSF Settings is installed, these are ignored.
 The settings
 - Ray Tracing: On / Off (the same as F8).
 - Ray Tracing Quality: Low / Medium / High / Ultra (starts at Ultra). Low has no ray-traced glass.
-- Reflection Amount: Less / Medium / Maximum.
+- Reflection Amount: Low / Normal / Maximum.
 - An On / Off switch for each effect.
 Advanced settings are in Starlight.ini (Data\SFSE\Plugins), each explained in the file.
 

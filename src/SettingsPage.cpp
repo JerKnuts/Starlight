@@ -30,6 +30,7 @@ namespace rt::osf
                 return;
             }
             for (int e = 0; e < 7; ++e) g_client.GetBool(kMod, kEffectKey[e], &v.effect[e]);
+            g_client.GetBool(kMod, "glassRefraction", &v.glassRefraction);  // 0.44.0
             char text[32]{};
             std::uint32_t required = 0;
             if (g_client.GetEnum(kMod, "quality", text, sizeof(text), &required) == Status::Ok) {

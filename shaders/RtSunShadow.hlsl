@@ -301,6 +301,29 @@ void main(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
+    // 0.43.12: a surface missing from the ray scene under a water tile (seabed seen through water, Abbas Seaweed Farm): the
+    // sun ray's blockers there change every frame (instances 27363 / 62807 / 60064, a different mesh at the same spot in
+    // each probe, 0.43.11 probes 20:41), which flickered in squares. Under water the sun is lit, not traced.
+    if (g_startMissing)
+    {
+        RayDesc wr;
+        wr.Origin = PerSceneRows[0].xyz;
+        wr.Direction = posRel / viewDist;
+        wr.TMin = 0.05f;
+        wr.TMax = max(viewDist - 0.1f, 0.06f);
+        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> wq;
+        wq.TraceRayInline(Scene, RAY_FLAG_NONE, 0x40u, wr);
+        wq.Proceed();
+        if (wq.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+        {
+            if (soft)
+                StoreVis(q, lowSize.x, 1.0f, 0.0f, viewDist);
+            else
+                Mask[p] = SunOut(Mask[p], 1.0f);
+            return;
+        }
+    }
+
     // 0.5.242: contact shadow at characters' feet (see CharContactShadow), not on the characters themselves.
     // 0.6.19: from the depth point x DepthScale (on our copy, not ~1% inside it)
     const bool charContact = !g_pixelOnChar && (CharContactShadow(PerSceneRows[0].xyz + posRel * DepthScale, toSun, viewDist) ||

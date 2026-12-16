@@ -2,6 +2,250 @@
 
 Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other update bumps the last number.
 
+## 0.44.5 - 2026-12-15
+
+**Ebbside load crash: the TLAS buffers are big enough from the start (trial).** Owner (0.44.4): Ebbside crashed again. The log: the load
+asks for 310272 instances (244907 active; a normal scene is about 62000), the TLAS buffers are reallocated 262144 -> 393216 in the middle
+of the load, and 3 seconds later the GPU hangs in "SFRT Blas tlas #6" (device removed 0x887a0006, page fault at VA 0, Frame
+Generation's pacer list unfinished). 2026-12-14's second try died the same way. A buffer swap during a load (while the old set is still
+in use) is what 0.5.124 already removed for the 131072 -> 196608 case. The first allocation is now 393216 instances (about 156 MB of
+video memory, was about 120 MB) so Ebbside's count fits without a swap. Check: walk into Ebbside. If it still crashes, send the log:
+a "TLAS buffers for" line during the load would mean the size is not the cause.
+
+## 0.44.4 - 2026-12-15
+
+**Steady reflections on every quality level** (owner: "on Low, Medium and High all the reflections are very noisy. Ultra is fine").
+The only reflection difference between Ultra and the three levels below it was how many rays they trace: Low, Medium and High traced one
+ray per 2x2 pixels and filled the rest in, Ultra one per pixel (0.5.89 moved Ultra to 1 ray per pixel for exactly this noise). Every level
+now traces one ray per pixel. Cost: reflections get a few ms slower on Low to High (0.6.121 measured about 4 ms on High), so those
+levels' fps are lower than the hint's numbers; the next benchmark will give the new ones. Low, Medium and High still differ in ray
+length, scene range, shadows in reflections (High up) and the other effects. Check: Low, Medium and High on a floor or window, standing
+still and moving: the reflections should be as calm as Ultra's. If one still shimmers, tell me which level and where.
+
+## 0.44.3 - 2026-12-15
+
+**Changing the quality level dropped Reflection Amount Maximum back to Normal (owner: "it seems to disregard my reflection amount").**
+A quality change rebuilds the reflection settings and reads the live gloss and strength back through a function that still clamped them
+to the old limits (gloss 0.2..1, strength 0.5..3). Maximum (gloss 0.06, strength 8) came back as 0.2 / 3, which is Normal. The limits
+are now 0.03..1 and 0.5..10 (the same as the menu's). Low and Normal were never affected. Check: set Reflection Amount Maximum,
+change the quality level up and down: the reflections stay as strong as before the change. The live keys (Ctrl+Numpad + - * /) also reach the wider range now.
+
+## 0.44.2 - 2026-12-15
+
+**Benchmark: a Glass Refraction step, and the reflection steps follow the new Low / Normal / Maximum.** (Owner's request: water and
+refraction steps.)
+- New step **"Glass refraction off"** (after Glass reflections): the fps without the shift behind glass, so its cost is measured on its own.
+  The benchmark puts the player's refraction setting back at the end.
+- **Water** already had a step ("Water reflections off"). Earlier runs showed no change because none of the places had water in
+  view: run the benchmark standing at a pond or lake (for example Abbas Seaweed Farm, looking at the water) to measure it.
+- The benchmark's baseline is now **Normal** reflections (the look the old Maximum had, so new results compare with the old ones). New
+  steps: Reflection amount Low and **Maximum** (the new, much heavier look). The settings picture for Normal is the first step's.
+  The step count grows by one (about 15 s longer).
+- Why: since 0.43.16 Maximum is a different, heavier setting; benchmarking everything at Maximum would have made all the earlier
+  numbers not comparable.
+
+## 0.44.1 - 2026-12-15
+
+**Each on/off option now says how much it costs in frame rate** (owner's request), in its hint on the settings page. Numbers are the
+averages of the benchmark's "without X" steps at Ultra, 2560x1440 (8 places, FG off): switching it off gains
+- Reflections: about 5 ms, +24% fps. **High**.
+- Bounce Lighting: about 5 ms, +23% (much more at Insane, 30-80 ms). **High**.
+- RT Lamps: about 5 ms on average, +25% (up to 10 ms with many lamps). **High**.
+- Glass Reflections: about 1.7 ms, +8%. **Medium**.
+- Ray Reconstruction: about 1.7 ms, +7%. **Medium** (the denoiser; the picture is cleaner with it on).
+- Sun Shadows: about 1 ms, +4%. **Low**.
+- Water Reflections: no change measured. **Low**. Glass Refraction: part of the glass pass, not measured alone. **Low**.
+These are for one PC (RTX 5080) and Ultra: Low/Medium/High quality cost less; scenes with more of a thing cost more. Only the
+settings page text changed (no DLL change); version bumped for the record.
+
+## 0.44.0 - 2026-12-15
+
+**New: Glass Refraction On / Off in the settings page** (owner: "people may not like it"). Until now the shift of what you see through
+glass could only be set in the ini (`iGlassRefraction`, read at start). The OSF Settings page now has a **Glass Refraction** switch (default
+On, right after Glass Reflections) that works live. Off shows what is behind glass straight, as the game does; On goes back to the
+ini's mode (the window pane if the ini says 0). Like the other switches, the first read only acts on an Off, so an ini of 0 stays off until
+the menu is changed. Not shown on the Gameplay Options (Starlight.esm) fallback. Needs Glass Reflections (not used on Low quality).
+Check: open the settings page, switch Glass Refraction Off and On while looking at a window at a slant: the view behind it should
+jump straight / shifted. The log writes "Glass Refraction Off/On (mode N)". No preview pictures yet.
+
+## 0.43.21 - 2026-12-15
+
+**Water shadows that slide with the crosshair: parked as an open issue (owner's call).** Still moving after 0.43.20. A test build with the
+glint cap switched off was made and dropped, not installed. This version behaves like 0.43.20 (the cap is back); the only change is a
+comment. The notes, tests done and ideas are in OPEN ISSUES.txt ("WATER SHADOWS SLIDE WITH THE CROSSHAIR"). What did get fixed on the way:
+the circle, the boxes and the held gun's shadow and reflection on the water.
+
+## 0.43.20 - 2026-12-15
+
+**0.43.19 made the water shadows worse (owner), so it is undone.** Looking back at 0.6.35 (a dark area that followed the camera because
+a pixel was shaded one way where its source was on screen and another where it was not), the water was doing the same kind of thing:
+the glint cap darkened every shadowed pixel inside the glint zone, a patch fixed to the view direction, and left the rest alone.
+0.43.19 had assumed that cap drew all the shadows and spread it over all the water, which was wrong: the shadows outside the zone are the
+sun pass's. Now the cap only takes out a GLINT: a blocked-sun water pixel brighter than 0.1 is brought down to 0.1 (faded in by the
+glint fade); anything at or below 0.1 is untouched. Ordinary water and the sun pass's shadows are no longer changed by it.
+Check: Seaweed Farm, turn slowly over the water: no dark area or patch that follows the crosshair; shadows hold their place. The
+glint under the bridge (0.37.28) should still be gone. Includes 0.43.18.
+
+## 0.43.19 - 2026-12-15 (replaced by 0.43.20)
+
+**Shadows on the water slid with the crosshair (owner: "all shadows on the water do this; Numpad 0 and 4 remove them completely. I want
+them there, but not to move with my cursor").** Every visible shadow on the water was drawn by the water pass's old glint cap (0.37.28),
+which only ran inside a patch around the sun's mirror direction. That patch is fixed to the view direction, so the shadows appeared
+inside it and vanished outside, following the crosshair. The test now runs on all water: a pixel whose sun ray is blocked keeps 30%
+of its light (the ambient share) everywhere, and inside the glint zone it still fades to the old dark cap. Shadows now stay on the
+objects that cast them. Costs one more inline ray per water pixel. Includes 0.43.18 (water reflection ray skips the gun).
+Check: Seaweed Farm, look across the water and turn: plant, building and pole shadows hold still and stay visible wherever you look;
+no dark patch following the crosshair. If they look too dark or too light, the 0.3 is `kWaterShadowKeep` in the water block.
+
+## 0.43.18 - 2026-12-15
+
+**Water still showed a dark shape following the crosshair (owner, after 0.43.17).** Both shadow rules (0.43.15 water sun ray, 0.43.17
+main sun pass) were in, and Numpad 3 never removed it, while Numpad 0 and 4 (water reflections, thin glass) did: it is the
+water's REFLECTION of the held gun, not a shadow. Reflection rays from the water bounce up toward the camera and hit the gun parts
+the player tag misses. The water reflection ray now steps past any hit within 1 m of the camera (RtReflectDebug.hlsl, "0.43.18").
+Check: Seaweed Farm bridge, look down at the water with the weapon drawn, move the crosshair: no dark shape following it. Your own
+reflection in water (third person) is unchanged. Normal floors and windows have the same gap and are not changed yet.
+
+## 0.43.17 - 2026-12-15
+
+**The gun's black shadow still followed the crosshair over water (owner: "shadows are still moving, with my cursor, on the water only").**
+0.43.15 fixed the water pass; the seabed seen through the water is shaded by the main sun pass, which had no such rule. The 21:11
+probe again shows untagged parts at 0.4 m from the camera (instance 79323, family 0, material 2043). The sun ray now passes any
+hit within 1 m of the camera (SunTrace.hlsli, "0.43.17"). Check: Seaweed Farm bridge, looking down at the water with the weapon
+drawn: no black gun shape following the crosshair. Also check the shadow of a wall you stand right next to still looks right.
+
+## 0.43.16 - 2026-12-15
+
+**Reflection Amount is Low / Normal / Maximum, and Maximum goes much further.** (Owner's request.)
+- **Normal** is what Maximum was (gloss 0.2, strength 3.0) and is the new default.
+- **Low** is about half of that (gloss 0.5, strength 1.5; was Less at 0.73 / 0.8).
+- **Maximum** is new: gloss 0.06 and strength 8.0, and the boost now reaches rough surfaces as well (the roughness fade-out moves from
+  0.2-0.35 to 0.75-1.0), so rugs and concrete reflect too. Expect mirror-like floors and some odd looks on rough dark surfaces.
+- ini keys: `fReflectionLessGloss/Strength`, new `fReflectionNormalGloss/Strength`, `fReflectionMaxGloss/Strength` (gloss may go to 0.03,
+  strength to 10). The settings page labels are Low / Normal / Maximum (keys unchanged). The two floors boosted by hand
+  (material 99 and 181) are on top of this. Settings pictures still show the old looks (not rebuilt).
+- Check: Normal looks like your old Maximum; Low is about half; Maximum is clearly stronger on every surface. A saved "Maximum"
+  now means the new Maximum: pick Normal for the old look. Shader changed.
+
+## 0.43.15 - 2026-12-15
+
+**Black shape that follows the crosshair over water.** 0.43.14 cleared the circle, the boxes and the gun (owner: "weapon and
+flickering boxes are gone"). What is left is a crisp black silhouette on the water that moves with the camera. The probe (21:02)
+shows the camera ray hitting an untagged object 0.41 m away (instance 79316, mesh 9102), so it is something held or worn that
+the player tag misses. The water's sun-blocked test now steps past any blocker within 1 m of the camera, as it does past the undersides of
+stand-ins (RtReflectDebug.hlsl, "0.43.15"). Check: look down at water from the bridge: no black shape following you. If a similar
+shape still shows on the ground or walls, the main sun pass needs the same rule.
+
+## 0.43.14 - 2026-12-15
+
+**Boxy flickering darkening on water.** The circle was gone in 0.43.13 but boxes flickered. The glint cap read water pixels 3-8% of the
+screen to either side from the output image while other threads of the same dispatch were writing them, so the cap depended on which
+thread group had finished first (boxes that change from frame to frame). It no longer reads neighbours: the cap is 8% of the pixel's own
+water brightness (floor 0.015, ceiling 0.1), faded by the same glint fade. Not fixed: dark shapes of the held gun in the water (the water
+pass's sun ray and reflection can hit the weapon); look at it next. Check: same spot, no boxes.
+
+## 0.43.13 - 2026-12-15
+
+**The circular dark patch on water.** Owner tests at Seaweed Farm: Numpad 3 (sun shadows) did not remove it, Numpad 0 and Numpad 4 (water
+pass) did. The cause is the 0.37.28 glint cap in the water pass: where the water point cannot see the sun and the mirror direction is
+within 45 degrees of it, the water was capped to the darkest of four neighbours on the same screen row. The 45 degree cut was a hard
+edge (a circle on screen) and a neighbour that was the dark structure made squares. Now the cap fades in from 0.5 to 0.85 of the
+mirror/sun cosine and uses the second darkest neighbour. 0.43.12's underwater rule stays (harmless). Check: same spot, no circle or squares;
+and the glint through a bridge (where 0.37.28 fixed it) is still not showing. Shader changed.
+
+## 0.43.12 - 2026-12-15
+
+**Seabed seen through water is lit by the sun, not traced.** 0.43.11's close-blocker rule did not stop the squares: the owner's
+probes (20:41) show the blockers are different instances and meshes at the same spot every time (27363 mesh 10539, 62807 mesh
+9585, 60064; 4-8 m blocks at 815.2 -805.7), so which one blocks changes from frame to frame. Where the surface is missing from the
+ray scene and a water tile lies between it and the camera, the sun pass now writes "lit" (RtSunShadow.hlsl, `g_startMissing`).
+Still RT only, no game shadows. Check: Seaweed Farm 818.9 -798.7 -13.9, looking down at the slab: no squares (and no sun shadow there);
+nothing else changes. 0.43.11's rule stays.
+
+## 0.43.11 - 2026-12-15
+
+**Sun shadow on a surface missing from the ray scene (Seaweed Farm seabed).** Where the camera ray finds no surface near the
+depth (the drawn thing is not in the ray scene, e.g. seabed seen through water), the sun ray starts at the depth point and copies
+of scenery stacked within centimetres of it blocked the sun in blocky, flickering squares. Front faces closer than 0.25 m to such a
+start now pass (SunTrace.hlsli, `g_startMissing`). Still RT-only: the game's shadows are not used. Larger real blockers
+(mesh 11025 / instance 68625 5.9 m up, 26099) are untouched. Check: Seaweed Farm at 818.9 -798.7 -13.9, looking down at the slab; and that
+contact shadows elsewhere (props, distant objects) look the same. Shader changed: watch the first launch.
+
+## 0.43.10 - 2026-12-15
+
+**Family 7 / material 181 floor reflects twice as much (x2.0).** The material 99 floor stays at x1.5. Check the family 7 floor;
+the weight is capped at 1 per channel, so a very bright result means the cap was reached.
+
+## 0.43.9 - 2026-12-15
+
+**Two dark floors reflect 50% more.** The owner liked the 25% on material 99 (family 0) and asked for 50%; the weight is now x1.5.
+A second floor from the 20:02 probe (family 7, material 181, roughness 0.329, albedo 0.05) gets the same. Check both floors; other
+floors should be unchanged.
+
+## 0.43.8 - 2026-12-15
+
+**One dark floor reflects 25% more.** The owner's probe (19:56, material 99, texture set 210, roughness 0.318, albedo 0.032)
+now gets its reflection weight x1.25. Only pixels that look like it (non-metal, roughness 0.25-0.4, albedo under 0.06)
+pay for a camera ray that checks the material, so other floors are unchanged. Check: the floor shows slightly more of the room;
+tell me if it should be more, or if other floors changed (material 99 may be shared).
+
+## 0.43.7 - 2026-12-15
+
+**Benchmark view drift.** The 6-count mouse nudge-and-back that keeps the idle camera awake did not return exactly (Lodge run:
+the view turned 2.4 degrees, limit 3). The nudge direction now alternates each cycle, so a one-sided error cancels instead of
+adding up. Check: a benchmark's log "turned" figure stays well under 1 degree and the pictures line up.
+
+## 0.43.6 - 2026-12-15
+
+**Every settings picture now shows its frame rate.** Effect pictures read "Off - about 51 fps (+10 fps)" and "On - about 41 fps";
+Ray Tracing, Quality and Reflection Amount read the same way (Reflection Amount says "no change": the three amounts cost the same).
+The numbers are the ten-place benchmark averages against everything on at Ultra, read from the runs' results.csv by
+`tools/make_previews.py`. Pictures only; check the OSF Settings page in game.
+
+## 0.43.5 - 2026-12-15
+
+**Ten-place benchmark numbers, new settings pictures, Nexus charts.** No change to how ray tracing runs.
+- The frame rates in the settings page, the ini and the Nexus text come from the benchmark run in ten places on 2026-12-15
+  (RTX 5080, 2560x1440, DLSS Quality, Frame Generation off): ray tracing off 108 fps; Low 66, Medium 54, High 47, Ultra 41,
+  Insane 15. The old numbers were five places. Insane runs at about a third of Ultra, not half (the settings page said half).
+- The OSF Settings pictures are rebuilt from the new benchmark pictures (2560x1440, six places) and cropped to where each
+  effect shows most. Sun Shadows keeps its outdoor pictures: the benchmark places are indoors or at night.
+- New: `tools/make_charts.py` (ten performance charts for the Nexus page) and the "Nexus Images" folder (a before and after
+  picture, ray tracing off and on, for each of the ten places).
+- Quality stays at Ultra by default (owner's call in 0.5.157). High is about 6 fps faster on average and looks the same in the pictures.
+
+## 0.43.4 - 2026-12-14
+
+**The benchmark's first step waits for the game to run calmly.** After at least 8 s it measures once there has been no
+frame over 60 ms and no scene loading for 4 s (at most 45 s). A run started a minute after a load measured the first
+step 8% below the last one, with a 197 ms frame in the window. The log says how long it waited.
+
+## 0.43.3 - 2026-12-14
+
+**Benchmark pictures are named by place and setting** ("<place> - Ray tracing off.jpg"; "Unknown place" where the game
+has no name). **Moving or looking around now cancels the run**: on the first 0.43.2 run the owner moved during step 1,
+it carried on unnoticed, and that picture (and the nine copies of it) no longer lined up with the rest.
+
+## 0.43.2 - 2026-12-14
+
+**No notifications in the benchmark pictures.** The game's HUD and message menus are hidden again at every step (a new
+notification could bring them back), and Starlight shows no messages of its own during a run. Windows pop-ups and other
+programs' overlays (Steam, NVIDIA) are outside the mod and can still appear.
+
+## 0.43.1 - 2026-12-14
+
+**The quick benchmark takes about 4 minutes** (80 seconds was too short to trust): each setting settles 5 s (Insane
+10 s) and is measured for 10 s. The first step is repeated at the end, to show how much the scene itself changed.
+
+## 0.43.0 - 2026-12-14
+
+**A quick benchmark.** One run now takes about 80 seconds (was 7 minutes). It hides the HUD, holsters your weapon,
+keeps the idle camera away, and tries only the settings a player has, each with a full-size picture: ray tracing on and
+off, each effect off, Reflection Amount Less and Medium, and Low, Medium, High and Insane quality (the first picture
+stands for Ultra and for everything "on"). The pictures are named for the settings page, so the separate preview shot
+run (Alt+Numpad 7) is gone, along with the internal tuning steps and the flicker counts. Check on the first run: the
+HUD goes and comes back, the weapon holsters, and the game does not crash as the run starts.
+
 ## 0.42.8 - 2026-12-14
 
 From the log of the 0.42.7 run. **The list of nearby characters was filling up.** A research station offered 2,048

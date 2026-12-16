@@ -1152,14 +1152,14 @@ namespace rt
     float AdjustReflectionGloss(float delta)
     {
         std::lock_guard lock(g_lock);
-        g_settings.glossRoughScale = (std::clamp)(g_settings.glossRoughScale + delta, 0.2f, 1.0f);
+        g_settings.glossRoughScale = (std::clamp)(g_settings.glossRoughScale + delta, 0.03f, 1.0f);  // 0.44.3: 0.03 (was 0.2) so Maximum (0.06) survives a quality change
         return g_settings.glossRoughScale;
     }
 
     float AdjustReflectionStrength(float delta)
     {
         std::lock_guard lock(g_lock);
-        g_settings.glossStrength = (std::clamp)(g_settings.glossStrength + delta, 0.5f, 3.0f);
+        g_settings.glossStrength = (std::clamp)(g_settings.glossStrength + delta, 0.5f, 10.0f);  // 0.44.3: 10 (was 3) so Maximum (8) survives a quality change
         return g_settings.glossStrength;
     }
 
@@ -2250,8 +2250,8 @@ namespace rt
     void SetReflectionLook(float gloss, float strength)
     {
         std::lock_guard lock(g_lock);
-        g_settings.glossRoughScale = (std::clamp)(gloss, 0.2f, 1.0f);
-        g_settings.glossStrength = (std::clamp)(strength, 0.5f, 3.0f);
+        g_settings.glossRoughScale = (std::clamp)(gloss, 0.03f, 1.0f);  // 0.43.16: was 0.2 .. 3.0 (menu Maximum goes past the live keys' range)
+        g_settings.glossStrength = (std::clamp)(strength, 0.5f, 10.0f);
     }
 
     bool ToggleFeatureBit(int bit) { const UINT m = 1u << bit; if (bit >= 5) g_giCacheRestart = true; return (g_featureBits.fetch_xor(m) & m) == 0u; }  // returns: bit now set
@@ -2277,6 +2277,7 @@ namespace rt
     void SetCoverCheck(bool on) { g_coverWanted = on; }  // 0.24.13
     int CameraRoofHits() { return GetTickCount64() - g_roofMs.load() < 3000 ? g_roofHits.load() : -1; }
 
+    int GlassRefractionMode() { return g_glassRefraction.load(); }  // 0.44.2
     void SetGlassRefraction(int mode) { g_glassRefraction = (std::clamp)(mode, 0, 2); }  // 0.6.137
 
     int CycleGiBounces()  // 0.6.142

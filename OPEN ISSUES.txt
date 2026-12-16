@@ -1,5 +1,5 @@
 STARLIGHT - OPEN ISSUES
-As of version 0.42.8 (2026-12-14). Mod name: Starlight - Starfield Ray Tracing (files renamed to Starlight.* in 0.5.264). Newest problems first within each group.
+As of version 0.44.5 (2026-12-15). Mod name: Starlight - Starfield Ray Tracing (files renamed to Starlight.* in 0.5.264). Newest problems first within each group.
 Kept up to date with every version (see AGENTS.md). Closed items move to the "RECENTLY CLOSED" list at the
 bottom, with the version that fixed them. Full investigation notes up to 0.6.115: docs/HISTORY.md.
 
@@ -157,6 +157,17 @@ Open:
 - Doorway colour shift in a New Atlantis shop: likely the game's grading; confirm with F8 in the room.
 
 In test (built, waiting for a verdict):
+- 0.43.3 / 0.43.4: benchmark picture names; moving cancels the run (not yet seen); step 1 waits for calm.
+- THE EYE TUBE (benchmark run 7, 2026-12-15): RT lamps make the tunnel floor dark grey; with RT off or RT lamps off it is
+  bright white like the game. The lamp shadow rays are probably blocked by the glass tube and rings. Looked into
+  2026-12-15: the benchmark log has no lamp data (game lamps are switched off while RT lamps are on, so the floor is lit
+  by RT lamps alone: the tunnel's lamps are blocked, missing from the lamp list, or culled). Needs a probe on the tunnel
+  floor (Numpad ., hold still 2 s) at The Eye, tube interior.
+- Neon walkway benchmark (2026-12-14 23.33): ~40 "EXPLODED" character copy lines, mostly one character 0.6 m from the
+  camera (instance 12433); nothing visibly wrong in the 16 pictures. Not looked into.
+- Quality Insane ran at a quarter of Ultra's frame rate on 2026-12-14 (11 vs 40 fps, bounce light 71.6 ms vs 4.1),
+  not half as the settings page says. Not looked into yet.
+- 0.43.0: quick benchmark: HUD hidden and back, weapon holstered, about 4 min, 25 pictures, no crash at the start.
 - 0.28.1: screen light list read from group memory (~0.3 ms). Check screens and signs light things as before.
 - 0.27.0-0.27.1: Insane selectable in the menus, with 3 real bounces. Check it can be picked, how slow it is and
   that nothing crashes (driver timeout risk with the lone slow frames). No preview picture for it yet.
@@ -265,6 +276,43 @@ In test (built, waiting for a verdict):
 
 
 === VISUAL BUGS ===
+
+- 0.43.14: boxy flicker on water = the glint cap read neighbouring pixels while other threads wrote them (race); now no neighbour reads. OPEN: parts of the held gun show as dark shapes in the water (the water sun ray / reflection hits the weapon); not looked into.
+- 0.43.13 (FIX IN TEST, owner tests Numpad 3/0/4): the circle is the water glint cap (RtReflectDebug.hlsl "0.37.28"), not the sun pass; fade instead of a hard 45-degree cut, second-darkest neighbour.
+- UNDERWATER SUN SHADOW FLICKERS IN SQUARES (0.43.12 FIX IN TEST: under water the sun is lit; 0.43.11 close stand-ins did not stop it; owner wants RT shadows only; owner, 2026-12-15 20:33, Abbas Seaweed Farm, position 818.9 -798.7 -13.9, 0.43.10):
+  looking down through water at a big dark slab: the sun shadow on it is wrong and flickers in blocky squares. Video
+  "Screen Recording 2026-12-15 203313.mp4"; probes 20:32:51 and 20:32:52. They show: the surface at the crosshair (5.9 m) is NOT in the
+  TLAS ("primary ray missed"), a water tile (instance 42669, family 6) is 4.7-4.9 m away, so it is seabed seen through water; 79-94 of
+  the 144 grid samples are sun-blocked, 20-23 primary misses, 25 primary/depth mismatches, 41-64 distinct blockers (mesh 11025 /
+  instance 68625 and 67480, material 291, 802 tris ~4 m, front faces 0.0-0.1 m from the surface; 26099/26101 mesh 10800/12914, 8 m).
+  The phantom detector (mask 0x10) catches none of them. Ideas: where the drawn surface is missing from the TLAS (or under water),
+  Owner video "Screen Recording 2026-12-15 204211.mp4" (0.43.11): the dark shadow only shows while moving and edges in a CIRCLE around
+  the player (inside lit, outside dark with blocky squares): the seabed is in the ray scene only within a radius, so beyond it the
+  surface is "missing" and stand-in blockers shadow it. 0.43.12 lights such water-covered pixels; if the circle is still there,
+  look at why the surface leaves the scene (VRAM range, size cull, BLAS build order).
+  keep the game's sun shadow instead of tracing; or mask the stacked copies of mesh 11025. Not looked into further.
+
+- WATER SHADOWS SLIDE WITH THE CROSSHAIR (owner, 2026-12-15 21:00-21:35, Abbas Seaweed Farm, parked by the owner; 0.43.20 does not fix it):
+  every shadow on the water (plants, poles, the barge, the big dark area to one side with a lit patch inside it) seems to move with the
+  crosshair, not with the world. Numpad 0 (RT reflections) and Numpad 4 (thin glass) remove ALL the water shadows; Numpad 3 (sun
+  shadows) does not. Videos "Screen Recording 2026-12-15 210228.mp4" and "211830.mp4"; probes 21:11 and 21:18: the seabed under the
+  water is not in the TLAS (primary ray missed or 0.41 m hit on the held gun), a water tile (instance 41607 / 41923 / 52988, family 6) is
+  4-5 m away, the sun ray is blocked by submerged objects (5.4 m across, 2 m above the seabed) or giant back faces.
+  Done: 0.43.13 circle gone (the glint fade), 0.43.14 boxes gone, 0.43.15 / 0.43.17 / 0.43.18 the held gun no longer in the water's sun and
+  reflection rays or the sun pass (owner: "gun shadow thing is gone"). Tried and wrong: 0.43.19 (cap on all water: worse), 0.43.20 (cap only
+  takes out a glint: still moves). Ideas: (1) test with the glint cap off (a one-line `false &&` in the water block, RtReflectDebug.hlsl "0.43.21");
+  (2) find why Numpad 0 / 4 remove all the water shadows: the water pass writes the whole water pixel, so the shadows may be a screen-space
+  copy of the previous frame (the reflection ray's screen lookup, ringLookup 5: on-screen hits take the old frame's colour, off-screen ones
+  are re-shaded, as the 0.6.35 copper wall); (3) take a clip while pressing Numpad 0 once.
+
+- ASTRAL LOUNGE DANCE SPOTLIGHTS (owner, 2026-12-15, parked): the small moving coloured spots on the dance floor show with RT
+  off (and with Numpad 2, the game's lamps) but mostly not with RT lamps on; RT on shows one soft blue wash instead. Videos:
+  "Screen Recording 2026-12-15 202302.mp4" (RT off 0-11 s, on from 12 s). Not caused by lamp history or the denoiser: Ctrl+Alt+Numpad 2,
+  Ctrl+Numpad 2 and Ray Reconstruction off brought nothing back. The spots ARE in the lamp list (pink 962/431/975 colour, lum 584,
+  cone start cos 0.867, game-shadowed, flags 0x6811xxxx, no gobo bit); every probe caught them at the cone edge (cos 0.83-0.92, light
+  about 0). Missing: a probe with a pink spot near the axis (hold Numpad . 10 s at the half-circle floor, dark floor albedo 0.05, 2.6-2.9 m).
+  Ideas: compare our cone/brightness with the game's; widen spot cones (ini key) as a test; two probes showed shadow rays blocked
+  by big objects (instance 10194 material 85, 10171 material 27).
 
 11. Shadow pops from objects switching detail level (family 7 materials 105/108/127/158 and others
     switch meshes constantly). Partly covered by 0.5.244.
@@ -482,6 +530,9 @@ P37. Helmet visor reflections and refraction (owner, 2026-12-13; tried 0.41.0-0.
     Visor = family 12, 84-tri / 70-vertex skinned mesh ~4 cm before the face; kind rules in BuildInstances are rigid-only.
 
 === RECENTLY CLOSED (for reference) ===
+- EBBSIDE LOAD CRASH: FIXED in 0.44.5 (owner, 2026-12-15: "got into Ebbside, working"). The load asks for ~310000 TLAS instances; the buffers grew
+  262144 -> 393216 mid-load and the GPU hung in "SFRT Blas tlas" (2026-12-14 tries 1-3 and 2026-12-15 21:57). The first allocation is now 393216.
+  Ebbside can be added back to the benchmark places. Older notes: docs/HISTORY.md.
 
 - Dull mirrors (research station washroom) reflect now (0.42.7, owner confirmed: "much better").
 - 0.42.2: random rock shadow in the flashlight (Deep Cave): rocks the screen sees past used up the ray's tries

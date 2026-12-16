@@ -138,7 +138,12 @@ Sources:
 - https://research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced/
 - https://gpuopen.com/amd-fsr-rayregeneration/
 
-## Beta release checklist (no date: it ships when the owner says)
+## Beta release checklist (DATE SET 2026-12-15: Nexus, Friday 2026-12-18, early evening)
+
+**Schedule (owner, 2026-12-15): FEATURE FREEZE Wednesday 2026-12-16** (fixes, Nexus text, release zip, benchmark numbers only after that).
+Wed: owner's benchmark on the final build (+ a run at a pond for water). Thu: owner's one-hour soak on the final build; I read the
+log and soak report, crash fixes only. Fri: final in-game check, no code changes, upload in the early evening. The Nexus page links to
+GitHub (still at 0.6.63): pushing the source is the owner's call.
 
 The target of the night of 2026-12-11 was dropped by the owner on 2026-12-10, with its feature freeze.
 1. Release zip: new tools script (no developer keys but F8, no soak monitor, quiet log, no overlay, preview textures).

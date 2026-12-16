@@ -11,6 +11,12 @@
 // front of the real wall), or 0xFFFFFFFF. Set by ShadowRayOrigin, read by TraceSun: a ray leaving it hits its back
 // face, at any distance, and that never counts as a shadow. RT08: a 16 m shell 9-20 cm in front of a wall panel.
 static uint g_shellInst = 0xFFFFFFFFu;
+// 0.43.11: the drawn surface is not in the ray scene at all (the camera ray finds nothing within the depth tolerance:
+// seabed seen through water, Abbas Seaweed Farm probes 20:32). The ray then starts at the depth point, and copies of
+// scenery stacked on that spot (mesh 11025, 0.0-0.1 m in front of it) blocked the sun in blocky, flickering squares.
+// Front faces closer than kMissingSurfaceGap to such a start are the stand-ins of the surface itself, not shadow casters.
+static bool g_startMissing = false;
+static const float kMissingSurfaceGap = 0.25f;
 // 0.5.242: the pixel is a character (the camera ray hit a character copy, hit group 2, at the depth distance).
 static bool g_pixelOnChar = false;
 // 0.5.243: the object the camera ray hit at this pixel (the shaded surface itself), or 0xFFFFFFFF.
@@ -188,6 +194,7 @@ void PixelFromGlassTagged(float3 cam, float3 dir, float viewDist, float firstT)
 float3 ShadowRayOrigin(float3 posRel, float viewDist, float3 toSun, out bool fromTlas)
 {
     g_shellInst = 0xFFFFFFFFu;
+    g_startMissing = false;
     g_pixelOnChar = false;
     g_pixelInst = 0xFFFFFFFFu;
     g_pixelXfValid = false;
@@ -246,6 +253,7 @@ float3 ShadowRayOrigin(float3 posRel, float viewDist, float3 toSun, out bool fro
         if (SoftFlags & (1u << 28))
         {
             fromTlas = false;  // 0.5.177: start at the depth point (default since 0.5.178)
+            g_startMissing = abs(t - viewDist) >= tol;  // 0.43.11
             return cam + posRel * DepthScale + toSun * (BiasBase + viewDist * BiasPerUnit);  // 0.6.19: x DepthScale
         }
         if (abs(t - viewDist) < tol)
@@ -257,6 +265,7 @@ float3 ShadowRayOrigin(float3 posRel, float viewDist, float3 toSun, out bool fro
     if (pq.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
         PixelFromGlassTagged(cam, dir, viewDist, -1.0f);  // 0.6.72
     fromTlas = false;
+    g_startMissing = true;  // 0.43.11
     return cam + posRel * DepthScale + toSun * (BiasBase + viewDist * BiasPerUnit);  // 0.6.19: x DepthScale
 }
 
@@ -315,7 +324,12 @@ bool TraceSun(float3 origin, float3 dir, float selfGap, out float hitT)
         // and 20:34:58: same wall point, same vine instance, pass "shadowed" at 1.9 m and "lit" at 6.5 m).
         const bool pass = (!front && (giant ||
             (g_hitAlpha ? (hitT < 0.1f || (g_hitOwn && hitT < selfGap)) : (hitT < selfGap || inst == g_shellInst)))) ||
-            (g_hitTile && hitT * dir.z < kTileHeight);  // 0.42.5
+            (g_hitTile && hitT * dir.z < kTileHeight) ||  // 0.42.5
+            (g_startMissing && front && !g_hitAlpha && hitT < kMissingSurfaceGap) ||  // 0.43.11
+            // 0.43.16: anything within 1 m of the camera is held or worn (gun, hands, helmet) and not always tagged as the player
+            // (Seaweed Farm probe 21:11: untagged parts at 0.4 m). The game casts no first-person shadows: a black copy of the gun
+            // followed the crosshair over the water. Pass it.
+            (length(ray.Origin + ray.Direction * hitT - PerSceneRows[0].xyz) < 1.0f);
         if (!pass || tries == 5)
             return true;
         if (!nearest)

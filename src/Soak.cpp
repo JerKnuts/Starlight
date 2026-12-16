@@ -1387,6 +1387,14 @@ namespace rt::soak
         return true;
     }
 
+    bool CameraView(float (&pos)[3], float (&fwd)[3])
+    {
+        std::lock_guard lock(g_lock);
+        if (g_camNow.frame == ~0ull) return false;
+        for (int i = 0; i < 3; ++i) { pos[i] = g_camNow.pos[i]; fwd[i] = g_camNow.fwd[i]; }
+        return true;
+    }
+
     bool CameraPosition(float (&pos)[3])
     {
         std::lock_guard lock(g_lock);

@@ -99,8 +99,8 @@ INSTALL (Mod Organizer 2)
 
 HOW TO TEST
 - Load a save. RT is on from the start.
-- BENCHMARK: load a save, stand somewhere busy, press F11 and leave the mouse and keyboard alone for about 7 minutes
-  (messages at the top left count the steps; F11 again cancels). It tries each setting on its own and puts everything
+- BENCHMARK: load a save, stand somewhere busy, press F11 and leave the mouse and keyboard alone for about 4 minutes
+  (the HUD disappears and your weapon is holstered; F11 again cancels). It tries each setting on its own and puts everything
   back afterwards. Run it in a city (New Atlantis or Neon) and, if you can, once outdoors on a planet.
 - F8 switches every RT effect off (the game's own look) and back on. Use it to compare the same spot both ways.
 - Good places: Neon (lots of lamps and reflections), Jemison / New Atlantis (daylight, crowds), any interior.

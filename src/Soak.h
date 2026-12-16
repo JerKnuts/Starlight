@@ -90,6 +90,7 @@ namespace rt::soak
     // 0.6.122: pops + flickers so far in the shadow, reflection, GI and lamp watchers; false with the monitor off.
     bool BenchEvents(std::uint64_t (&totals)[4]);
     bool CameraPosition(float (&pos)[3]);
+    bool CameraView(float (&pos)[3], float (&fwd)[3]);  // 0.43.3: fwd is unit length
     void BenchReset();                       // 0.6.120: start a fresh average of every pass (monitor on or off)
     void BenchRead(double (&ms)[kGpuChannels]);  // average per measured frame since BenchReset; 0 = the pass did not run
 

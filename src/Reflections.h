@@ -206,6 +206,7 @@ namespace rt
     // 0.6.142: Alt+Numpad 5 steps the bounces 1 -> 2 -> 3 over the ini value; the benchmark clears it.
     void SetCoverCheck(bool on);  // 0.24.13: run the roof check
     int CameraRoofHits();         // how many of 9 rays up from the camera hit something (-1 = no recent answer)
+    int  GlassRefractionMode();  // 0.44.2
     void SetGlassRefraction(int mode);  // 0.6.137: [RT] iGlassRefraction: 0 off, 1 window pane, 2 thick glass
     int CycleGiBounces();
     void ClearGiBouncesKey();

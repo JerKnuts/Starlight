@@ -1992,7 +1992,10 @@ Surface LoadSurface(uint2 p, uint addr)
     // semi-gloss (0.27) and, being nearly black, showed the room as a sheen. Polished floors (0.1-0.25) keep the full boost.
     // 0.37.15: fades from 0.2 to 0.35 (was 0.3 to 0.5): MAST's satin floors (roughness 0.31-0.37) still got almost the full
     // boost and turned into mirrors of our off-screen shading (owner: "reflections are crazy bad", probes 22:54).
-    const float boostFade = 1.0f - smoothstep(0.2f, 0.35f, sf.rough);
+    // 0.43.16: menu Maximum (strength FadeEnd above 3.5, up to 8) lets the boost reach rough surfaces too: the fade-out range moves
+    // from roughness 0.2-0.35 to 0.75-1.0 as the strength goes from 3.5 to 6.5. Low and Normal (3 and below) are unchanged.
+    const float wideBoost = replaceAll ? saturate((FadeEnd - 3.5f) / 3.0f) : 0.0f;
+    const float boostFade = 1.0f - smoothstep(lerp(0.2f, 0.75f, wideBoost), lerp(0.35f, 1.0f, wideBoost), sf.rough);
     if (replaceAll && type != 1 && type != 8 && !veg)
         sf.rough *= lerp(1.0f, lerp(saturate(FadeStart), 1.0f, saturate(mat.z)), boostFade);  // 0.5.27: non-metals only (metals turned into dark, smeary mirrors)
     // 0.42.7: mirrors. A research station's washroom mirrors are metal 0.98, roughness 0.15 (probe 21:23): dull, smeared
@@ -2051,6 +2054,25 @@ Surface LoadSurface(uint2 p, uint addr)
         sf.w *= 0.33f;
     else if (replaceAll)
         sf.w = min(sf.w * lerp(1.0f, lerp(max(FadeEnd, 0.0f), 1.0f, saturate(mat.z)), boostFade), 1.0f.xxx);  // 0.5.24 strength; 0.5.27: non-metals only; 0.5.198: faded on rough
+    // 0.43.8: owner asked for one dark floor material (probe 19:56: material 99, family 0, texture set 210; G-buffer
+    // roughness 0.318, metal 0, albedo 0.032) to reflect about 25% more. The camera ray that names the material runs
+    // only for pixels that look like it.
+    if (!veg && sf.metal < 0.1f && sf.rough > 0.25f && sf.rough < 0.4f && max(albedo.r, max(albedo.g, albedo.b)) < 0.06f)
+    {
+        const uint fi = PixelInstance(sf.posRel);
+        if (fi != 0xFFFFFFFFu)
+        {
+            const uint fd = Lods.Load(fi * 80u);
+            const uint fam = fd & 0x1Fu, fmat = (fd >> 13) & 0x7FFFu;
+            // 0.43.9: x1.5 (owner: "even better, make it 50%"), and a second floor (probe 20:02, family 7, material 181,
+            // roughness 0.329, albedo 0.05).
+            // 0.43.10: the family 7 floor x2.0 (owner).
+            if (fam == 0u && fmat == 99u)
+                sf.w = min(sf.w * 1.5f, 1.0f.xxx);
+            else if (fam == 7u && fmat == 181u)
+                sf.w = min(sf.w * 2.0f, 1.0f.xxx);
+        }
+    }
     // 0.2.34: fade (not cut) faint reflections: the weight follows the viewing angle, so on a flat wall a hard
     // threshold made a visible circle (RT inside, nothing outside). Faint pixels fade to the game's value.
     const float wmax = max(sf.w.r, max(sf.w.g, sf.w.b)) * sf.k;
@@ -3306,7 +3328,11 @@ void Glass(uint3 tid : SV_DispatchThreadID)
                 {
                     wrq.TraceRayInline(Scene, RAY_FLAG_NONE, kReflectMask, wray);
                     PROCEED_ALPHA_NOPLAYER(wrq)
-                    if (wt == 3 || wrq.CommittedStatus() != COMMITTED_TRIANGLE_HIT || !UNDERSIDE_OF_STANDIN(wrq))
+                    // 0.43.18: the water's reflection of the held gun (untagged parts within 1 m of the camera) was the dark shape that
+                    // followed the crosshair over the water. Step past it, as the sun ray does since 0.43.15.
+                    const bool wNearCam = wrq.CommittedStatus() == COMMITTED_TRIANGLE_HIT &&
+                        length(wray.Origin + wray.Direction * wrq.CommittedRayT() - PerSceneRows[0].xyz) < 1.0f;
+                    if (wt == 3 || wrq.CommittedStatus() != COMMITTED_TRIANGLE_HIT || (!wNearCam && !UNDERSIDE_OF_STANDIN(wrq)))
                         break;
                     wray.TMin = wrq.CommittedRayT() + 0.01f;
                 }
@@ -3392,7 +3418,17 @@ void Glass(uint3 tid : SV_DispatchThreadID)
                 // the sun), cap it at the darkest water around it.
                 float3 wscene = scene;
                 const float3 sunL = (Flags & 1u) ? SunDirectionWorld() : float3(0.0f, 0.0f, -1.0f);
-                if (sunL.z > 0.0f && dot(reflect(wdir, float3(0.0f, 0.0f, 1.0f)), sunL) > 0.7f)
+                // 0.43.13: the glint test was a hard cut at 0.7 (45 degrees), so the darkened water ended in a circle (owner,
+                // Seaweed Farm: "the shadow comes in a circle", gone with Numpad 0 / 4). It now fades in from 0.5 to 0.85 and
+                // the cap is blended by that fade.
+                const float glintFade = smoothstep(0.5f, 0.85f, dot(reflect(wdir, float3(0.0f, 0.0f, 1.0f)), sunL));
+                // 0.43.19: every shadow on the water came from this block, and it only ran inside the glint zone (a patch around the
+                // sun's mirror direction that is fixed to the view direction), so the shadows showed only there and slid with the
+                // crosshair (owner: "all shadows on the water do this", gone with Numpad 0 / 4). It now runs on all water; outside the glint
+                // zone a shadowed pixel keeps kWaterShadowKeep of its light (the ambient share), inside it fades to the old glint cap.
+                // 0.43.21: a test with this block off (`false &&`) was built and dropped: the owner parked the sliding water shadows
+                // (OPEN ISSUES, "WATER SHADOWS SLIDE WITH THE CROSSHAIR"). Same behaviour as 0.43.20.
+                if (sunL.z > 0.0f && glintFade > 0.0f)
                 {
                     RayDesc ws;
                     ws.Origin = wr.Origin + wdir * tw + float3(0.0f, 0.0f, 0.05f + tw * 0.001f);
@@ -3406,25 +3442,30 @@ void Glass(uint3 tid : SV_DispatchThreadID)
                         wsq.TraceRayInline(Scene, RAY_FLAG_NONE, kSolidMask, ws);
                         PROCEED_ALPHA_NOPLAYER(wsq)
                         blocked = wsq.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-                        if (st == 3 || !blocked || !UNDERSIDE_OF_STANDIN(wsq))
+                        // 0.43.15: a blocker within 1 m of the camera is something held or worn (the gun, hands, helmet: not
+                        // always tagged as the player, probe 21:02 primary ray hit instance 79316 at 0.41 m). The game casts no
+                        // first-person shadows, and a black copy of it followed the crosshair over the water (owner).
+                        const bool nearCamera = blocked && length(ws.Origin + ws.Direction * wsq.CommittedRayT() - PerSceneRows[0].xyz) < 1.0f;
+                        if (st == 3 || !blocked || (!nearCamera && !UNDERSIDE_OF_STANDIN(wsq)))
                             break;
                         ws.TMin = wsq.CommittedRayT() + 0.01f;
                         blocked = false;
                     }
                     if (blocked)
                     {
-                        const int dx[4] = { -int(Size.x / 12), -int(Size.x / 30), int(Size.x / 30), int(Size.x / 12) };
-                        float dark = 1.0e9f;
-                        [unroll] for (uint k0 = 0; k0 < 4; ++k0)
-                        {
-                            const uint nx = uint(clamp(int(p.x) + dx[k0], 0, int(Size.x) - 1));
-                            dark = min(dark, dot(UnpackR11G11B10(Out.Load(p.y * PitchBytes + nx * 4)), float3(0.3f, 0.59f, 0.11f)));
-                        }
-                        const float cap = clamp(dark * 1.5f, 0.015f, 0.1f);
+                        // 0.43.14: no neighbour reads. 0.37.28 / 0.43.13 read the water pixels 3-8% of the screen to either
+                        // side from Out while other threads of the same dispatch were writing them: the result depended on which
+                        // thread group had run first, so the darkening came in boxes that flickered (owner, Seaweed Farm, with the
+                        // circle gone in 0.43.13). The cap is now a fixed share of this pixel's own water colour.
+                        // 0.43.20: only a GLINT is taken out. The old cap (8% of the pixel's own colour, 0.43.14) darkened every shadowed
+                        // water pixel in the glint zone, a patch fixed to the view direction: that was the dark area sliding with
+                        // the crosshair. Now only a pixel brighter than kGlintCap is brought down to it, so ordinary and already
+                        // dark water (and the shadows the sun pass puts on it) are left exactly as they are.
                         const float lum = dot(wscene, float3(0.3f, 0.59f, 0.11f));
-                        if (lum > cap)
+                        const float kGlintCap = 0.1f;
+                        if (lum > kGlintCap)
                         {
-                            wscene *= cap / lum;
+                            wscene *= lerp(1.0f, kGlintCap / lum, glintFade);
                             ringBits |= 1024u;
                             Out.Store(addr, PackR11G11B10(wscene));
                         }

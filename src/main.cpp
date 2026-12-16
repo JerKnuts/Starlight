@@ -17,6 +17,7 @@
 #include <RE/T/TESGlobal.h>
 #include <RE/P/PlayerCharacter.h>  // 0.5.156: in-world check for start-up warnings
 #include <RE/U/UI.h>               // 0.5.208: menus for the soak monitor
+#include <RE/U/UIMessageQueue.h>   // 0.43.0: the benchmark hides the HUD
 #include <RE/B/BGSLocation.h>
 #include <RE/I/INIPrefSettingCollection.h>  // 0.6.122: the benchmark holds off the idle camera
 #include <RE/T/TESObjectCELL.h>
@@ -714,7 +715,7 @@ namespace
             // scene reach 10 km, every object down to about a pixel on screen, full-resolution GI with 4 rays.
             constexpr float kSkinRadius[6] = { 20.0f, 10.0f, 20.0f, 40.0f, 60.0f, 100.0f };   // ultra 100 -> 60 again
             constexpr int   kSkinSlots[6] = { 32, 16, 32, 64, 128, 256 };
-            constexpr int   kScale[6] = { 2, 2, 2, 2, 1, 1 };   /* 0.6.121: high 2x2 (benchmark: 4.1 ms) */                               // 0.5.89: ultra back to 1 ray per pixel (noise; 2.0 ms at 2x2 with DLSS Quality); 0.5.107: high too (soak test: High too noisy, Numpad 0 removed it)
+            constexpr int   kScale[6] = { 2, 1, 1, 1, 1, 1 };   /* 0.44.4: a ray per pixel on every level (owner: Low / Medium / High reflections were very noisy, Ultra fine); 0.6.121: high 2x2 (benchmark: 4.1 ms) */                               // 0.5.89: ultra back to 1 ray per pixel (noise; 2.0 ms at 2x2 with DLSS Quality); 0.5.107: high too (soak test: High too noisy, Numpad 0 removed it)
             constexpr float kLength[6] = { 1000.0f, 1000.0f, 1500.0f, 3000.0f, 5000.0f, 10000.0f };  // ultra 10000 -> 5000; 0.5.92: medium 2000 -> 1500
             constexpr int kCull[6] = { 1500, 1000, 1200, 2500, 4000, 10000 };            // ultra 10000 -> 4000, high 3000 -> 2500; 0.5.92: medium 1500 -> 1200
             blas.tlasCullDistance = kCull[reflQuality];
@@ -800,8 +801,12 @@ namespace
     std::atomic<bool>           g_optLookupQueued{ false };
     std::atomic<RE::TESGlobal*> g_optQuality{ nullptr };  // 0.6.123: Ray Tracing Quality again, 1 low .. 5 insane
     std::atomic<RE::TESGlobal*> g_optReflAmount{ nullptr };  // 0.6.58: Reflection Amount; 0.6.63: 0 less, 1 medium, 2 maximum (default since 0.6.67)
-    float                       g_reflMaxGloss = 0.2f, g_reflMaxStrength = 3.0f;  // ini fReflectionMaxGloss / MaxStrength
-    float                       g_reflLessGloss = 0.73f, g_reflLessStrength = 0.8f;  // 0.6.63: fReflectionLessGloss / LessStrength
+    // 0.43.16: Reflection Amount is Low / Normal / Maximum. Normal is what Maximum was before (gloss 0.2, strength 3), Low is about
+    // half of that, Maximum goes past it (sharper still, strength 8, and the boost also reaches rough surfaces: see LoadSurface).
+    int                         g_refractionIni = 1;  // 0.44.0: [RT] iGlassRefraction, what the menu's Glass Refraction On restores
+    float                       g_reflMaxGloss = 0.06f, g_reflMaxStrength = 8.0f;  // ini fReflectionMaxGloss / MaxStrength
+    float                       g_reflNormalGloss = 0.2f, g_reflNormalStrength = 3.0f;  // fReflectionNormalGloss / NormalStrength
+    float                       g_reflLessGloss = 0.5f, g_reflLessStrength = 1.5f;  // fReflectionLessGloss / LessStrength (Low)
 
     void LookupGameOptionsMainThread()
     {
@@ -829,13 +834,14 @@ namespace
         if (frame % 30 != 0) return;
         // 0.6.125: the choices come from OSF Settings when it has our page, else from Starlight.esm's globals.
         // -1 = no such value.
-        int rtValue = -1, qualityValue = -1, amountValue = -1, effectValue[kMeCount]{ -1, -1, -1, -1, -1, -1, -1 };
+        int rtValue = -1, qualityValue = -1, amountValue = -1, refractionValue = -1, effectValue[kMeCount]{ -1, -1, -1, -1, -1, -1, -1 };
         const char* source = "OSF Settings";
         static_assert(kMeCount == std::size(rt::osf::Values{}.effect));
         if (rt::osf::Values osf; rt::osf::Read(osf)) {
             rtValue = osf.rayTracing;
             qualityValue = osf.quality;
             amountValue = osf.reflectionAmount;
+            refractionValue = osf.glassRefraction ? 1 : 0;  // 0.44.0
             for (int i = 0; i < kMeCount; ++i) effectValue[i] = osf.effect[i];
         } else {
             source = "Gameplay Options";
@@ -891,15 +897,27 @@ namespace
         // 0.6.58: Reflection Amount. Default = the ini's gloss / strength; Less and Maximum = their own ini values. Acted on when the
         // value changes (so the live gloss / strength keys still work in between). Quality changes keep the live look.
         {
-            static int lastAmount = 1;
+            static int lastAmount = -1;  // 0.43.16: Normal has its own values now, so the first read applies it
             if (amountValue >= 0 && amountValue != lastAmount) {
                 lastAmount = amountValue;
-                const char* name = lastAmount == 0 ? "Less" : lastAmount == 2 ? "Maximum" : "Medium";
-                const float gloss = lastAmount == 0 ? g_reflLessGloss : lastAmount == 2 ? g_reflMaxGloss : g_baseRefl.glossRoughScale;
-                const float strength = lastAmount == 0 ? g_reflLessStrength : lastAmount == 2 ? g_reflMaxStrength : g_baseRefl.glossStrength;
+                const char* name = lastAmount == 0 ? "Low" : lastAmount == 2 ? "Maximum" : "Normal";
+                const float gloss = lastAmount == 0 ? g_reflLessGloss : lastAmount == 2 ? g_reflMaxGloss : g_reflNormalGloss;
+                const float strength = lastAmount == 0 ? g_reflLessStrength : lastAmount == 2 ? g_reflMaxStrength : g_reflNormalStrength;
                 rt::SetReflectionLook(gloss, strength);
                 REX::INFO("Starlight: {}: Reflection Amount {} (gloss {}, strength {})", source, name, gloss, strength);
                 rt::soak::SettingsSnapshot(std::format("{}: Reflection Amount {}", source, name));
+            }
+        }
+        // 0.44.0: Glass Refraction On / Off (OSF Settings page only). First read: only an Off does something, so the ini's mode
+        // (0 off, 1 window pane, 2 thick) stands until the menu says otherwise; On restores the ini's mode (the window pane if the ini says 0).
+        {
+            static int lastRefraction = 1;
+            if (refractionValue >= 0 && refractionValue != lastRefraction) {
+                lastRefraction = refractionValue;
+                const int mode = refractionValue ? (g_refractionIni > 0 ? g_refractionIni : 1) : 0;
+                rt::SetGlassRefraction(mode);
+                REX::INFO("Starlight: {}: Glass Refraction {} (mode {})", source, refractionValue ? "On" : "Off", mode);
+                rt::soak::SettingsSnapshot(std::format("{}: Glass Refraction {}", source, refractionValue ? "On" : "Off"));
             }
         }
         // 0.6.42: per-effect On/Off. Acted on when a value changes (first read: only an Off does something, so the ini's
@@ -1112,14 +1130,18 @@ namespace
             refl.glossRoughScale = (std::clamp)(static_cast<float>(_wtof(buf)), 0.2f, 1.0f);
             GetPrivateProfileStringW(L"RT", L"fReflectionStrength", L"1.56", buf, 32, ini.c_str());  // 0.5.133: default 0.5 -> 1
             refl.glossStrength = (std::clamp)(static_cast<float>(_wtof(buf)), 0.5f, 3.0f);
-            GetPrivateProfileStringW(L"RT", L"fReflectionLessGloss", L"0.73", buf, 32, ini.c_str());  // 0.6.63: menu Less
+            GetPrivateProfileStringW(L"RT", L"fReflectionLessGloss", L"0.5", buf, 32, ini.c_str());  // 0.6.63: menu Less; 0.43.16: Low
             g_reflLessGloss = (std::clamp)(static_cast<float>(_wtof(buf)), 0.2f, 1.0f);
-            GetPrivateProfileStringW(L"RT", L"fReflectionLessStrength", L"0.8", buf, 32, ini.c_str());
+            GetPrivateProfileStringW(L"RT", L"fReflectionLessStrength", L"1.5", buf, 32, ini.c_str());
             g_reflLessStrength = (std::clamp)(static_cast<float>(_wtof(buf)), 0.5f, 3.0f);
-            GetPrivateProfileStringW(L"RT", L"fReflectionMaxGloss", L"0.2", buf, 32, ini.c_str());  // 0.6.58: menu Maximum
-            g_reflMaxGloss = (std::clamp)(static_cast<float>(_wtof(buf)), 0.2f, 1.0f);
-            GetPrivateProfileStringW(L"RT", L"fReflectionMaxStrength", L"3.0", buf, 32, ini.c_str());
-            g_reflMaxStrength = (std::clamp)(static_cast<float>(_wtof(buf)), 0.5f, 3.0f);
+            GetPrivateProfileStringW(L"RT", L"fReflectionNormalGloss", L"0.2", buf, 32, ini.c_str());  // 0.43.16: menu Normal
+            g_reflNormalGloss = (std::clamp)(static_cast<float>(_wtof(buf)), 0.2f, 1.0f);
+            GetPrivateProfileStringW(L"RT", L"fReflectionNormalStrength", L"3.0", buf, 32, ini.c_str());
+            g_reflNormalStrength = (std::clamp)(static_cast<float>(_wtof(buf)), 0.5f, 3.0f);
+            GetPrivateProfileStringW(L"RT", L"fReflectionMaxGloss", L"0.06", buf, 32, ini.c_str());  // 0.6.58: menu Maximum; 0.43.16: past the old limits
+            g_reflMaxGloss = (std::clamp)(static_cast<float>(_wtof(buf)), 0.03f, 1.0f);
+            GetPrivateProfileStringW(L"RT", L"fReflectionMaxStrength", L"8.0", buf, 32, ini.c_str());
+            g_reflMaxStrength = (std::clamp)(static_cast<float>(_wtof(buf)), 0.5f, 10.0f);
             refl.replaceAll = GetPrivateProfileIntW(L"RT", L"bReplaceGameReflections", 1, ini.c_str()) != 0;
             GetPrivateProfileStringW(L"RT", L"fReflectionProbeAmbient", L"2.5", buf, 32, ini.c_str());
             refl.probeAmbient = static_cast<float>(_wtof(buf));
@@ -1179,7 +1201,8 @@ namespace
             refl.screenLightFast = GetPrivateProfileIntW(L"RT", L"bScreenLightFastShadows", 1, ini.c_str()) != 0;  // 0.25.4
             GetPrivateProfileStringW(L"RT", L"fScreenLightStrength", L"2.0", buf, 32, ini.c_str());  // 0.6.151
             refl.screenLightStrength = std::clamp(static_cast<float>(_wtof(buf)), 0.0f, 8.0f);
-            rt::SetGlassRefraction(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGlassRefraction", 1, ini.c_str())));  // 0.6.137; 0.32.1: thin pane on, ini only
+            g_refractionIni = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGlassRefraction", 1, ini.c_str()));  // 0.6.137; 0.32.1: thin pane on
+            rt::SetGlassRefraction(g_refractionIni);
             refl.terminatorFix = GetPrivateProfileIntW(L"RT", L"bRTShadowTerminatorFix", 1, ini.c_str()) != 0;  // 0.6.5
             GetPrivateProfileStringW(L"RT", L"fGIScreenLight", L"1.0", buf, 32, ini.c_str());  // 0.3.3
             refl.giScreenLight = static_cast<float>(_wtof(buf));
@@ -2042,13 +2065,15 @@ namespace
 
     // 0.3.1: hotkey feedback. Logs the line and shows it as a HUD message (the game's own top-left notification), sent
     // from the game's main thread through the SFSE task queue (hotkeys are polled on a render thread).
+    std::atomic<bool> g_quietMessages{ false };  // 0.43.2: no messages over the game while the benchmark takes pictures
+
     void Announce(std::string_view what, std::string_view state, bool always = false)  // 0.5.156: always = even with bOnScreenMessages=0
     {
         REX::INFO("Starlight: {} -> {}", what, state);
         rt::soak::Event("KEY", std::format("{} -> {}", what, state));  // 0.5.205
         rt::overlay::Notify(what == "Warning" ? "WARN" : "KEY", std::format("{}: {}", what, state));  // 0.5.206
         rt::overlay::NoteState(what, state);
-        if (!g_onScreenMessages && !always) return;
+        if (g_quietMessages.load() || (!g_onScreenMessages && !always)) return;
         const auto* tasks = SFSE::GetTaskInterface();
         if (!tasks) return;
         std::string text = std::format("Starlight - {}: {}", what, state);  // 0.5.263: the mod's name (owner, 2026-12-02)
@@ -2781,77 +2806,77 @@ namespace
     std::atomic<int> g_blurYCount{ 0 };
     std::atomic<std::uint64_t> g_frameCounter{ 0 };       // incremented at DeferredComposite
 
-    // 0.6.120: settings benchmark (Alt+Numpad 4, needs Starlight.dev). With the player standing still it changes one
-    // thing at a time from the current quality level, lets it settle, measures, and logs a "[bench]" table.
-    // 0.6.122: + flicker counts, worst frame, video memory, a picture per step and a CSV file, in
+    // 0.43.0: what a benchmark needs from the game: HUD gone and weapon holstered. Both run on the game's main thread,
+    // SEH-guarded (raw pointers only).
+    bool HudMessageGuarded(const RE::BSFixedString* name, RE::UI_MESSAGE_TYPE type)
+    {
+        __try {
+            auto* queue = RE::UIMessageQueue::GetSingleton();
+            if (!queue) return false;
+            queue->AddMessage(*name, type);
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+
+    bool HolsterGuarded(RE::PlayerCharacter* player)
+    {
+        __try {
+            player->DrawWeaponMagicHands(false);
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+
+    // 0.6.120: settings benchmark (Alt+Numpad 4 with Starlight.dev, or iBenchmarkKey). 0.43.0: only the settings a
+    // player has, each with a full-size picture. 0.43.1: about 4 minutes (owner: 80 s was too little, under 5). The
+    // pictures are named like the settings page's (tools/make_previews.py), so this also replaced the preview shot run.
+    // Always from Ultra, everything on, Maximum reflections; the player's settings come back afterwards. Results go to
     // "Starlight Logs\Bench <date time>\".
     namespace bench {
-        using Blas = rt::BlasSettings;
-        using Sun = rt::SunShadowSettings;
-        using Refl = rt::ReflectionSettings;
-        enum Special { kNone, kAllOff, kNoRr, kNoAir };
         struct Step {
-            const char* name;
-            void (*tweak)(Blas&, Sun&, Refl&) = nullptr;
-            int off = -1;    // a MenuEffect switched off for this step
-            int level = -1;  // a whole quality level for this step
-            Special special = kNone;
+            const char* shot;
+            const char* label;
+            int  off = -1;    // a MenuEffect switched off
+            int  level = 4;   // quality level
+            int  amount = 1;  // 0.44.2: 0 low, 1 normal (was 2: Maximum, which is now a much heavier look), 2 maximum
+            bool allOff = false;
+            bool noRefraction = false;  // 0.44.2: Glass Refraction off
         };
-        constexpr std::uint64_t kSettleMs = 3000, kMeasureMs = 4000;
-        const Step kSteps[] = {
-            { "as set (start)" },
-            { "all RT effects off", nullptr, -1, -1, kAllOff },
-            { "reflections off", nullptr, kMeRefl },
-            { "bounce light off", nullptr, kMeGi },
-            { "RT lamps off", nullptr, kMeLamps },
-            { "sun shadows off", nullptr, kMeSun },
-            { "glass reflections off", nullptr, kMeGlass },
-            { "Ray Reconstruction off", nullptr, -1, -1, kNoRr },
-            { "steam and fog shadows off", nullptr, -1, -1, kNoAir },
-            { "water reflections off", [](Blas&, Sun&, Refl& r) { r.waterReflections = false; } },
-            { "bounce light, 4 rays", [](Blas&, Sun&, Refl& r) { r.giRays = 4; } },
-            { "bounce light, 3 rays", [](Blas&, Sun&, Refl& r) { r.giRays = 3; } },  // 0.26.4: ultra has 2 now
-            { "bounce light, 1 ray", [](Blas&, Sun&, Refl& r) { r.giRays = 1; } },
-            { "bounce light, 1 per 4x4 pixels", [](Blas&, Sun&, Refl& r) { r.giTraceScale = 4; } },
-            { "bounce light, every pixel", [](Blas&, Sun&, Refl& r) { r.giTraceScale = 1; } },
-            { "bounce light without sample reuse", [](Blas&, Sun&, Refl& r) { r.giRestir = false; } },
-            { "bounce light without cache or sky light", [](Blas&, Sun&, Refl& r) { r.giLightCache = false; r.giSkyLight = false; } },
-            { "bounce light, 2 real bounces", [](Blas&, Sun&, Refl& r) { r.giBounces = 2; } },  // 0.6.142
-            { "bounce light, 3 real bounces", [](Blas&, Sun&, Refl& r) { r.giBounces = 3; } },
-            { "bounce light cache, on screen only", [](Blas&, Sun&, Refl& r) { r.giCacheOffscreen = false; } },
-            { "bounce light, no lamp shadows at hits", [](Blas&, Sun&, Refl& r) { r.giLampShadowRays = 0; } },
-            { "as set (second)" },
-            { "reflections, 1 ray per 2x2", [](Blas&, Sun&, Refl& r) { r.traceScale = 2; } },
-            { "reflections, ray length 1500", [](Blas&, Sun&, Refl& r) { r.maxDistance = 1500.0f; } },
-            { "reflections, ray length 10000", [](Blas&, Sun&, Refl& r) { r.maxDistance = 10000.0f; } },
-            { "reflections without light cache", [](Blas&, Sun&, Refl& r) { r.reflLightCache = false; } },
-            { "no sun shadows in reflections and bounce", [](Blas&, Sun&, Refl& r) { r.hitShadows = false; } },
-            { "lamp shadow rays, 2", [](Blas&, Sun&, Refl& r) { r.localShadowRays = 2; r.lampShadowsSampled = 2; } },
-            { "lamp shadow rays, 8", [](Blas&, Sun&, Refl& r) { r.localShadowRays = 8; r.lampShadowsSampled = 8; } },
-            { "lamps without sampled shadows", [](Blas&, Sun&, Refl& r) { r.rtLampSampling = false; } },
-            { "lamps without sample reuse", [](Blas&, Sun&, Refl& r) { r.rtLampReuse = false; r.rtLampSpatial = false; } },
-            { "lamps, shadows only where the game has them", [](Blas&, Sun&, Refl& r) { r.rtAllLampShadows = false; } },
-            { "screen and sign lights off", [](Blas&, Sun&, Refl& r) { r.screenLights = false; } },
-            { "screen and sign lights, every shadow ray", [](Blas&, Sun&, Refl& r) { r.screenLightFast = false; } },  // 0.25.4
-            { "as set (third)" },
-            { "sun shadow rays, 4", [](Blas&, Sun& s, Refl&) { s.rays = 4; } },
-            { "sun shadow rays, 2", [](Blas&, Sun& s, Refl&) { s.rays = 2; } },
-            { "sun shadows at half resolution", [](Blas&, Sun& s, Refl&) { s.softScale = 2; } },
-            { "sun shadow ray length 1500", [](Blas&, Sun& s, Refl&) { s.maxDistance = 1500.0f; } },
-            { "characters, 32 within 20", [](Blas& b, Sun&, Refl&) { b.skinSlots = 32; b.skinRadius = 20.0f; } },
-            { "characters, 64 within 40", [](Blas& b, Sun&, Refl&) { b.skinSlots = 64; b.skinRadius = 40.0f; } },
-            { "characters, 256 within 100", [](Blas& b, Sun&, Refl&) { b.skinSlots = 256; b.skinRadius = 100.0f; } },
-            { "scene range 2500", [](Blas& b, Sun&, Refl&) { b.tlasCullDistance = 2500; } },
-            { "scene range 10000", [](Blas& b, Sun&, Refl&) { b.tlasCullDistance = 10000; } },
-            { "leave out more small objects", [](Blas& b, Sun&, Refl&) { b.tlasMinAngle = 0.003f; } },
-            { "whole level Low", nullptr, -1, 1 },
-            { "whole level Medium", nullptr, -1, 2 },
-            { "whole level High", nullptr, -1, 3 },
-            { "whole level Ultra", nullptr, -1, 4 },
-            { "whole level Insane", nullptr, -1, 5 },
-            { "as set (end)" },
+        constexpr Step kSteps[] = {
+            { "Ray tracing on", "everything on (Ultra, Normal reflections)" },
+            { "Ray tracing off", "ray tracing off", -1, 4, 1, true },
+            { "Reflections off", "Reflections off", kMeRefl },
+            { "Bounce lighting off", "Bounce Lighting off", kMeGi },
+            { "RT lamps off", "RT Lamps off", kMeLamps },
+            { "Sun shadows off", "Sun Shadows off", kMeSun },
+            { "Glass reflections off", "Glass Reflections off", kMeGlass },
+            { "Water reflections off", "Water Reflections off", kMeWater },
+            { "Glass refraction off", "Glass Refraction off", -1, 4, 1, false, true },  // 0.44.2
+            { "Ray Reconstruction off", "Ray Reconstruction off", kMeRr },
+            { "Reflection amount Less", "Reflection Amount Low", -1, 4, 0 },
+            { "Reflection amount Maximum", "Reflection Amount Maximum", -1, 4, 2 },  // 0.44.2: Medium (Normal) is the first step
+            { "Quality Low", "quality Low", -1, 1 },
+            { "Quality Medium", "quality Medium", -1, 2 },
+            { "Quality High", "quality High", -1, 3 },
+            { "Quality Insane", "quality Insane", -1, 5 },
+            { "Ray tracing on (end)", "everything on again (compare with step 1)" },  // how much the scene itself changed
         };
+        // The first picture also stands for these: the same settings, so no second wait.
+        constexpr const char* kSameAsFirst[] = { "Reflections on", "Bounce lighting on", "RT lamps on", "Sun shadows on", "Glass reflections on", "Water reflections on",
+            "Ray Reconstruction on", "Glass refraction on", "Reflection amount Medium", "Quality Ultra" };
         constexpr int kCount = static_cast<int>(std::size(kSteps));
+        // The first wait covers the holster animation and the HUD leaving.
+        constexpr std::uint64_t kFirstMs = 8000, kSettleMs = 5000, kInsaneMs = 10000, kMeasureMs = 10000;
+        constexpr std::uint64_t kNudgeEveryMs = 5000;
+        // 0.43.4: the first step also waits until the game has run calmly: no frame over 60 ms and no scene loading for 4 s
+        // (a run started a minute after a load measured 8% low: the bounce light was still building up). At most 45 s.
+        constexpr std::uint64_t kCalmMs = 4000, kCalmMaxMs = 45000;
+        constexpr double kCalmFrameMs = 60.0;
+        std::uint64_t g_calmSince = 0;
+        constexpr const char* kHud[] = { "HUDMenu", "HUDMessagesMenu" };
         using Clock = std::chrono::steady_clock;
 
         int           g_step = -1;  // -1 = not running
@@ -2859,13 +2884,99 @@ namespace
         std::uint64_t g_since = 0, g_measureFrom = 0, g_measureFrame = 0;
         Clock::time_point g_lastTick;
         double        g_worstMs = 0.0;
-        std::uint64_t g_events[4]{};
-        bool          g_haveEvents = false;
-        bool          g_rrWas = false, g_airWas = true, g_probeWas = false, g_sharpWas = false, g_skipWas = false;
+        float         g_gloss = 0.2f, g_strength = 3.0f;
+        int           g_refrWas = 1;  // 0.44.2: the player's glass refraction mode, back after the benchmark
+        bool          g_rrWas = false, g_probeWas = false, g_sharpWas = false, g_skipWas = false;
+        bool          g_effects[kMeCount]{};
         std::vector<std::string> g_rows;
         std::filesystem::path    g_dir;
         std::FILE*    g_csv = nullptr;
         int           g_pictures = 0, g_width = 0, g_height = 0;
+        std::atomic<unsigned> g_hudHidden{ 0 };  // which of kHud were open and got hidden
+        std::mutex  g_placeLock;
+        std::string g_placeName;  // 0.43.3: the start of every picture's file name
+
+        // "<place> - <setting>.jpg". The game's names are UTF-8.
+        std::filesystem::path PictureFile(const char* setting)
+        {
+            std::string name;
+            {
+                std::lock_guard lock(g_placeLock);
+                name = g_placeName.empty() ? std::string("Unknown place") : g_placeName;
+            }
+            for (char& c : name)
+                if (static_cast<unsigned char>(c) < 32 || std::strchr("\\/:*?\"<>|", c)) c = '_';
+            name += std::string(" - ") + setting + ".jpg";
+            return g_dir / std::filesystem::path(std::u8string(name.begin(), name.end()));
+        }
+
+        void PrepareScene()
+        {
+            const auto* tasks = SFSE::GetTaskInterface();
+            if (!tasks) {
+                REX::WARN("Starlight: [bench] no task interface: the HUD and weapon are left as they are");
+                return;
+            }
+            tasks->AddTask([] {
+                if (auto* player = RE::PlayerCharacter::GetSingleton())
+                    REX::INFO("Starlight: [bench] weapon holster {}", HolsterGuarded(player) ? "asked" : "FAILED");
+                if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+                    const char *loc = nullptr, *cell = nullptr, *world = nullptr;
+                    bool interior = false;
+                    if (PlaceGuarded(player, &loc, &cell, &world, &interior)) {
+                        std::lock_guard lock(g_placeLock);
+                        g_placeName = loc && *loc ? loc : cell && *cell ? cell : world && *world ? world : "";
+                        REX::INFO("Starlight: [bench] place for the picture names: \"{}\"", g_placeName);
+                    }
+                }
+            });
+        }
+
+        void HideHud()
+        {
+            const auto* tasks = SFSE::GetTaskInterface();
+            if (!tasks) return;
+            tasks->AddTask([] {
+                const auto* ui = RE::UI::GetSingleton();
+                unsigned hidden = 0;
+                for (unsigned i = 0; ui && i < std::size(kHud); ++i) {
+                    const RE::BSFixedString name(kHud[i]);
+                    bool open = false;
+                    if (MenuOpenGuarded(ui, &name, open) && open && HudMessageGuarded(&name, RE::UI_MESSAGE_TYPE::kHide))
+                        hidden |= 1u << i;
+                }
+                if (!hidden) return;
+                g_hudHidden |= hidden;
+                REX::INFO("Starlight: [bench] HUD hide asked (bits {})", hidden);
+            });
+        }
+
+        void RestoreHud()
+        {
+            const auto* tasks = SFSE::GetTaskInterface();
+            if (!tasks) return;
+            tasks->AddTask([] {
+                const unsigned hidden = g_hudHidden.exchange(0);
+                for (unsigned i = 0; i < std::size(kHud); ++i) {
+                    if (!(hidden & (1u << i))) continue;
+                    const RE::BSFixedString name(kHud[i]);
+                    HudMessageGuarded(&name, RE::UI_MESSAGE_TYPE::kShow);
+                }
+            });
+        }
+
+        void LogHudState()  // proof in the log that the hide took
+        {
+            const auto* tasks = SFSE::GetTaskInterface();
+            if (!tasks) return;
+            tasks->AddTask([] {
+                const auto* ui = RE::UI::GetSingleton();
+                const RE::BSFixedString name(kHud[0]);
+                bool open = false;
+                if (ui && MenuOpenGuarded(ui, &name, open))
+                    REX::INFO("Starlight: [bench] HUD menu {} at the first picture", open ? "STILL OPEN" : "closed");
+            });
+        }
 
         // The game's idle camera (it circles the player after a while without input) would spoil a run, so it is switched
         // off while the benchmark runs: [Camera] bDisableAutoVanityMode, in memory only.
@@ -2893,14 +3004,20 @@ namespace
             }
         }
 
-        float g_startCam[3]{};
-        bool  g_haveStartCam = false;
-        int   g_movedSteps = 0;
+        // 0.43.3: pictures only compare from one spot and one view, so moving or looking around cancels the run. The
+        // reference is taken at the first measurement (after the holster); the mouse nudges stay far below the limit.
+        float g_refPos[3]{}, g_refFwd[3]{};
+        bool  g_haveRef = false;
+        float g_maxTurn = 0.0f;  // degrees, for the log
+        constexpr float kMoveLimit = 0.3f, kTurnLimit = 3.0f;
 
-        // 0.6.143: bDisableAutoVanityMode alone did not stop the idle camera (it took over 5 minutes into a run), so the
-        // run also looks "not idle": the mouse moves one count right and, a moment later, one back. Net zero, done while a
-        // step settles (not measured), and only while the game itself has the focus.
+        // 0.6.143: the setting alone did not stop the idle camera, so the run also looks "not idle": the mouse moves a
+        // few counts right and, a moment later, back. Net zero, at the start of every step (not measured or pictured),
+        // and only while the game itself has the focus.
+        constexpr long kNudge = 6;
         bool g_nudged = false;
+        long g_nudgeDir = 1;  // 0.43.7: flips each cycle so a one-sided error in the back-move cancels instead of adding up
+        std::uint64_t g_nudgeAt = 0;
 
         void Nudge(long dx)
         {
@@ -2918,8 +3035,9 @@ namespace
         void NudgeBack()
         {
             if (!g_nudged) return;
-            Nudge(-1);
+            Nudge(-kNudge * g_nudgeDir);
             g_nudged = false;
+            g_nudgeDir = -g_nudgeDir;
         }
 
         // The log into the run's folder, so that folder is all a tester has to send. The Windows user name is taken out of
@@ -2956,60 +3074,65 @@ namespace
             const int fg = rt::FrameGenMode();
             line(std::format("Frame Generation: {}", fg == 1 ? "on" : fg == 2 ? "auto" : fg == 0 ? "off" : "not set by the game"));
             line(std::format("Ray Reconstruction: {}", rt::RayReconstructionRunning() ? "running" : "not running"));
-            line(std::format("quality level: reflections {}, shadows {} (1 Low .. 4 Ultra, 5 Insane)", g_refl, g_shadow));
-            for (int e = 0; e < kMeCount; ++e) line(std::format("{}: {}", kMeName[e], g_menuEffectOn[e].load() ? "On" : "Off"));
             line(std::format("place: {} {}", place.empty() ? "(unknown)" : place, where));
             std::fclose(f);
         }
 
-        // Undoes what the step's special case or effect switch changed.
-        void Undo(const Step& s)
+        void UndoAllOff()
         {
-            if (s.off >= 0) SetMenuEffect(s.off, g_menuEffectOn[s.off].load());
-            if (s.special == kNoRr || s.special == kAllOff) rt::SetRrPaused(g_rrWas);
-            if (s.special == kNoAir) rt::SetAirShadows(g_airWas);
-            if (s.special == kAllOff) {
-                g_hideGlassProbe = g_probeWas;
-                g_sharpGlass = g_sharpWas;
-                g_skipThickGlassLayer = g_skipWas;
-            }
+            g_hideGlassProbe = g_probeWas;
+            g_sharpGlass = g_sharpWas;
+            g_skipThickGlassLayer = g_skipWas;
         }
 
         void Finish()
         {
             NudgeBack();
-            Undo(kSteps[g_step]);
+            if (kSteps[g_step].allOff) UndoAllOff();
             g_step = -1;
-            g_benchTweak = nullptr;
-            ApplyQuality(g_refl, g_shadow, "benchmark done");
+            g_quietMessages = false;
+            for (int e = 0; e < kMeCount; ++e) g_menuEffectOn[e] = g_effects[e];
+            for (int e = 0; e < kMeCount; ++e)
+                if (e != kMeGlass || g_refl != 1) SetMenuEffect(e, true);
+            rt::SetRrPaused(g_rrWas);
+            rt::SetGlassRefraction(g_refrWas);  // 0.44.2
+            ApplyQuality(g_refl, g_shadow, "benchmark done");  // switches the menu's Off effects off again
+            rt::SetReflectionLook(g_gloss, g_strength);
             if (g_csv) std::fclose(g_csv);
             g_csv = nullptr;
             HoldIdleCamera(false);
+            rt::overlay::HoldHidden(false);
+            RestoreHud();
         }
 
         void Begin(int step)
         {
+            if (g_step >= 0 && kSteps[g_step].allOff) UndoAllOff();
             const Step& s = kSteps[step];
-            if (g_step >= 0) Undo(kSteps[g_step]);
-            g_benchTweak = s.tweak;
-            ApplyQuality(s.level >= 0 ? s.level : g_refl, s.level >= 0 ? s.level : g_shadow, "benchmark");
+            g_step = step;
+            // Back to everything on at this step's level, then the one thing it changes.
+            ApplyQuality(s.level, s.level, "benchmark");
+            for (int e = 0; e < kMeCount; ++e)
+                if (e != kMeGlass || s.level != 1) SetMenuEffect(e, true);
+            const float gloss = s.amount == 0 ? g_reflLessGloss : s.amount == 2 ? g_reflMaxGloss : g_reflNormalGloss;  // 0.44.2: Normal's own values
+            const float strength = s.amount == 0 ? g_reflLessStrength : s.amount == 2 ? g_reflMaxStrength : g_reflNormalStrength;
+            rt::SetReflectionLook(gloss, strength);
+            rt::SetGlassRefraction(s.noRefraction ? 0 : (g_refractionIni > 0 ? g_refractionIni : 1));  // 0.44.2: on, except in its own step
             if (s.off >= 0) SetMenuEffect(s.off, false);
-            if (s.special == kNoRr || s.special == kAllOff) g_rrWas = rt::RrPaused();
-            if (s.special == kNoRr) rt::SetRrPaused(true);
-            if (s.special == kNoAir) g_airWas = rt::SetAirShadows(false);
-            if (s.special == kAllOff) {
+            if (s.allOff) {
                 g_probeWas = g_hideGlassProbe.load();
                 g_sharpWas = g_sharpGlass.load();
                 g_skipWas = g_skipThickGlassLayer.load();
                 ApplyBaselineOff("benchmark");
             }
-            g_step = step;
             g_since = GetTickCount64();
             g_measureFrom = 0;
+            if (step == 0) { g_calmSince = g_since; g_lastTick = Clock::now(); }
+            HideHud();
             NudgeBack();
-            Nudge(1);
+            Nudge(kNudge * g_nudgeDir);
             g_nudged = true;
-            Announce("Benchmark", std::format("{}/{}: {} (stand still)", step + 1, kCount, s.name), true);
+            g_nudgeAt = g_since;
         }
 
         void Toggle()
@@ -3025,17 +3148,23 @@ namespace
             }
             g_refl = g_appliedRefl;
             g_shadow = g_appliedShadow;
+            g_gloss = rt::AdjustReflectionGloss(0.0f);
+            g_strength = rt::AdjustReflectionStrength(0.0f);
+            g_rrWas = rt::RrPaused();
+            g_refrWas = rt::GlassRefractionMode();  // 0.44.2
             g_rows.clear();
             g_pictures = g_width = g_height = 0;
             const std::string place = rt::soak::Enabled() ? rt::soak::GetSummary().place : std::string();
             float cam[3]{};
             const bool haveCam = rt::soak::CameraPosition(cam);
-            for (int i = 0; i < 3; ++i) g_startCam[i] = cam[i];
-            g_haveStartCam = haveCam;
-            g_movedSteps = 0;
-            rt::ClearGiBouncesKey();  // the bounce steps must not be overruled by the test key
+            g_haveRef = false;
+            g_maxTurn = 0.0f;
+            {
+                std::lock_guard lock(g_placeLock);
+                g_placeName.clear();
+            }
+            rt::ClearGiBouncesKey();  // the quality steps must not be overruled by the test keys
             rt::ClearScreenLightsKey();
-            HoldIdleCamera(true);
             const std::string where = haveCam ? std::format("({:.0f} {:.0f} {:.0f})", cam[0], cam[1], cam[2]) : std::string("(position unknown)");
             if (const auto logs = SFSE::log::log_directory()) {
                 SYSTEMTIME st{};
@@ -3044,19 +3173,29 @@ namespace
                 std::error_code ec;
                 std::filesystem::create_directories(g_dir, ec);
                 g_csv = _wfopen((g_dir / L"results.csv").c_str(), L"w");
-                if (g_csv) {
-                    std::fprintf(g_csv, "step,setting,fps,frame ms,worst frame ms,RT ms,bounce ms,reflections ms,lamps ms,sun ms,glass ms,scene ms,"
-                                        "shadow flickers/s,reflection flickers/s,bounce flickers/s,lamp flickers/s,video memory MB,quality,place,position\n");
-                }
+                if (g_csv)
+                    std::fprintf(g_csv, "step,setting,picture,fps,frame ms,worst frame ms,RT ms,bounce ms,reflections ms,lamps ms,sun ms,glass ms,scene ms,"
+                                        "video memory MB,place,position\n");
             }
-            REX::INFO("Starlight: [bench] start: quality {} / {} at \"{}\" {}, {} steps of {} s, results in {}", g_refl, g_shadow, place, where,
-                kCount, (kSettleMs + kMeasureMs) / 1000, rt::report::NoUser(g_dir.string()));
-            WriteInfo(place, where);  // 0.6.143
+            REX::INFO("Starlight: [bench] start: quality was {} / {} at \"{}\" {}, {} steps, results in {}", g_refl, g_shadow, place, where,
+                kCount, rt::report::NoUser(g_dir.string()));
+            WriteInfo(place, where);
+            // The one message, before the HUD goes; nothing is shown again until the run ends.
+            Announce("Benchmark", std::format("about {} minutes: hands off", (kFirstMs - kSettleMs + kInsaneMs - kSettleMs + kCount * (kSettleMs + kMeasureMs) + 30000) / 60000), true);
+            for (int e = 0; e < kMeCount; ++e) {
+                g_effects[e] = g_menuEffectOn[e].load();
+                g_menuEffectOn[e] = true;
+            }
+            HoldIdleCamera(true);
+            rt::overlay::HoldHidden(true);
+            g_quietMessages = true;
+            PrepareScene();
             Begin(0);
         }
 
         void Report(std::uint64_t now, std::uint64_t frame)
         {
+            const Step& s = kSteps[g_step];
             double ms[rt::soak::kGpuChannels];
             rt::soak::BenchRead(ms);
             double total = 0.0;
@@ -3066,56 +3205,78 @@ namespace
             const double bounce = ms[rt::soak::kGpuGi], refl = ms[rt::soak::kGpuReflections], lamps = ms[rt::soak::kGpuLamps];
             const double sun = ms[rt::soak::kGpuSun] + ms[rt::soak::kGpuSoft], glass = ms[rt::soak::kGpuGlass];
             const double scene = ms[rt::soak::kGpuBlas] + ms[rt::soak::kGpuTlas];
-            std::uint64_t events[4]{};
-            const bool haveEvents = g_haveEvents && rt::soak::BenchEvents(events);
-            double rate[4]{};
-            for (int i = 0; haveEvents && i < 4; ++i) rate[i] = static_cast<double>(events[i] - g_events[i]) / seconds;
             std::uint64_t used = 0, budget = 0;
             rt::VramInfo(GetEngineDevice(), used, budget);
             const std::uint64_t mb = used >> 20;
-            std::string label = kSteps[g_step].name;
-            float at[3]{};
-            if (g_haveStartCam && rt::soak::CameraPosition(at) &&
-                std::hypot(at[0] - g_startCam[0], at[1] - g_startCam[1], at[2] - g_startCam[2]) > 0.5f) {
-                label += " [CAMERA MOVED]";
-                ++g_movedSteps;
-            }
-            const char* name = label.c_str();
-            const std::string flicker = haveEvents ? std::format("shadow {:.1f} refl {:.1f} bounce {:.1f} lamps {:.1f}", rate[0], rate[1], rate[2], rate[3])
-                                                   : std::string("not counted (soak monitor off)");
-            g_rows.push_back(std::format("{:<44} fps {:5.1f} frame {:6.2f} worst {:6.1f} | RT {:6.2f} = bounce {:5.2f} refl {:5.2f} lamps {:5.2f} sun {:5.2f} glass {:5.2f} scene {:5.2f} | flickers/s {} | VRAM {} MB",
-                name, 1000.0 / frameMs, frameMs, g_worstMs, total, bounce, refl, lamps, sun, glass, scene, flicker, mb));
+            std::string label = s.label;
+            g_rows.push_back(std::format("{:<44} fps {:5.1f} frame {:6.2f} worst {:6.1f} | RT {:6.2f} = bounce {:5.2f} refl {:5.2f} lamps {:5.2f} sun {:5.2f} glass {:5.2f} scene {:5.2f} | VRAM {} MB",
+                label, 1000.0 / frameMs, frameMs, g_worstMs, total, bounce, refl, lamps, sun, glass, scene, mb));
             REX::INFO("Starlight: [bench] {}", g_rows.back());
             if (g_csv) {
                 const std::string place = rt::soak::Enabled() ? rt::soak::GetSummary().place : std::string();
                 float cam[3]{};
                 rt::soak::CameraPosition(cam);
-                const auto count = [&](int i) { return haveEvents ? std::format("{:.2f}", rate[i]) : std::string(); };
-                const std::string line = std::format("{},\"{}\",{:.2f},{:.2f},{:.1f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{},{},{},{},{},{} / {},\"{}\",{:.0f} {:.0f} {:.0f}\n",
-                    g_step + 1, name, 1000.0 / frameMs, frameMs, g_worstMs, total, bounce, refl, lamps, sun, glass, scene,
-                    count(0), count(1), count(2), count(3), mb, g_refl, g_shadow, place, cam[0], cam[1], cam[2]);
+                const std::string line = std::format("{},\"{}\",{},{:.2f},{:.2f},{:.1f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{},\"{}\",{:.0f} {:.0f} {:.0f}\n",
+                    g_step + 1, label, s.shot, 1000.0 / frameMs, frameMs, g_worstMs, total, bounce, refl, lamps, sun, glass, scene,
+                    mb, place, cam[0], cam[1], cam[2]);
                 std::fputs(line.c_str(), g_csv);
                 std::fflush(g_csv);
-                // The picture is taken after the numbers, so its cost is in no measurement.
-                if (rt::bench::SaveWindowPicture(g_dir / std::format("{:02} {}.jpg", g_step + 1, name), g_width, g_height, !g_devCopy)) ++g_pictures;
             }
+            // The picture is taken after the numbers, so its cost is in no measurement.
+            if (g_step == 0) LogHudState();
+            if (rt::bench::SaveWindowPicture(PictureFile(s.shot), g_width, g_height)) ++g_pictures;
+            else REX::WARN("Starlight: [bench] no picture for {} (is the game in front?)", s.shot);
         }
 
         void Tick(std::uint64_t frame)
         {
             if (g_step < 0) return;
-            if (g_nudged && GetTickCount64() - g_since > 400) NudgeBack();
+            if (g_nudged && GetTickCount64() - g_nudgeAt > 300) NudgeBack();
+            // Also during long steps, but never in the last second: the picture is taken then.
+            if (!g_nudged && GetTickCount64() - g_nudgeAt > kNudgeEveryMs &&
+                (g_measureFrom == 0 || GetTickCount64() - g_measureFrom + 1000 < kMeasureMs)) {
+                Nudge(kNudge * g_nudgeDir);
+                g_nudged = true;
+                g_nudgeAt = GetTickCount64();
+            }
             if (rt::SceneLoading()) { Toggle(); return; }
+            float pos[3]{}, fwd[3]{};
+            if (g_haveRef && rt::soak::CameraView(pos, fwd)) {
+                const float moved = std::hypot(pos[0] - g_refPos[0], pos[1] - g_refPos[1], pos[2] - g_refPos[2]);
+                const float dot = fwd[0] * g_refFwd[0] + fwd[1] * g_refFwd[1] + fwd[2] * g_refFwd[2];
+                const float turn = std::acos(std::clamp(dot, -1.0f, 1.0f)) * 57.2958f;
+                g_maxTurn = (std::max)(g_maxTurn, turn);
+                if (moved > kMoveLimit || turn > kTurnLimit) {
+                    REX::INFO("Starlight: [bench] cancelled: the view moved {:.2f} and turned {:.1f} degrees", moved, turn);
+                    Finish();
+                    Announce("Benchmark", "cancelled because you moved, settings restored", true);
+                    return;
+                }
+            }
             const std::uint64_t now = GetTickCount64();
             const auto tick = Clock::now();
             if (g_measureFrom == 0) {
-                if (now - g_since < kSettleMs) return;
+                const std::uint64_t settle = g_step == 0 ? kFirstMs : kSteps[g_step].level == 5 ? kInsaneMs : kSettleMs;
+                if (now - g_since < settle) {
+                    if (g_step == 0) g_lastTick = tick;
+                    return;
+                }
+                if (g_step == 0) {
+                    const double dt = std::chrono::duration<double, std::milli>(tick - g_lastTick).count();
+                    g_lastTick = tick;
+                    if (dt > kCalmFrameMs || rt::SceneSettling()) g_calmSince = now;
+                    const bool timedOut = now - g_since > kCalmMaxMs;
+                    if (now - g_calmSince < kCalmMs && !timedOut) return;
+                    if (timedOut) REX::WARN("Starlight: [bench] the game never ran calmly for {} s: measuring anyway (the first numbers may be low)", kCalmMaxMs / 1000);
+                    else REX::INFO("Starlight: [bench] the game ran calmly after {:.1f} s: measuring", static_cast<double>(now - g_since) / 1000.0);
+                }
+                if (!g_haveRef) g_haveRef = rt::soak::CameraView(g_refPos, g_refFwd);
                 g_measureFrom = now;
                 g_measureFrame = frame;
                 g_lastTick = tick;
                 g_worstMs = 0.0;
-                g_haveEvents = rt::soak::BenchEvents(g_events);
                 rt::soak::BenchReset();
+                HideHud();
                 return;
             }
             g_worstMs = (std::max)(g_worstMs, std::chrono::duration<double, std::milli>(tick - g_lastTick).count());
@@ -3124,6 +3285,12 @@ namespace
             Report(now, frame);
             if (g_step + 1 < kCount) { Begin(g_step + 1); return; }
             Finish();
+            // Long since written (the first picture is over a minute old by now).
+            std::error_code ec;
+            for (const char* name : kSameAsFirst)
+                if (std::filesystem::copy_file(PictureFile(kSteps[0].shot), PictureFile(name),
+                        std::filesystem::copy_options::overwrite_existing, ec))
+                    ++g_pictures;
             REX::INFO("Starlight: [bench] ---- results (ms of graphics card time per frame) ----");
             for (const auto& row : g_rows) {
                 REX::INFO("Starlight: [bench] {}", row);
@@ -3131,22 +3298,17 @@ namespace
             }
             REX::INFO("Starlight: [bench] {} pictures ({}x{}) and results.csv in {}", g_pictures, g_width, g_height, rt::report::NoUser(g_dir.string()));
             if (std::FILE* f = _wfopen((g_dir / L"info.txt").c_str(), L"a")) {  // 0.6.143
-                std::fprintf(f, "finished; the camera had moved in %d step(s)\n", g_movedSteps);
+                if (g_haveRef) std::fprintf(f, "finished; the view stayed still (largest turn %.1f degrees)\n", g_maxTurn);
+                else std::fprintf(f, "finished; the camera was not watched (soak monitor off)\n");
                 std::fclose(f);
             }
-            Announce("Benchmark", g_movedSteps ? std::format("finished, but the camera moved in {} steps: run it again", g_movedSteps)
-                                              : std::string("finished. Send the newest Bench folder in SFSE\\Logs\\Starlight Logs"), true);
+            Announce("Benchmark", "finished. Results are in the newest Bench folder in SFSE\\Logs\\Starlight Logs", true);
             CopyLog();  // last, so the finish lines are in it
         }
     }
-    // 0.6.127: preview shot run (Alt+Numpad 7, needs Starlight.dev): only the pictures the OSF Settings page shows, each
-    // on / off pair back to back so the light and people barely change. Always from Ultra with everything on and Maximum
-    // reflections, whatever the menu says; files are named like the textures (tools/make_previews.py reads them) and go
-    // to "Starlight Logs\Preview <date time>\". The settings are put back afterwards.
     // 0.26.0: the slow-frame test (Alt+Numpad 8, development copy). Lone frames where the bounce light and reflection rays
     // take 10x as long (0.25.8). It leaves one suspect out at a time, 5 s each, round and round for 10 minutes, and counts
     // the slow frames per setting: a suspect whose turns never have one is the likely cause.
-    namespace preview { bool Running(); }
     namespace hunt {
         constexpr int kVariants = 4;
         constexpr const char* kName[kVariants] = { "everything in", "screens and holograms left out", "people left out", "light memory off" };
@@ -3191,7 +3353,7 @@ namespace
         void Toggle()
         {
             if (g_start) return Stop("stopped");
-            if (bench::g_step >= 0 || preview::Running()) return;
+            if (bench::g_step >= 0) return;
             g_leftOutWas = rt::SceneLeaveOut();
             for (int v = 0; v < kVariants; ++v) g_slow[v] = g_turns[v] = 0;
             g_variant = 0;
@@ -3358,7 +3520,7 @@ namespace
         {
             if (!rt::soak::Enabled()) return;
             const std::uint64_t now = GetTickCount64();
-            const bool blocked = rt::SceneLoading() || rt::SceneSettling() || bench::g_step >= 0 || preview::Running() || hunt::g_start != 0;
+            const bool blocked = rt::SceneLoading() || rt::SceneSettling() || bench::g_step >= 0 || hunt::g_start != 0;
             const double recent = RecentTotal();
             // 0.34.0: F6 starts the test. 0.35.2: a small thread watches the key every 10 ms, because in a 0.5 s-per-frame lag
             // the per-frame check missed most taps (owner: "I have to hit F6 a lot"). It remembers the tap and whether Shift was down.
@@ -3502,144 +3664,6 @@ namespace
         }
     }
 
-    namespace preview {
-        struct Shot {
-            const char* name;
-            int off = -1;     // a MenuEffect switched off
-            int level = 4;    // quality level
-            int amount = 2;   // 0 less, 1 medium, 2 maximum
-            bool allOff = false;
-            bool rrOff = false;
-        };
-        const Shot kShots[] = {
-            { "raytracing_on" }, { "raytracing_off", -1, 4, 2, true },
-            { "reflections_on" }, { "reflections_off", kMeRefl },
-            { "amount_less", -1, 4, 0 }, { "amount_medium", -1, 4, 1 }, { "amount_maximum" },
-            { "bounce_on" }, { "bounce_off", kMeGi },
-            { "lamps_on" }, { "lamps_off", kMeLamps },
-            { "sun_on" }, { "sun_off", kMeSun },
-            { "glass_on" }, { "glass_off", kMeGlass },
-            { "rr_on" }, { "rr_off", -1, 4, 2, false, true },
-            { "quality_low", -1, 1 }, { "quality_medium", -1, 2 }, { "quality_high", -1, 3 }, { "quality_ultra" },
-        };
-        constexpr int kCount = static_cast<int>(std::size(kShots));
-        // The first wait is longer so the "starting" message has left the screen.
-        constexpr std::uint64_t kFirstMs = 8000, kSettleMs = 4000;
-
-        int           g_shot = -1;  // -1 = not running
-        std::uint64_t g_since = 0;
-        int           g_refl = 4, g_shadow = 4, g_taken = 0, g_width = 0, g_height = 0;
-        float         g_gloss = 0.2f, g_strength = 3.0f, g_cam[3]{};
-        bool          g_haveCam = false, g_moved = false, g_rrWas = false, g_probeWas = false, g_sharpWas = false, g_skipWas = false;
-        bool          g_effects[kMeCount]{};
-        std::filesystem::path g_dir;
-
-        bool Running() { return g_shot >= 0; }
-
-        // Back to everything on at this shot's level.
-        void Base(const Shot& s)
-        {
-            ApplyQuality(s.level, s.level, "preview shots");
-            for (int e = 0; e < kMeCount; ++e)
-                if (e != kMeGlass || s.level != 1) SetMenuEffect(e, true);
-            const float gloss = s.amount == 0 ? g_reflLessGloss : s.amount == 2 ? g_reflMaxGloss : g_baseRefl.glossRoughScale;
-            const float strength = s.amount == 0 ? g_reflLessStrength : s.amount == 2 ? g_reflMaxStrength : g_baseRefl.glossStrength;
-            rt::SetReflectionLook(gloss, strength);
-        }
-
-        void UndoAllOff()
-        {
-            g_hideGlassProbe = g_probeWas;
-            g_sharpGlass = g_sharpWas;
-            g_skipThickGlassLayer = g_skipWas;
-        }
-
-        void Begin(int shot)
-        {
-            if (g_shot >= 0 && kShots[g_shot].allOff) UndoAllOff();
-            const Shot& s = kShots[shot];
-            Base(s);
-            if (s.off >= 0) SetMenuEffect(s.off, false);
-            if (s.rrOff) rt::SetRrPaused(true);
-            if (s.allOff) {
-                g_probeWas = g_hideGlassProbe.load();
-                g_sharpWas = g_sharpGlass.load();
-                g_skipWas = g_skipThickGlassLayer.load();
-                ApplyBaselineOff("preview shots");
-            }
-            g_shot = shot;
-            g_since = GetTickCount64();
-        }
-
-        void Finish()
-        {
-            if (kShots[g_shot].allOff) UndoAllOff();
-            g_shot = -1;
-            for (int e = 0; e < kMeCount; ++e) g_menuEffectOn[e] = g_effects[e];
-            for (int e = 0; e < kMeCount; ++e)
-                if (e != kMeGlass || g_refl != 1) SetMenuEffect(e, true);
-            rt::SetRrPaused(g_rrWas);
-            ApplyQuality(g_refl, g_shadow, "preview shots done");  // switches the menu's Off effects off again
-            rt::SetReflectionLook(g_gloss, g_strength);
-            bench::HoldIdleCamera(false);
-            rt::overlay::HoldHidden(false);
-        }
-
-        void Toggle()
-        {
-            if (g_shot >= 0) {
-                Finish();
-                Announce("Preview shots", "cancelled, settings restored", true);
-                return;
-            }
-            if (bench::g_step >= 0 || g_appliedRefl < 0 || g_appliedShadow < 0 || g_masterOff.load() || g_baselineOff.load()) {
-                Announce("Preview shots", "needs a quality level (not custom), RT on and no benchmark running", true);
-                return;
-            }
-            const auto logs = SFSE::log::log_directory();
-            if (!logs) return;
-            SYSTEMTIME st{};
-            GetLocalTime(&st);
-            g_dir = *logs / L"Starlight Logs" / std::format(L"Preview {:04}-{:02}-{:02} {:02}.{:02}.{:02}", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-            std::error_code ec;
-            std::filesystem::create_directories(g_dir, ec);
-            g_refl = g_appliedRefl;
-            g_shadow = g_appliedShadow;
-            g_gloss = rt::AdjustReflectionGloss(0.0f);
-            g_strength = rt::AdjustReflectionStrength(0.0f);
-            g_rrWas = rt::RrPaused();
-            for (int e = 0; e < kMeCount; ++e) {
-                g_effects[e] = g_menuEffectOn[e].load();
-                g_menuEffectOn[e] = true;
-            }
-            g_taken = g_width = g_height = 0;
-            g_moved = false;
-            g_haveCam = rt::soak::CameraPosition(g_cam);
-            bench::HoldIdleCamera(true);
-            rt::overlay::HoldHidden(true);
-            Announce("Preview shots", std::format("starting, about {} seconds: stand still", (kFirstMs + (kCount - 1) * kSettleMs) / 1000), true);
-            REX::INFO("Starlight: [preview] {} pictures in {}", kCount, rt::report::NoUser(g_dir.string()));
-            Begin(0);
-        }
-
-        void Tick()
-        {
-            if (g_shot < 0) return;
-            if (rt::SceneLoading()) { Toggle(); return; }
-            if (GetTickCount64() - g_since < (g_shot == 0 ? kFirstMs : kSettleMs)) return;
-            float at[3]{};
-            if (g_haveCam && rt::soak::CameraPosition(at) && std::hypot(at[0] - g_cam[0], at[1] - g_cam[1], at[2] - g_cam[2]) > 0.5f)
-                g_moved = true;
-            if (rt::bench::SaveWindowPicture(g_dir / std::format("{}.jpg", kShots[g_shot].name), g_width, g_height)) ++g_taken;
-            else REX::WARN("Starlight: [preview] no picture for {} (is the game in front?)", kShots[g_shot].name);
-            if (g_shot + 1 < kCount) { Begin(g_shot + 1); return; }
-            Finish();
-            REX::INFO("Starlight: [preview] {} of {} pictures ({}x{}){} in {}", g_taken, kCount, g_width, g_height,
-                g_moved ? ", CAMERA MOVED" : "", rt::report::NoUser(g_dir.string()));
-            Announce("Preview shots", g_taken < kCount ? std::format("finished, but only {} of {} pictures were taken", g_taken, kCount)
-                : g_moved ? std::string("finished, but the camera moved: run it again") : std::string("finished, settings restored"), true);
-        }
-    }
     std::uint64_t ShadowMapRunLog::g_frameCounterForLog() { return g_frameCounter.load(); }  // 0.5.162
     std::uint64_t CurrentFrame() { return g_frameCounter.load(); }  // 0.5.36
     std::atomic<std::uint64_t> g_lastRtFrame{ ~0ull };   // frame of the last RT update
@@ -4505,7 +4529,7 @@ namespace
             }
             static bool benchWasDown = false;  // 0.6.142
             const bool benchDown = g_benchKey && (GetAsyncKeyState(g_benchKey) & 0x8000) != 0;
-            if (benchDown && !benchWasDown && !preview::Running()) { hunt::Stop("stopped"); bench::Toggle(); }
+            if (benchDown && !benchWasDown) { hunt::Stop("stopped"); bench::Toggle(); }
             benchWasDown = benchDown;
             // F8 during a benchmark would spoil it: it cancels the run instead.
             bool f8Press = masterDown && !masterWasDown && !resetPress;
@@ -4587,7 +4611,6 @@ namespace
             const bool kCtrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
             const bool kAlt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
             bench::Tick(g_frameCounter.load());
-            preview::Tick();
             hunt::Tick();
             slowtest::Tick();  // 0.33.0
             static bool reflWasDown = false;  // 0.2.25: R2 reflection debug views
@@ -4688,15 +4711,12 @@ namespace
                 const std::string state = strength ? std::format("strength x{}", strength) : std::string("off (they light things through bounce light)");
                 Announce("Screens and signs as lights", state.c_str());
             }
-            if (sepDown && !sepWasDown && kAlt && !kCtrl && g_devCopy) {  // 0.6.127: Alt+Numpad 7 = preview shots
-                preview::Toggle();
-            }
             sepWasDown = sepDown;
             static bool thinWasDown = false;  // 0.2.51 (G3): thin-glass RT reflections on/off
             const bool thinDown = g_thinGlassKey && (GetAsyncKeyState(g_thinGlassKey) & 0x8000) != 0;
             if (thinDown && !thinWasDown && kAlt && !kCtrl && g_devCopy) {  // 0.6.120: Alt+Numpad 4 = settings benchmark
                 hunt::Stop("stopped");
-                if (!preview::Running()) bench::Toggle();
+                bench::Toggle();
             }
             if (thinDown && !thinWasDown && !kAlt) {
                 static const char* const kThin[3] = { "off", "on",
@@ -5100,7 +5120,7 @@ namespace
         row("Ctrl+Alt+" + n3, "Lamp shadow terminator fix", Last("Lamp shadow terminator fix", "on (ini)"));
         row(n8, "The game's cubemap reflections on glass", g_hideGlassProbe.load() ? "hidden" : "shown");
         if (g_devCopy)
-            row("Alt+" + n4, "Benchmark: try each setting alone (7 minutes, stand still)", bench::g_step >= 0 ? "running" : "-");
+            row("Alt+" + n4, "Benchmark: every setting, with pictures (4 minutes)", bench::g_step >= 0 ? "running" : "-");
         row("Ctrl+" + n6, "Debug: lamp test views (squares around trees)", "press to step");
         row("Alt+" + n6, "Debug: characters left out of RT", (rt::SceneLeaveOut() & 1u) ? "LEFT OUT" : "in");
         row("Alt+" + n9, "Debug: objects attached to characters left out of RT", (rt::SceneLeaveOut() & 2u) ? "LEFT OUT" : "in");

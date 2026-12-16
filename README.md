@@ -1,4 +1,4 @@
-﻿# Starlight - Starfield Ray Tracing 0.42.8
+﻿# Starlight - Starfield Ray Tracing 0.44.5
 
 _Called "Starfield RT" (StarfieldRT.dll, GitHub repository StarfieldRT) before 0.5.264._
 
@@ -51,7 +51,9 @@ An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global ill
   - **Ray Tracing** (On / Off; Off is the same as F8).
   - **Ray Tracing Quality** (Low / Medium / High / Ultra, starts at Ultra; the menu's choice overrides the ini's levels). Low has no ray-traced glass reflections.
   - `iReflectionQuality=5` / `iShadowQuality=5` in the ini selects **Insane** (every range and count maxed, full-resolution GI; much slower) until the menu's quality is changed.
-  - **Reflection Amount** is Less / Medium / Maximum (starts at Maximum).
+  - **Reflection Amount** is Low / Normal / Maximum (starts at Normal; Normal is what Maximum was before 0.43.16, Low about half, Maximum goes well past it).
+  - Each switch's hint states its **performance impact** (0.44.1), from the ten-place benchmark at Ultra, 2560x1440: Reflections, Bounce Lighting and RT Lamps High (about 5 ms, +23-25% fps when off), Glass Reflections and Ray Reconstruction Medium (about 1.7 ms, +7-8%), Sun Shadows Low (1 ms, +4%), Glass Refraction and Water Reflections Low (not measurable on their own).
+  - **Glass Refraction** On / Off (0.44.0): what you see through windows shifts a little, as through real glass. Off shows it straight. Works live.
   - One On / Off switch per effect: **Reflections**, **Bounce Lighting**, **RT Lamps**, **Sun Shadows**, **Glass Reflections**, **Water Reflections**, **Ray Reconstruction**. An effect switched Off stays off through quality changes, F8 and Ray Tracing Off/On.
 - **Everything else:** `Starlight.ini`, next to the DLL. Every setting is explained in the file. The quality levels (`iReflectionQuality`, `iShadowQuality`) set the individual values unless they are `-1` (custom).
 
