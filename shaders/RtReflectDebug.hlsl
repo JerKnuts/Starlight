@@ -1994,7 +1994,9 @@ Surface LoadSurface(uint2 p, uint addr)
     // boost and turned into mirrors of our off-screen shading (owner: "reflections are crazy bad", probes 22:54).
     // 0.43.16: menu Maximum (strength FadeEnd above 3.5, up to 8) lets the boost reach rough surfaces too: the fade-out range moves
     // from roughness 0.2-0.35 to 0.75-1.0 as the strength goes from 3.5 to 6.5. Low and Normal (3 and below) are unchanged.
-    const float wideBoost = replaceAll ? saturate((FadeEnd - 3.5f) / 3.0f) : 0.0f;
+    // 0.45.1: spread evenly over the 10 menu levels (strength 1.5 at level 1 to 8.0 at level 10); it started at 3.5, which made
+    // level 4 -> 5 a big jump (rough surfaces joined all at once).
+    const float wideBoost = replaceAll ? saturate((FadeEnd - 1.5f) / 6.5f) : 0.0f;
     const float boostFade = 1.0f - smoothstep(lerp(0.2f, 0.75f, wideBoost), lerp(0.35f, 1.0f, wideBoost), sf.rough);
     if (replaceAll && type != 1 && type != 8 && !veg)
         sf.rough *= lerp(1.0f, lerp(saturate(FadeStart), 1.0f, saturate(mat.z)), boostFade);  // 0.5.27: non-metals only (metals turned into dark, smeary mirrors)
@@ -2071,6 +2073,13 @@ Surface LoadSurface(uint2 p, uint addr)
                 sf.w = min(sf.w * 1.5f, 1.0f.xxx);
             else if (fam == 7u && fmat == 181u)
                 sf.w = min(sf.w * 2.0f, 1.0f.xxx);
+            // 0.44.9-0.44.16: the Astral Lounge floor textures (probes: family 7, materials 117 and 125, roughness 0.30-0.32, albedo 0.05,
+            // weight 0.055-0.123). 0.44.17 (owner: "half way between here and maximum"): both get weight x20 (cap 1.0) and roughness x0.3.
+            else if (fam == 7u && (fmat == 117u || fmat == 125u))
+            {
+                sf.w = min(sf.w * 20.0f, 1.0f.xxx);
+                sf.rough *= 0.3f;  // the trace and the blur both use sf.rough
+            }
         }
     }
     // 0.2.34: fade (not cut) faint reflections: the weight follows the viewing angle, so on a flat wall a hard
@@ -2320,11 +2329,15 @@ void TraceGlossy(uint2 q)
     const uint addr = p.y * PitchBytes + p.x * 4;
     Surface sf = LoadSurface(p, addr);
     g_llShadowCap = sf.rough >= 0.3f ? 0u : 4u;  // 0.6.40
+    const uint sppK = (Flags >> 28) & 7u;  // 0.45.8: trace pass number this frame (0 = the first)
     if (!sf.valid)
     {
-        Rad.Store4(radAddr, uint4(0, 0, 0, 0));  // view dist 0 = no sample here
+        if (sppK == 0u)
+            Rad.Store4(radAddr, uint4(0, 0, 0, 0));  // view dist 0 = no sample here
         return;
     }
+    if (sppK > 0u && sf.rough < 0.03f)
+        return;  // a mirror ray is the same every pass
     // 0.6.97 (P11): a rough surface (roughness >= 0.4) traces every other frame in a checkerboard. In between, last
     // frame's sample for this cell stays in place, but only if it still fits: same distance (1%) and facing. Anything
     // that moved or came into view fails that test and traces as before. Not for the probe's crosshair cell.
@@ -2343,9 +2356,9 @@ void TraceGlossy(uint2 q)
     // roughness 0.06-0.11, raw to DLSS-RR) reflecting a thin light strip, the pattern decided which pixels' rays caught the
     // strip: a regular halftone of dots, the same size near and far, that RR kept as detail and that swam as the camera
     // moved. Uncorrelated per pixel, it is noise RR can resolve; the R2 step still spreads each pixel's rays over time.
-    const uint hp = GiHashU(p.x * 0x8da6b343u ^ p.y * 0xd8163841u ^ 0x5bd1e995u);
+    const uint hp = GiHashU(p.x * 0x8da6b343u ^ p.y * 0xd8163841u ^ 0x5bd1e995u ^ (sppK * 0x9E3779B1u));
     const float2 u = frac(float2(float(hp >> 16), float(hp & 0xFFFFu)) * (1.0f / 65536.0f) +
-                          float(Frame & 4095u) * float2(0.7548777f, 0.5698403f));
+                          float((Frame + sppK * 1009u) & 4095u) * float2(0.7548777f, 0.5698403f));
     const float3 r = sf.rough < 0.03f ? reflect(sf.view, sf.n) : SampleGgxReflection(sf.n, -sf.view, alpha, u);
     RayDesc ray;
     ray.Origin = PerSceneRows[0].xyz + sf.posRel + sf.n * (0.05f + sf.viewDist * 0.002f);
@@ -2677,6 +2690,34 @@ void TraceGlossy(uint2 q)
         radiance = src / max(sf.e, 1e-6f);
     }
     radiance = min(radiance, 16.0f / max(sf.e, 1e-6f));  // firefly guard (0.4.3: 16x the exposure's white, was 64x)
+    // 0.45.7: temporal average for mid-roughness surfaces (roughness 0.05-0.4: the boosted floors at menu levels 4-9), where one ray
+    // a pixel is grainy and the spatial filter alone could not clean it without a heavy blur. Blends 40% of this frame's sample
+    // with last frame's sample of the same cell, only if it still fits (distance 1%, facing, roughness), the test the checkerboard
+    // reuse above uses. About 2.5 frames of averaging; a moving reflection lags a couple of frames. FeatNoRayReuse turns it off.
+    if (sppK > 0u)
+    {
+        // 0.45.8: pass k of this frame: running average with the passes before it (weight 1/(k+1)).
+        const uint4 prevS = Rad.Load4(radAddr);
+        const float prevDist = asfloat(prevS.z);
+        if (prevDist > 0.0f && abs(prevDist - sf.viewDist) < 0.01f * sf.viewDist)
+        {
+            const float3 prevL = float3(f16tof32(prevS.x), f16tof32(prevS.x >> 16), f16tof32(prevS.y));
+            if (all(isfinite(prevL)))
+                radiance = lerp(prevL, radiance, 1.0f / float(sppK + 1u));
+        }
+    }
+    else if (!FeatNoRayReuse && sf.rough >= 0.05f && sf.rough < 0.4f)
+    {
+        const uint4 prevS = Rad.Load4(radAddr);
+        const float prevDist = asfloat(prevS.z);
+        if (prevDist > 0.0f && abs(prevDist - sf.viewDist) < 0.01f * sf.viewDist &&
+            dot(UnpackNormal(prevS.w), sf.n) > 0.97f && abs(f16tof32(prevS.y >> 16) - sf.rough) < 0.05f)
+        {
+            const float3 prevL = float3(f16tof32(prevS.x), f16tof32(prevS.x >> 16), f16tof32(prevS.y));
+            if (all(isfinite(prevL)))
+                radiance = lerp(prevL, radiance, 0.4f);
+        }
+    }
     Rad.Store4(radAddr, uint4(f32tof16(radiance.r) | (f32tof16(radiance.g) << 16), f32tof16(radiance.b) | (f32tof16(sf.rough) << 16),
                               asuint(sf.viewDist), PackNormal(sf.n)));
 }
@@ -2794,11 +2835,18 @@ void Resolve(uint3 tid : SV_DispatchThreadID)
     }
     // 0.5.149: mixed raw mode (Flags bit 17): polished surfaces go to Ray Reconstruction unblurred (fading in over roughness
     // 0.15..0.25, so there is no seam).
-    const float rawMix = (Flags & 131072u) ? 1.0f - smoothstep(0.08f, 0.15f, sf.rough) : 0.0f;  // 0.5.152: was 0.15..0.25
-    const float radius = BlurPx * sqrt(sf.rough) / float(TraceScale) * (1.0f - rawMix);
+    // 0.45.5: window 0.04..0.09 (was 0.08..0.15). At level 5 the boosted floors sit at roughness 0.08-0.15, i.e. mostly in the
+    // raw window: the spatial filter below was cut to a fraction of its radius and only Ray Reconstruction cleaned them up
+    // (owner video 01:30: still noisy). Only true mirrors (below 0.04, levels 9-10) stay fully raw.
+    const float rawMix = (Flags & 131072u) ? 1.0f - smoothstep(0.04f, 0.09f, sf.rough) : 0.0f;  // 0.5.152: was 0.15..0.25
+    // 0.45.4: level 5 (gloss 0.31, strength 2.9) was noisy: boosted floors land at roughness 0.08-0.25, where the rays scatter a
+    // little but sqrt(roughness) gave only a 3-5 px filter. Up to 1.7x the radius there, fading to 1.0x by roughness 0.35, and
+    // 20 taps from roughness 0.08 (was above 0.5).
+    const float mildBoost = lerp(2.7f, 1.0f, smoothstep(0.1f, 0.45f, sf.rough));  // 0.45.5: 1.7 -> 2.0; 0.45.6: 2.7, out by 0.45
+    const float radius = BlurPx * sqrt(sf.rough) * mildBoost / float(TraceScale) * (1.0f - rawMix);
     if (radius >= 0.75f)
     {
-        const int taps = sf.rough > 0.5f ? 20 : 12;  // 0.2.31: more taps on rough surfaces
+        const int taps = sf.rough > 0.5f ? 20 : sf.rough > 0.06f ? 28 : 12;  // 0.45.6: 28 taps in the mid band  // 0.2.31: more taps on rough surfaces
         const float rot = Ign(float2(p)) * 2.0f * kPi;
         [loop] for (int i = 0; i < taps; ++i)
         {

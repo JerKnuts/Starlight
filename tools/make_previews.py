@@ -17,11 +17,11 @@ R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOGS = os.path.expanduser("~/Documents/My Games/Starfield/SFSE/Logs/Starlight Logs")
 OUT = os.path.join(R, "dist", "textures", "starlight")
 SCHEMA = os.path.join(R, "dist", "SFSE", "Plugins", "OSF", "Settings", "schemas", "starlight.json")
-# Average frame rates of the ten benchmark runs (2026-12-15), burned into the pictures as "about N fps" and the gain or loss
+# Average frame rates of the ten benchmark runs (2026-12-16, 0.46.x), burned into the pictures as "about N fps" and the gain or loss
 # against everything on (Ultra). Read from each run's results.csv.
 import csv, re
 _rows = []
-for _d in sorted(glob.glob(os.path.join(LOGS, "Bench 2026-12-1[45]* - Run *"))):
+for _d in sorted(x for x in glob.glob(os.path.join(LOGS, "Bench 2026-12-16 2* - Run *")) if os.path.basename(x)[6:] >= "2026-12-16 20"):
     _rows.append({r["picture"]: float(r["fps"]) for r in csv.DictReader(open(os.path.join(_d, "results.csv"), encoding="utf-8"))})
 def bench_fps(picture):
     return sum(r[picture] for r in _rows) / len(_rows)
@@ -30,25 +30,26 @@ FPS = {"low": bench_fps("Quality Low"), "medium": bench_fps("Quality Medium"), "
 # schema key -> the benchmark picture with that effect off
 OFF_SHOT = {"rayTracing": "Ray tracing off", "reflections": "Reflections off", "bounceLight": "Bounce lighting off",
             "rtLamps": "RT lamps off", "sunShadows": "Sun shadows off", "glassReflections": "Glass reflections off",
-            "rayReconstruction": "Ray Reconstruction off"}
-AMOUNT_SHOT = {"less": "Reflection amount Less", "medium": "Reflection amount Medium"}
+            "rayReconstruction": "Ray Reconstruction off", "glassRefraction": "Glass refraction off", "waterReflections": "Water reflections off"}
+# 0.46.3: five levels (l1..l5); the benchmark names level 1 "Less" and level 5 "Maximum" in its pictures
+AMOUNT_SHOT = {"l1": "Reflection amount Less", "l2": "Reflection amount level 2", "l3": "Reflection amount level 3",
+               "l4": "Reflection amount level 4", "l5": "Reflection amount Maximum"}
 
 def caption_for(key, value):
     if key == "quality":
         return "%s - about %d fps" % (value.capitalize(), round(FPS[value]))
     if key == "reflectionAmount":
-        fps = bench_fps(AMOUNT_SHOT[value]) if value in AMOUNT_SHOT else ULTRA_FPS
-        return "%s - about %d fps" % (value.capitalize(), round(fps)) + ("" if abs(fps - ULTRA_FPS) >= 1 else " (no change)")
+        return "Level %s%s" % (value[1:], " (default)" if value == "l3" else "")
     if value == "false":
         gain = bench_fps(OFF_SHOT[key]) - ULTRA_FPS
         return "Off - about %d fps (%s%d fps)" % (round(bench_fps(OFF_SHOT[key])), "+" if gain >= 0 else "-", abs(round(gain)))
     return "On - about %d fps" % round(ULTRA_FPS)
 
-# Benchmark runs of 2026-12-14/15 (0.43.4), 2560x1440, one folder per place
-RUNS = {"astral": "Bench 2026-12-14 23.23.48 - Run 1 Astral Lounge", "ryujin": "Bench 2026-12-14 23.41.01 - Run 3 Ryujin Lobby",
-        "seaweed": "Bench 2026-12-15 00.19.55 - Run 6 Seaweed Farm", "eye": "Bench 2026-12-15 00.32.00 - Run 7 The Eye Tube",
-        "lodge": "Bench 2026-12-15 00.47.13 - Run 9 The Lodge", "jemison": "Bench 2026-12-15 00.54.08 - Run 10 Jemison Mercantile"}
-LABELS = {"astral": "Astral Lounge", "ryujin": "Ryujin Lobby", "seaweed": "Seaweed Farm", "eye": "The Eye Tube", "lodge": "The Lodge",
+# Benchmark runs of 2026-12-16 (0.46.2), 2560x1440, Frame Generation off, one folder per place
+def _run(n):
+    return os.path.basename(next(x for x in glob.glob(os.path.join(LOGS, "Bench 2026-12-16 2* - Run %d *" % n)) if os.path.basename(x)[6:] >= "2026-12-16 20"))
+RUNS = {"astral": _run(1), "ryujin": _run(3), "jemison": _run(7), "lodge": _run(8), "seaweed": _run(9), "eye": _run(10)}
+LABELS = {"astral": "Astral Lounge", "ryujin": "Ryujin Lobby", "seaweed": "Seaweed Farm", "eye": "The Eye", "lodge": "The Lodge",
           "jemison": "Jemison Mercantile"}
 OUTDOOR = "Preview 2026-12-10 10.42.53"  # sun shadows: the benchmark places are indoors or at night
 FULL = (0.5, 0.5, 1.0)  # crop: centre x, centre y, width (fractions of the largest 16:9 piece)
@@ -71,6 +72,9 @@ PLAN = {
     "sunShadows": ("sun", [place("deck", "Outdoors - deck", OUTDOOR, (0.75, 0.7, 0.4)),
                            place("shed", "Outdoors - shed", OUTDOOR, (0.3, 0.35, 0.4))]),
     "glassReflections": ("glass", [at("seaweed", (0.38, 0.75, 0.5)), at("eye", (0.25, 0.64, 0.5))]),
+    "glassRefraction": ("refraction", [place("ryujin", "Ryujin Lobby - through the glass", "@refraction", (0.47, 0.5, 1.0)),
+                                       place("eye", "The Eye - tunnel glass", "@refraction", (0.55, 0.5, 1.0))]),
+    "waterReflections": ("water", [place("night", "Water at night", "@water", (0.5, 0.55, 1.0))]),
     "rayReconstruction": ("rr", [at("lodge", (0.25, 0.31, 0.35), "The Lodge - bookshelf"), at("astral", (0.47, 0.58, 0.35), "Astral Lounge - floor")]),
 }
 # Picture names of a benchmark run
@@ -84,8 +88,11 @@ BENCH_NAMES = {
     "glass_off": "Glass reflections off",
     "water_off": "Water reflections off",
     "rr_off": "Ray Reconstruction off",
-    "amount_less": "Reflection amount Less",
-    "amount_medium": "Reflection amount Medium",
+    "amount_l1": "Reflection amount Less",
+    "amount_l2": "Reflection amount level 2",
+    "amount_l3": "Reflection amount level 3",
+    "amount_l4": "Reflection amount level 4",
+    "amount_l5": "Reflection amount Maximum",
     "quality_low": "Quality Low",
     "quality_medium": "Quality Medium",
     "quality_high": "Quality High",
@@ -98,15 +105,27 @@ BENCH_NAMES = {
     "glass_on": "Glass reflections on",
     "water_on": "Water reflections on",
     "rr_on": "Ray Reconstruction on",
-    "amount_maximum": "Reflection amount Maximum",
     "quality_ultra": "Quality Ultra",
 }
 # schema value -> the end of the shot's file name
-VALUES = {"quality": ["low", "medium", "high", "ultra"], "reflectionAmount": ["less", "medium", "maximum"]}
+VALUES = {"quality": ["low", "medium", "high", "ultra"], "reflectionAmount": ["l1", "l2", "l3", "l4", "l5"]}
 
 
-def make(shot, run, crop, caption):
-    path = os.path.join(LOGS, run, shot + ".jpg")
+# 0.46.5 (owner): a performance-impact badge (top left) on the pictures of the settings that cost frame rate, from the ten-place
+# benchmark at Ultra: High = 15 fps or more (about +48% and up when off), Medium = 5-6 fps (about +18-19%), Low = under 3 fps.
+IMPACT = {"rayTracing": "High", "reflections": "High", "bounceLight": "Medium", "rtLamps": "Medium", "sunShadows": "Low",
+          "glassReflections": "Low", "rayReconstruction": "Low", "glassRefraction": "Low", "waterReflections": "Low"}
+IMPACT_COLOUR = {"Low": (34, 139, 34), "Medium": (214, 140, 0), "High": (190, 40, 40)}
+
+
+EXTERNAL = {"@refraction": "Glass refraction", "@water": "Water reflections"}
+
+
+def make(shot, run, crop, caption, impact=None):
+    if run in EXTERNAL:  # 0.46.6: the owner's own pictures, "Nexus Images/<folder>/<shot>.png" (2000x837)
+        path = os.path.join(R, "Nexus Images", EXTERNAL[run], shot + ".png")
+    else:
+        path = os.path.join(LOGS, run, shot + ".jpg")
     if not os.path.exists(path):  # a Bench folder (0.43.3 on): "<place> - <setting>.jpg"
         path = next(os.path.join(LOGS, run, f) for f in os.listdir(os.path.join(LOGS, run)) if f.endswith(" - " + BENCH_NAMES[shot] + ".jpg"))
     im = Image.open(path).convert("RGB")
@@ -125,6 +144,14 @@ def make(shot, run, crop, caption):
         r = d.textbbox((0, 0), caption, font=font)[2]
         d.rectangle([24 * s, oh - 90 * s, 60 * s + r, oh - 24 * s], fill=(0, 0, 0))
         d.text((42 * s, oh - 84 * s), caption, font=font, fill=(255, 255, 255))
+    if impact:
+        s = ow / 1280
+        font = ImageFont.truetype("C:/Windows/Fonts/arialbd.ttf", round(40 * s))
+        d = ImageDraw.Draw(im)
+        text = "Performance impact: " + impact
+        r = d.textbbox((0, 0), text, font=font)[2]
+        d.rectangle([24 * s, 24 * s, 60 * s + r, 24 * s + 66 * s], fill=IMPACT_COLOUR[impact])
+        d.text((42 * s, 30 * s), text, font=font, fill=(255, 255, 255))
     return im
 
 PNG = os.environ.get("PREVIEW_PNG")  # a folder: also save each picture as a PNG there, to look at them
@@ -141,7 +168,7 @@ for key, (name, places) in PLAN.items():
         for pkey, label, run, crop in places:
             caption = caption_for(key, value)
             file = "%s_%s_%s.dds" % (name, suffix, pkey)
-            pic = make(name + "_" + suffix, run, crop, caption)
+            pic = make(name + "_" + suffix + ("_" + pkey if run in EXTERNAL else ""), run, crop, caption, IMPACT.get(key))
             bc7.save(pic, os.path.join(OUT, file))
             if PNG:
                 pic.save(os.path.join(PNG, file[:-4] + ".png"))

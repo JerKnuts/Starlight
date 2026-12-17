@@ -45,7 +45,7 @@
         "key": "quality",
         "type": "enum",
         "label": "Quality",
-        "hint": "Average of ten places on an RTX 5080 at 2560x1440, DLSS Quality, no Frame Generation: Low about 66 fps, Medium 54, High 47, Ultra 41 (ray tracing off: 108). Insane (ini only) runs at about a third of Ultra's frame rate. Low has no glass reflections. Since 0.44.4 reflections trace a ray per pixel on every level (steadier, a few ms more on Low to High than these numbers).",
+        "hint": "Average of ten places on an RTX 5080 at 2560x1440, DLSS Quality, no Frame Generation: Low about 52 fps, Medium 40, High 36, Ultra 33 (ray tracing off: 99). Insane (ini only) runs at about 14 fps. Low has no glass reflections.",
         "default": "ultra",
         "options": {
           "low": "Low",
@@ -103,7 +103,7 @@
         "key": "reflections",
         "type": "bool",
         "label": "Reflections",
-        "hint": "Ray-traced reflections on floors, metal and water. Off uses the game's own reflections. Performance impact: High (about a quarter more fps with it off).",
+        "hint": "Ray-traced reflections on floors, metal and water. Off uses the game's own reflections. Performance impact: High (about half again as many fps with it off, about 15 fps at Ultra).",
         "default": true,
         "preview": {
           "false": [
@@ -117,7 +117,7 @@
             },
             {
               "path": "textures/starlight/reflections_off_eye.dds",
-              "label": "The Eye Tube"
+              "label": "The Eye"
             }
           ],
           "true": [
@@ -131,7 +131,7 @@
             },
             {
               "path": "textures/starlight/reflections_on_eye.dds",
-              "label": "The Eye Tube"
+              "label": "The Eye"
             }
           ]
         }
@@ -140,53 +140,83 @@
         "key": "reflectionAmount",
         "type": "enum",
         "label": "Reflection Amount",
-        "hint": "How reflective surfaces are with ray-traced reflections. Low is about half of Normal. Maximum makes every surface, rough ones too, as reflective as it can be.",
-        "default": "medium",
+        "hint": "How reflective surfaces are with ray-traced reflections, in 5 steps. 3 is the default; 1 is subtle and soft; 5 makes every surface, rough ones too, as sharp and reflective as it can be.",
+        "default": "l3",
         "options": {
-          "less": "Low",
-          "medium": "Normal",
-          "maximum": "Maximum"
+          "l1": "1",
+          "l2": "2",
+          "l3": "3",
+          "l4": "4",
+          "l5": "5"
         },
         "preview": {
-          "less": [
+          "l1": [
             {
-              "path": "textures/starlight/amount_less_ryujin.dds",
+              "path": "textures/starlight/amount_l1_ryujin.dds",
               "label": "Ryujin Lobby"
             },
             {
-              "path": "textures/starlight/amount_less_jemison.dds",
+              "path": "textures/starlight/amount_l1_jemison.dds",
               "label": "Jemison Mercantile"
             },
             {
-              "path": "textures/starlight/amount_less_seaweed.dds",
+              "path": "textures/starlight/amount_l1_seaweed.dds",
               "label": "Seaweed Farm"
             }
           ],
-          "medium": [
+          "l2": [
             {
-              "path": "textures/starlight/amount_medium_ryujin.dds",
+              "path": "textures/starlight/amount_l2_ryujin.dds",
               "label": "Ryujin Lobby"
             },
             {
-              "path": "textures/starlight/amount_medium_jemison.dds",
+              "path": "textures/starlight/amount_l2_jemison.dds",
               "label": "Jemison Mercantile"
             },
             {
-              "path": "textures/starlight/amount_medium_seaweed.dds",
+              "path": "textures/starlight/amount_l2_seaweed.dds",
               "label": "Seaweed Farm"
             }
           ],
-          "maximum": [
+          "l3": [
             {
-              "path": "textures/starlight/amount_maximum_ryujin.dds",
+              "path": "textures/starlight/amount_l3_ryujin.dds",
               "label": "Ryujin Lobby"
             },
             {
-              "path": "textures/starlight/amount_maximum_jemison.dds",
+              "path": "textures/starlight/amount_l3_jemison.dds",
               "label": "Jemison Mercantile"
             },
             {
-              "path": "textures/starlight/amount_maximum_seaweed.dds",
+              "path": "textures/starlight/amount_l3_seaweed.dds",
+              "label": "Seaweed Farm"
+            }
+          ],
+          "l4": [
+            {
+              "path": "textures/starlight/amount_l4_ryujin.dds",
+              "label": "Ryujin Lobby"
+            },
+            {
+              "path": "textures/starlight/amount_l4_jemison.dds",
+              "label": "Jemison Mercantile"
+            },
+            {
+              "path": "textures/starlight/amount_l4_seaweed.dds",
+              "label": "Seaweed Farm"
+            }
+          ],
+          "l5": [
+            {
+              "path": "textures/starlight/amount_l5_ryujin.dds",
+              "label": "Ryujin Lobby"
+            },
+            {
+              "path": "textures/starlight/amount_l5_jemison.dds",
+              "label": "Jemison Mercantile"
+            },
+            {
+              "path": "textures/starlight/amount_l5_seaweed.dds",
               "label": "Seaweed Farm"
             }
           ]
@@ -196,13 +226,13 @@
         "key": "bounceLight",
         "type": "bool",
         "label": "Bounce Lighting",
-        "hint": "Light bouncing off walls and floors into the room. Off uses the game's own ambient light. Performance impact: High (about a quarter more fps with it off; much more at Insane).",
+        "hint": "Light bouncing off walls and floors into the room. Off uses the game's own ambient light. Performance impact: Medium (about a fifth more fps with it off; much more at Insane).",
         "default": true,
         "preview": {
           "false": [
             {
               "path": "textures/starlight/bounce_off_eye.dds",
-              "label": "The Eye Tube"
+              "label": "The Eye"
             },
             {
               "path": "textures/starlight/bounce_off_seaweed.dds",
@@ -212,7 +242,7 @@
           "true": [
             {
               "path": "textures/starlight/bounce_on_eye.dds",
-              "label": "The Eye Tube"
+              "label": "The Eye"
             },
             {
               "path": "textures/starlight/bounce_on_seaweed.dds",
@@ -225,7 +255,7 @@
         "key": "rtLamps",
         "type": "bool",
         "label": "RT Lamps",
-        "hint": "Lamps and lights shaded and shadowed with rays. Off uses the game's own lamp lighting. Performance impact: High, more with many lamps (about a quarter more fps with it off).",
+        "hint": "Lamps and lights shaded and shadowed with rays. Off uses the game's own lamp lighting. Performance impact: Medium, more with many lamps (about a fifth more fps with it off).",
         "default": true,
         "preview": {
           "false": [
@@ -254,7 +284,7 @@
         "key": "sunShadows",
         "type": "bool",
         "label": "Sun Shadows",
-        "hint": "Ray-traced sun and moon shadows. Off uses the game's own shadow maps. Performance impact: Low (about 1 ms).",
+        "hint": "Ray-traced sun and moon shadows. Off uses the game's own shadow maps. Performance impact: Low (about 1 ms, 2% more fps with it off).",
         "default": true,
         "preview": {
           "false": [
@@ -283,7 +313,7 @@
         "key": "glassReflections",
         "type": "bool",
         "label": "Glass Reflections",
-        "hint": "Ray-traced reflections on windows and glass. Not used on Low quality. Performance impact: Medium (about 8% more fps with it off).",
+        "hint": "Ray-traced reflections on windows and glass. Not used on Low quality. Performance impact: Low (about 6% more fps with it off).",
         "default": true,
         "preview": {
           "false": [
@@ -293,7 +323,7 @@
             },
             {
               "path": "textures/starlight/glass_off_eye.dds",
-              "label": "The Eye Tube"
+              "label": "The Eye"
             }
           ],
           "true": [
@@ -303,7 +333,7 @@
             },
             {
               "path": "textures/starlight/glass_on_eye.dds",
-              "label": "The Eye Tube"
+              "label": "The Eye"
             }
           ]
         }
@@ -312,21 +342,57 @@
         "key": "glassRefraction",
         "type": "bool",
         "label": "Glass Refraction",
-        "hint": "What you see through windows and glass shifts a little, as through a real pane. Off shows it straight, as the game does. Needs Glass Reflections (not used on Low quality). Performance impact: Low (not measured on its own).",
-        "default": true
+        "hint": "What you see through windows and glass shifts a little, as through a real pane. Off shows it straight, as the game does. Needs Glass Reflections (not used on Low quality). Performance impact: Low (about 1% more fps with it off).",
+        "default": true,
+        "preview": {
+          "false": [
+            {
+              "path": "textures/starlight/refraction_off_ryujin.dds",
+              "label": "Ryujin Lobby - through the glass"
+            },
+            {
+              "path": "textures/starlight/refraction_off_eye.dds",
+              "label": "The Eye - tunnel glass"
+            }
+          ],
+          "true": [
+            {
+              "path": "textures/starlight/refraction_on_ryujin.dds",
+              "label": "Ryujin Lobby - through the glass"
+            },
+            {
+              "path": "textures/starlight/refraction_on_eye.dds",
+              "label": "The Eye - tunnel glass"
+            }
+          ]
+        }
       },
       {
         "key": "waterReflections",
         "type": "bool",
         "label": "Water Reflections",
         "hint": "Ray-traced reflections on pools, ponds and lakes. Off uses the game's own water. Needs Glass Reflections (not used on Low quality). Performance impact: Low (no change measured).",
-        "default": true
+        "default": true,
+        "preview": {
+          "false": [
+            {
+              "path": "textures/starlight/water_off_night.dds",
+              "label": "Water at night"
+            }
+          ],
+          "true": [
+            {
+              "path": "textures/starlight/water_on_night.dds",
+              "label": "Water at night"
+            }
+          ]
+        }
       },
       {
         "key": "rayReconstruction",
         "type": "bool",
         "label": "Ray Reconstruction",
-        "hint": "DLSS Ray Reconstruction (NVIDIA RTX with DLSS on). Off looks noisier. Performance impact: Medium (it costs about 8% of the frame rate; the picture is cleaner and sharper with it on).",
+        "hint": "DLSS Ray Reconstruction (NVIDIA RTX with DLSS on). Off looks noisier. Performance impact: Low (it costs about 6% of the frame rate; the picture is cleaner and sharper with it on).",
         "default": true,
         "preview": {
           "false": [

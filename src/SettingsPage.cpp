@@ -39,7 +39,8 @@ namespace rt::osf
             }
             if (g_client.GetEnum(kMod, "reflectionAmount", text, sizeof(text), &required) == Status::Ok) {
                 const std::string_view a = text;
-                v.reflectionAmount = a == "less" ? 0 : a == "medium" ? 1 : 2;
+                v.reflectionAmount = 2;  // 0.46.1: 5 levels, default 3 (0.45.3: default level 5 (0.45.0: "l1".."l10" = 0..9 (starts at 10)
+                if (a.size() >= 2 && a[0] == 'l') { int n = 0; for (std::size_t c = 1; c < a.size() && a[c] >= '0' && a[c] <= '9'; ++c) n = n * 10 + (a[c] - '0'); if (n >= 1 && n <= 5) v.reflectionAmount = n - 1; }
             }
             const std::scoped_lock lock(g_lock);
             if (!g_have) REX::INFO("Starlight: settings come from OSF Settings (Gameplay Options choices are ignored)");

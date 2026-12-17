@@ -1243,7 +1243,7 @@ namespace rt
                         if (!added) it->second.first = (std::min)(it->second.first, e[3] / 100.0f);
                     }
                 }
-                if (feetLog && !feet.empty()) {
+                if (VerboseLog() && feetLog && !feet.empty()) {  // 0.46.8: verbose log only
                     s_feetLog = frame;
                     std::vector<std::pair<std::uint32_t, std::pair<float, float>>> v(feet.begin(), feet.end());
                     std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second.second < b.second.second; });

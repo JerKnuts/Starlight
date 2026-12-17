@@ -147,6 +147,7 @@ namespace rt
         ComPtr<ID3D12PipelineState> g_reflTemporalPso;  // 0.3.4: temporal accumulation of RT reflections
         ComPtr<ID3D12PipelineState> g_dlCullPso, g_dlShadePso;  // 0.4.0: RT direct lighting from the game's lamps
         ComPtr<ID3D12PipelineState> g_lightCopyPso;  // 0.4.3: GPU copy of the game's lamp list
+        std::atomic<std::uint64_t> g_loadSkips{ 0 };  // 0.45.2: thumbnail / light-copy passes skipped while a save loads (logged when the scene is ready)
         // 0.5.0: DLSS Ray Reconstruction guide images (diffuse albedo, specular albedo, normal+roughness, hit distance)
         ComPtr<ID3D12PipelineState> g_rrPso;
         ComPtr<ID3D12Resource>      g_rrBuf;
@@ -423,6 +424,7 @@ namespace rt
 
         void LogCharacterShadows()
         {
+            if (!VerboseLog()) return;  // 0.46.8: diagnostic, verbose log only
             if (!g_dlDbgRb) return;
             void* m = nullptr;
             const D3D12_RANGE r{ 512, 1024 };
@@ -1149,6 +1151,8 @@ namespace rt
         return g_settings.probeAmbient;
     }
 
+    std::uint64_t LoadSkips() { return g_loadSkips.load(); }
+
     float AdjustReflectionGloss(float delta)
     {
         std::lock_guard lock(g_lock);
@@ -1413,8 +1417,30 @@ namespace rt
         }
         if (composite) {  // 0.2.34: the trace pass runs over the trace grid (1 ray per traceScale^2 pixels)
             const UINT s = c.traceScale;
-            rt::DredMark(list, L"SFRT reflection trace #1");
-            list->Dispatch(((width + s - 1) / s + 7) / 8, ((height + s - 1) / s + 7) / 8, 1);
+            // 0.45.8: several trace passes a frame, each with its own random numbers; the shader averages pass k into the cell
+            // with weight 1/(k+1) (flag bits 28-30 = k). One pass is the old behaviour.
+            const UINT spp = static_cast<UINT>((std::clamp)(g_settings.samples, 1, 6));
+            static UINT lastSpp = 0;
+            if (spp != lastSpp) {
+                lastSpp = spp;
+                REX::INFO("Starlight: [R] reflection trace passes per frame: {} (one glossy ray per cell each)", spp);
+            }
+            for (UINT k = 0; k < spp; ++k) {
+                if (k > 0) {
+                    D3D12_RESOURCE_BARRIER ub{};
+                    ub.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                    ub.UAV.pResource = g_rad.Get();
+                    list->ResourceBarrier(1, &ub);
+                }
+                c.flags = (c.flags & ~(7u << 28)) | (k << 28);
+                PushConstants(list, c);
+                rt::DredMark(list, L"SFRT reflection trace #1");
+                list->Dispatch(((width + s - 1) / s + 7) / 8, ((height + s - 1) / s + 7) / 8, 1);
+            }
+            if (spp > 1) {
+                c.flags &= ~(7u << 28);
+                PushConstants(list, c);
+            }
         } else {
             rt::DredMark(list, L"SFRT reflection trace full #2");
             list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
@@ -1840,6 +1866,8 @@ namespace rt
             if (!soak::Enabled() || !soak::GetSettings().thumbnails || !frame || !g_giPrevColor) return;  // 0.5.209: + switch
             soak::CpuScope cpu(soak::kCpuSoak);
             CollectThumbs(frame);
+            // 0.45.2: no thumbnail GPU work while a save loads or settles (GPU hangs during load screens ended in this pass).
+            if (SceneLoading() || SceneSettling()) { ++g_loadSkips; return; }
             if (!g_thumbTried) {
                 g_thumbTried = true;
                 CreateThumbPipeline(device);
@@ -2018,6 +2046,7 @@ namespace rt
         if (!device || !list || !lightCb || !counts) return nullptr;
         std::call_once(g_once, [device] { StartPipelineBuild(device); });
         if (!g_ready || !g_lightCopyPso) return nullptr;
+        if (SceneLoading()) { ++g_loadSkips; return nullptr; }  // 0.45.2: no light-copy dispatch during a load (see RecordSoakThumb)
         std::lock_guard lock(g_lightLock);
         // 0.5.37: copy on every capture. The game rotates its lamp buffers (A, B, B, A, B, B... in the 0.5.36 log), and a
         // capture from the same address as last time was skipped, so every third frame the RT lamps used last frame's copy

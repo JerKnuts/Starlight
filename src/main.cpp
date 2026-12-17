@@ -158,6 +158,8 @@ namespace
     bool g_waterRtPass = true;                     // [RT] bRTWaterReflections
     int g_sunToggleKey = VK_NUMPAD3;  // [RT] iSunToggleKey: live on/off for RT sun shadows (0 = disabled; 0.4.1: was F11)
     bool g_devCopy = false;  // an empty "Starlight.dev" next to the ini: overlay and test keys
+    // 0.46.7 (owner): the release has only F8, Alt+F11, Numpad 1-5 and Numpad . : Ctrl / Alt combinations count only with Starlight.dev
+    inline bool DevMod(int vk) { return g_devCopy && (GetAsyncKeyState(vk) & 0x8000) != 0; }
     int g_reflectDebugKey = VK_NUMPAD0;  // [Debug] iReflectionDebugKey: 0.2.25 R2 debug views (0 = disabled; 0.4.1: was F2)
     int g_probeKey = VK_DECIMAL;  // [Debug] iProbeKey: log what rays through the screen centre hit (0 = disabled; 0.4.1: was F8)
     std::atomic<bool> g_hideGlassProbe{ true };  // [RT] bHideGameGlassReflections: 0.2.39 (G2), toggled live with iGlassReflectionKey
@@ -376,7 +378,8 @@ namespace
     // turns every effect on). Kept off across Gameplay Options changes and save loads until F8 is pressed again.
     std::atomic<bool> g_masterOff{ false };
     int g_masterKey = VK_F8;  // [RT] iMasterToggleKey
-    int g_benchKey = 0;       // 0.6.142: [RT] iBenchmarkKey: starts / cancels the benchmark without Starlight.dev (testers: F11)
+    bool g_benchPictures = false;  // 0.44.8: [RT] iBenchmarkPictures, or the development copy: the benchmark's screenshots (players: none)
+    int g_benchKey = 0;       // 0.6.142: [RT] iBenchmarkKey: starts / cancels the benchmark without Starlight.dev (0.46.7: Alt + this key, Alt+F11 by default)
     rt::overlay::Settings g_overlaySettings;  // 0.5.206
 
     // ---------------- 0.5.208: place and menus for the soak monitor (read on the game's main thread) ----------------
@@ -714,7 +717,7 @@ namespace
             // 100 m (the New Atlantis plaza had 305 nearby and Ultra's 128 slots were full every frame), reflection and
             // scene reach 10 km, every object down to about a pixel on screen, full-resolution GI with 4 rays.
             constexpr float kSkinRadius[6] = { 20.0f, 10.0f, 20.0f, 40.0f, 60.0f, 100.0f };   // ultra 100 -> 60 again
-            constexpr int   kSkinSlots[6] = { 32, 16, 32, 64, 128, 256 };
+            constexpr int   kSkinSlots[6] = { 32, 16, 32, 64, 256, 256 };  // 0.44.10: Ultra 128 -> 256 (the table's maximum): the Astral Lounge crowd had 333 candidates and only 128 in the RT scene, so about half the people had no RT shadows or reflections
             constexpr int   kScale[6] = { 2, 1, 1, 1, 1, 1 };   /* 0.44.4: a ray per pixel on every level (owner: Low / Medium / High reflections were very noisy, Ultra fine); 0.6.121: high 2x2 (benchmark: 4.1 ms) */                               // 0.5.89: ultra back to 1 ray per pixel (noise; 2.0 ms at 2x2 with DLSS Quality); 0.5.107: high too (soak test: High too noisy, Numpad 0 removed it)
             constexpr float kLength[6] = { 1000.0f, 1000.0f, 1500.0f, 3000.0f, 5000.0f, 10000.0f };  // ultra 10000 -> 5000; 0.5.92: medium 2000 -> 1500
             constexpr int kCull[6] = { 1500, 1000, 1200, 2500, 4000, 10000 };            // ultra 10000 -> 4000, high 3000 -> 2500; 0.5.92: medium 1500 -> 1200
@@ -727,6 +730,10 @@ namespace
             blas.skinSlots = kSkinSlots[reflQuality];
             refl.startOn = reflQuality > 0;
             refl.traceScale = kScale[reflQuality];
+            // 0.45.8 (owner: "all quality levels as little noise as possible, even if it costs frametime"): glossy rays a pixel a frame,
+            // averaged. Off, Low, Medium, High, Ultra, Insane.
+            constexpr int kSamples[6] = { 1, 2, 3, 3, 3, 4 };  // 0.45.9: Ultra 4 -> 3 (owner)
+            refl.samples = kSamples[reflQuality];
             refl.maxDistance = kLength[reflQuality];
             refl.hitShadows = reflQuality >= 3;  // 0.5.92: High, Ultra (and Insane) only (was Medium too)
             // 0.4.8: GI and RT lamps follow the reflection level too. Ultra = everything at full quality.
@@ -803,10 +810,30 @@ namespace
     std::atomic<RE::TESGlobal*> g_optReflAmount{ nullptr };  // 0.6.58: Reflection Amount; 0.6.63: 0 less, 1 medium, 2 maximum (default since 0.6.67)
     // 0.43.16: Reflection Amount is Low / Normal / Maximum. Normal is what Maximum was before (gloss 0.2, strength 3), Low is about
     // half of that, Maximum goes past it (sharper still, strength 8, and the boost also reaches rough surfaces: see LoadSurface).
+    std::atomic<int>            g_amountNow{ 2 }, g_refractionNow{ 1 };  // 0.46.7: what the Reflection Amount level / Glass Refraction are now (menu or Numpad), for the hotkeys
     int                         g_refractionIni = 1;  // 0.44.0: [RT] iGlassRefraction, what the menu's Glass Refraction On restores
     float                       g_reflMaxGloss = 0.06f, g_reflMaxStrength = 8.0f;  // ini fReflectionMaxGloss / MaxStrength
     float                       g_reflNormalGloss = 0.2f, g_reflNormalStrength = 3.0f;  // fReflectionNormalGloss / NormalStrength
     float                       g_reflLessGloss = 0.5f, g_reflLessStrength = 1.5f;  // fReflectionLessGloss / LessStrength (Low)
+    // 0.45.0: Reflection Amount is 10 equal levels (index 0..9 = level 1..10). Level 1 is the old Low (fReflectionLess*), level 10 the old
+    // Maximum (fReflectionMax*); strength steps evenly, gloss steps by an even ratio (it is a multiplier on roughness). The old Default
+    // keys (fReflectionNormal*) are no longer used.
+    constexpr int kReflLevels = 5;  // 0.46.1: 5 levels (owner); the old level 5 default is now level 3
+    void ReflLevelLook(int idx, float& gloss, float& strength)
+    {
+        // 0.45.3: the middle (level 5, the default) is the look the owner liked as the 0.45.0 level 3 (strength 2.94, gloss 0.312);
+        // levels 1-5 step from Low to it, levels 5-10 from it to Maximum. Strength steps evenly, gloss by an even ratio.
+        constexpr int   kMid = 2;  // 0.46.1: level 3 = the middle and the default
+        constexpr float kMidStrength = 2.9444f, kMidGloss = 0.3120f;
+        idx = (std::clamp)(idx, 0, kReflLevels - 1);
+        const bool  lower = idx <= kMid;
+        const float t = lower ? static_cast<float>(idx) / kMid : static_cast<float>(idx - kMid) / static_cast<float>(kReflLevels - 1 - kMid);
+        const float s0 = lower ? g_reflLessStrength : kMidStrength, s1 = lower ? kMidStrength : g_reflMaxStrength;
+        const float g0 = lower ? g_reflLessGloss : kMidGloss,       g1 = lower ? kMidGloss : g_reflMaxGloss;
+        strength = s0 + (s1 - s0) * t;
+        gloss = g0 * std::pow(g1 / g0, t);
+    }
+    constexpr int kBenchReflLevel = 2;  // 0.46.1: the benchmark's baseline = level 3 (the default)
 
     void LookupGameOptionsMainThread()
     {
@@ -876,7 +903,7 @@ namespace
                 return x >= lo - 0.01f && x <= hi + 0.01f ? static_cast<int>(std::lround(x)) : -1;
             };
             qualityValue = whole(g_optQuality.load(), 1.0f, 5.0f);  // 0.27.0: 5 = Insane
-            amountValue = whole(g_optReflAmount.load(), 0.0f, 2.0f);
+            amountValue = whole(g_optReflAmount.load(), 0.0f, 4.0f);  // 0.46.1: 0..4 = levels 1..5
             for (int i = 0; i < kMeCount; ++i) effectValue[i] = whole(g_optEffect[i].load(), 0.0f, 1.0f);
         }
         // 0.6.123: Ray Tracing Quality (1..5) sets both levels, unless the ini says -1 (custom). Acted on when the menu's
@@ -900,9 +927,10 @@ namespace
             static int lastAmount = -1;  // 0.43.16: Normal has its own values now, so the first read applies it
             if (amountValue >= 0 && amountValue != lastAmount) {
                 lastAmount = amountValue;
-                const char* name = lastAmount == 0 ? "Low" : lastAmount == 2 ? "Maximum" : "Normal";
-                const float gloss = lastAmount == 0 ? g_reflLessGloss : lastAmount == 2 ? g_reflMaxGloss : g_reflNormalGloss;
-                const float strength = lastAmount == 0 ? g_reflLessStrength : lastAmount == 2 ? g_reflMaxStrength : g_reflNormalStrength;
+                g_amountNow = amountValue;
+                const std::string name = std::format("level {} of {}", lastAmount + 1, kReflLevels);
+                float gloss = 0.0f, strength = 0.0f;
+                ReflLevelLook(lastAmount, gloss, strength);
                 rt::SetReflectionLook(gloss, strength);
                 REX::INFO("Starlight: {}: Reflection Amount {} (gloss {}, strength {})", source, name, gloss, strength);
                 rt::soak::SettingsSnapshot(std::format("{}: Reflection Amount {}", source, name));
@@ -914,6 +942,7 @@ namespace
             static int lastRefraction = 1;
             if (refractionValue >= 0 && refractionValue != lastRefraction) {
                 lastRefraction = refractionValue;
+                g_refractionNow = refractionValue;
                 const int mode = refractionValue ? (g_refractionIni > 0 ? g_refractionIni : 1) : 0;
                 rt::SetGlassRefraction(mode);
                 REX::INFO("Starlight: {}: Glass Refraction {} (mode {})", source, refractionValue ? "On" : "Off", mode);
@@ -1066,7 +1095,7 @@ namespace
         {
             // 0.5.205: soak monitor ([Soak] section): a second log for long test runs, read by tools\soak_report.py
             rt::soak::Settings soak;
-            soak.enabled = GetPrivateProfileIntW(L"Soak", L"bSoakMonitor", 0, ini.c_str()) != 0;
+            soak.enabled = GetPrivateProfileIntW(L"Soak", L"bSoakMonitor", 1, ini.c_str()) != 0;  // 0.44.6: on by default (no pictures), the last 5 runs are kept
             soak.sweepSeconds = static_cast<int>(GetPrivateProfileIntW(L"Soak", L"iSoakSweepSeconds", 10, ini.c_str()));
             soak.probeGapSeconds = static_cast<int>(GetPrivateProfileIntW(L"Soak", L"iSoakProbeGapSeconds", 3, ini.c_str()));
             wchar_t sbuf[32]{};
@@ -1074,7 +1103,7 @@ namespace
             soak.popStep = std::clamp(static_cast<float>(_wtof(sbuf)), 0.05f, 0.9f);
             GetPrivateProfileStringW(L"Soak", L"fSoakLightStep", L"1.0", sbuf, 32, ini.c_str());  // 0.5.208
             soak.lightStep = std::clamp(static_cast<float>(_wtof(sbuf)), 0.25f, 4.0f);
-            soak.pictureGapSeconds = static_cast<int>(GetPrivateProfileIntW(L"Soak", L"iSoakPictureGapSeconds", 2, ini.c_str()));
+            soak.pictureGapSeconds = static_cast<int>(GetPrivateProfileIntW(L"Soak", L"iSoakPictureGapSeconds", -1, ini.c_str()));
             soak.maxPictures = static_cast<int>(GetPrivateProfileIntW(L"Soak", L"iSoakMaxPictures", 400, ini.c_str()));
             soak.thumbnails = GetPrivateProfileIntW(L"Soak", L"bSoakThumbnails", 1, ini.c_str()) != 0;  // 0.5.209
             soak.characterSizes = GetPrivateProfileIntW(L"Soak", L"bSoakCharacterSizes", 1, ini.c_str()) != 0;
@@ -1250,7 +1279,8 @@ namespace
         g_iniShadowQuality = shadowQuality;
         g_baselineOff = GetPrivateProfileIntW(L"RT", L"bStartAllOff", 0, ini.c_str()) != 0;  // 0.5.28
         g_masterKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iMasterToggleKey", VK_F8, ini.c_str()));  // 0.5.77
-        g_benchKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iBenchmarkKey", 0, ini.c_str()));  // 0.6.142
+        g_benchKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iBenchmarkKey", 122, ini.c_str()));  // 0.6.142
+        g_benchPictures = g_devCopy || GetPrivateProfileIntW(L"RT", L"iBenchmarkPictures", 0, ini.c_str()) != 0;  // 0.44.8
         ApplyQuality(reflQuality, shadowQuality, "ini");
         REX::INFO("Starlight: settings iSunShadows={} iSunRayLength={} bias {} + {}/unit, iTlasMaxInstanceSize={}, bAlphaTest={}",
             sun.mode, sun.maxDistance, sun.biasBase, sun.biasPerUnit, blas.tlasMaxExtent, blas.alphaTest);
@@ -2090,6 +2120,48 @@ namespace
         });
     }
 
+    // 0.46.7 (owner): the release's Numpad keys are the settings of the menu. 0 Reflections, 1 Bounce Lighting, 2 RT Lamps,
+    // 3 Sun Shadows, 4 Glass Reflections, 5 Ray Reconstruction, 6 Water Reflections, 7 Glass Refraction (each on / off),
+    // 8 Reflection Amount (level 1 to 5, then back to 1), 9 Ray Tracing Quality (Low to Insane, then back to Low).
+    bool HotRtIsOff() { return g_masterOff.load() || g_baselineOff.load(); }
+    void HotEffect(int e)
+    {
+        if (HotRtIsOff()) { Announce(kMeName[e], "ray tracing is off (F8 turns it back on)"); return; }
+        const bool on = !g_menuEffectOn[e].load();
+        g_menuEffectOn[e] = on;
+        SetMenuEffect(e, on);
+        ApplyMenuEffectOffs();
+        rt::soak::SettingsSnapshot(std::format("Numpad: {} {}", kMeName[e], on ? "On" : "Off"));
+        Announce(kMeName[e], on ? "on" : "off");
+    }
+    void HotRefraction()
+    {
+        if (HotRtIsOff()) { Announce("Glass Refraction", "ray tracing is off (F8 turns it back on)"); return; }
+        const int on = g_refractionNow.load() ? 0 : 1;
+        g_refractionNow = on;
+        rt::SetGlassRefraction(on ? (g_refractionIni > 0 ? g_refractionIni : 1) : 0);
+        rt::soak::SettingsSnapshot(std::format("Numpad: Glass Refraction {}", on ? "On" : "Off"));
+        Announce("Glass Refraction", on ? "on" : "off");
+    }
+    void HotAmount()
+    {
+        const int level = (g_amountNow.load() + 1) % kReflLevels;
+        g_amountNow = level;
+        float gloss = 0.0f, strength = 0.0f;
+        ReflLevelLook(level, gloss, strength);
+        rt::SetReflectionLook(gloss, strength);
+        rt::soak::SettingsSnapshot(std::format("Numpad: Reflection Amount level {}", level + 1));
+        Announce("Reflection Amount", std::format("level {} of {}{}", level + 1, kReflLevels, level == 2 ? " (default)" : ""));
+    }
+    void HotQuality()
+    {
+        if (HotRtIsOff()) { Announce("Ray Tracing Quality", "ray tracing is off (F8 turns it back on)"); return; }
+        static constexpr const char* kQ[6] = { "Off", "Low", "Medium", "High", "Ultra", "Insane" };
+        const int q = g_appliedRefl >= 1 && g_appliedRefl < 5 ? g_appliedRefl + 1 : 1;
+        ApplyQuality(q, q, "Numpad");
+        Announce("Ray Tracing Quality", kQ[q]);
+    }
+
     // 0.5.237: one-time survey of everything the water passes bind (first 160 distinct entries), to find the game's wave
     // normal / displacement textures for the RT water reflection: pass, root, entry, view kind, size, format.
     std::mutex g_waterSurveyLock;
@@ -2098,7 +2170,7 @@ namespace
     {
         // 0.5.238: the Water pass itself only (0.5.237's 160 lines all went to WaterMV, the motion-vector pass), and only
         // textures and constant buffers (the wave maps and the water constants); 300 lines.
-        if (t_curPass != g_waterPass) return;
+        if (!g_verboseLog || t_curPass != g_waterPass) return;  // 0.46.8: the survey logs only with bVerboseLog
         for (std::uint32_t e = 0; e < 32; ++e) {
             rt::BufferView v{};
             if (!rt::LookupGpuTableAny(h, e, v)) continue;
@@ -2183,7 +2255,7 @@ namespace
                         const std::uint64_t f = CurrentFrame();
                         if (lastFrame.exchange(f) != f) perFrame = 0;
                         const int nth = perFrame.fetch_add(1) + 1;
-                        if (rt::DirectLightsMode() != 0 && logged.fetch_add(1) < 120) {
+                        if (g_verboseLog && rt::DirectLightsMode() != 0 && logged.fetch_add(1) < 120) {  // 0.46.8: verbose log only
                             REX::INFO("Starlight: [lamps] capture frame {} #{}: records {:#x}, ranges {:#x}, table {:#x}, list {:p}, thread {}, game lamps {}",
                                 f, nth, c3.gpuva, c0.gpuva, h.ptr, static_cast<void*>(list), GetCurrentThreadId(),
                                 slot && switchOff ? "switched off" : "left on");
@@ -2841,12 +2913,13 @@ namespace
             const char* label;
             int  off = -1;    // a MenuEffect switched off
             int  level = 4;   // quality level
-            int  amount = 1;  // 0.44.2: 0 low, 1 normal (was 2: Maximum, which is now a much heavier look), 2 maximum
+            int  amount = kBenchReflLevel;  // 0.46.1: reflection level index 0..4 (baseline = level 3, the default)
             bool allOff = false;
             bool noRefraction = false;  // 0.44.2: Glass Refraction off
+            bool brief = false;         // 0.46.0: short step (picture + quick fps): nothing is rebuilt, only the look changes
         };
         constexpr Step kSteps[] = {
-            { "Ray tracing on", "everything on (Ultra, Normal reflections)" },
+            { "Ray tracing on", "everything on (Ultra, Default reflections)" },
             { "Ray tracing off", "ray tracing off", -1, 4, 1, true },
             { "Reflections off", "Reflections off", kMeRefl },
             { "Bounce lighting off", "Bounce Lighting off", kMeGi },
@@ -2856,8 +2929,11 @@ namespace
             { "Water reflections off", "Water Reflections off", kMeWater },
             { "Glass refraction off", "Glass Refraction off", -1, 4, 1, false, true },  // 0.44.2
             { "Ray Reconstruction off", "Ray Reconstruction off", kMeRr },
-            { "Reflection amount Less", "Reflection Amount Low", -1, 4, 0 },
-            { "Reflection amount Maximum", "Reflection Amount Maximum", -1, 4, 2 },  // 0.44.2: Medium (Normal) is the first step
+            { "Reflection amount Less", "Reflection Amount level 1 (lowest)", -1, 4, 0, false, false, true },  // 0.46.0: every level, short steps
+            { "Reflection amount level 2", "Reflection Amount level 2", -1, 4, 1, false, false, true },
+            { "Reflection amount level 3", "Reflection Amount level 3 (default)", -1, 4, 2, false, false, true },
+            { "Reflection amount level 4", "Reflection Amount level 4", -1, 4, 3, false, false, true },
+            { "Reflection amount Maximum", "Reflection Amount level 5 (highest)", -1, 4, 4, false, false, true },
             { "Quality Low", "quality Low", -1, 1 },
             { "Quality Medium", "quality Medium", -1, 2 },
             { "Quality High", "quality High", -1, 3 },
@@ -2870,10 +2946,11 @@ namespace
         constexpr int kCount = static_cast<int>(std::size(kSteps));
         // The first wait covers the holster animation and the HUD leaving.
         constexpr std::uint64_t kFirstMs = 8000, kSettleMs = 5000, kInsaneMs = 10000, kMeasureMs = 10000;
+        constexpr std::uint64_t kBriefSettleMs = 2500, kBriefMeasureMs = 3000;  // 0.46.0: the level steps
         constexpr std::uint64_t kNudgeEveryMs = 5000;
         // 0.43.4: the first step also waits until the game has run calmly: no frame over 60 ms and no scene loading for 4 s
         // (a run started a minute after a load measured 8% low: the bounce light was still building up). At most 45 s.
-        constexpr std::uint64_t kCalmMs = 4000, kCalmMaxMs = 45000;
+        constexpr std::uint64_t kCalmMs = 4000, kCalmMaxMs = 30000;  // 0.44.7: 30 s at most (was 45), so a run stays under 5 minutes
         constexpr double kCalmFrameMs = 60.0;
         std::uint64_t g_calmSince = 0;
         constexpr const char* kHud[] = { "HUDMenu", "HUDMessagesMenu" };
@@ -3114,8 +3191,8 @@ namespace
             ApplyQuality(s.level, s.level, "benchmark");
             for (int e = 0; e < kMeCount; ++e)
                 if (e != kMeGlass || s.level != 1) SetMenuEffect(e, true);
-            const float gloss = s.amount == 0 ? g_reflLessGloss : s.amount == 2 ? g_reflMaxGloss : g_reflNormalGloss;  // 0.44.2: Normal's own values
-            const float strength = s.amount == 0 ? g_reflLessStrength : s.amount == 2 ? g_reflMaxStrength : g_reflNormalStrength;
+            float gloss = 0.0f, strength = 0.0f;
+            ReflLevelLook(s.amount, gloss, strength);  // 0.45.0: 10 levels
             rt::SetReflectionLook(gloss, strength);
             rt::SetGlassRefraction(s.noRefraction ? 0 : (g_refractionIni > 0 ? g_refractionIni : 1));  // 0.44.2: on, except in its own step
             if (s.off >= 0) SetMenuEffect(s.off, false);
@@ -3181,7 +3258,7 @@ namespace
                 kCount, rt::report::NoUser(g_dir.string()));
             WriteInfo(place, where);
             // The one message, before the HUD goes; nothing is shown again until the run ends.
-            Announce("Benchmark", std::format("about {} minutes: hands off", (kFirstMs - kSettleMs + kInsaneMs - kSettleMs + kCount * (kSettleMs + kMeasureMs) + 30000) / 60000), true);
+            Announce("Benchmark", std::format("about {} minutes: hands off", (kFirstMs - kSettleMs + kInsaneMs - kSettleMs + (kCount - 5) * (kSettleMs + kMeasureMs) + 5 * (kBriefSettleMs + kBriefMeasureMs) + 30000) / 60000), true);
             for (int e = 0; e < kMeCount; ++e) {
                 g_effects[e] = g_menuEffectOn[e].load();
                 g_menuEffectOn[e] = true;
@@ -3224,7 +3301,8 @@ namespace
             }
             // The picture is taken after the numbers, so its cost is in no measurement.
             if (g_step == 0) LogHudState();
-            if (rt::bench::SaveWindowPicture(PictureFile(s.shot), g_width, g_height)) ++g_pictures;
+            if (!g_benchPictures) {}  // 0.44.8: players get the numbers only
+            else if (rt::bench::SaveWindowPicture(PictureFile(s.shot), g_width, g_height)) ++g_pictures;
             else REX::WARN("Starlight: [bench] no picture for {} (is the game in front?)", s.shot);
         }
 
@@ -3234,7 +3312,7 @@ namespace
             if (g_nudged && GetTickCount64() - g_nudgeAt > 300) NudgeBack();
             // Also during long steps, but never in the last second: the picture is taken then.
             if (!g_nudged && GetTickCount64() - g_nudgeAt > kNudgeEveryMs &&
-                (g_measureFrom == 0 || GetTickCount64() - g_measureFrom + 1000 < kMeasureMs)) {
+                (g_measureFrom == 0 || GetTickCount64() - g_measureFrom + 1000 < (kSteps[g_step].brief ? kBriefMeasureMs : kMeasureMs))) {
                 Nudge(kNudge * g_nudgeDir);
                 g_nudged = true;
                 g_nudgeAt = GetTickCount64();
@@ -3256,7 +3334,7 @@ namespace
             const std::uint64_t now = GetTickCount64();
             const auto tick = Clock::now();
             if (g_measureFrom == 0) {
-                const std::uint64_t settle = g_step == 0 ? kFirstMs : kSteps[g_step].level == 5 ? kInsaneMs : kSettleMs;
+                const std::uint64_t settle = g_step == 0 ? kFirstMs : kSteps[g_step].level == 5 ? kInsaneMs : kSteps[g_step].brief ? kBriefSettleMs : kSettleMs;
                 if (now - g_since < settle) {
                     if (g_step == 0) g_lastTick = tick;
                     return;
@@ -3281,14 +3359,14 @@ namespace
             }
             g_worstMs = (std::max)(g_worstMs, std::chrono::duration<double, std::milli>(tick - g_lastTick).count());
             g_lastTick = tick;
-            if (now - g_measureFrom < kMeasureMs || frame == g_measureFrame) return;
+            if (now - g_measureFrom < (kSteps[g_step].brief ? kBriefMeasureMs : kMeasureMs) || frame == g_measureFrame) return;
             Report(now, frame);
             if (g_step + 1 < kCount) { Begin(g_step + 1); return; }
             Finish();
             // Long since written (the first picture is over a minute old by now).
             std::error_code ec;
             for (const char* name : kSameAsFirst)
-                if (std::filesystem::copy_file(PictureFile(kSteps[0].shot), PictureFile(name),
+                if (g_benchPictures && std::filesystem::copy_file(PictureFile(kSteps[0].shot), PictureFile(name),
                         std::filesystem::copy_options::overwrite_existing, ec))
                     ++g_pictures;
             REX::INFO("Starlight: [bench] ---- results (ms of graphics card time per frame) ----");
@@ -3529,7 +3607,7 @@ namespace
                 std::thread([] {
                     bool was = false;
                     for (;;) {
-                        const bool down = (GetAsyncKeyState(VK_F6) & 0x8000) != 0;
+                        const bool down = g_devCopy && (GetAsyncKeyState(VK_F6) & 0x8000) != 0;  // 0.46.7: developers only
                         if (down && !was) s_tap = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0 ? 2 : 1;
                         was = down;
                         Sleep(10);
@@ -4449,9 +4527,9 @@ namespace
             static bool toggleWasDown = false;  // live RT sun shadow on/off for same-view comparisons
             const bool toggleDown = g_sunToggleKey && (GetAsyncKeyState(g_sunToggleKey) & 0x8000) != 0;
             if (toggleDown && !toggleWasDown) {
-                if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_MENU) & 0x8000)) {  // 0.6.5: Ctrl+Alt+Numpad 3 = shadow terminator fix
+                if (DevMod(VK_CONTROL) && DevMod(VK_MENU)) {  // 0.6.5: Ctrl+Alt+Numpad 3 = shadow terminator fix
                     Announce("Lamp shadow terminator fix", rt::ToggleTerminatorFix() ? "on" : "OFF (debug: jagged edges on curved objects)");
-                } else if (GetAsyncKeyState(VK_MENU) & 0x8000) {
+                } else if (DevMod(VK_MENU)) {
                     // 0.6.95: Alt+Numpad 3 = keep the game's sun shadow maps under the RT sun shadows (test). Glass, water and
                     // other see-through surfaces are drawn after the lighting and shadowed only by those maps, which are
                     // emptied while RT sun shadows are on: indoor windows lit by full sun (owner: yellow panes, 0.6.92-0.6.94).
@@ -4472,7 +4550,7 @@ namespace
                     }
                     REX::INFO("Starlight: game sun shadow maps -> {} (Alt+Numpad 3)", state);
                     Announce("Game sun shadow maps", state);
-                } else if (GetAsyncKeyState(VK_CONTROL) & 0x8000) {  // 0.5.59: Ctrl+Numpad 3 cycles RT shadows -> hit-distance -> alignment views
+                } else if (DevMod(VK_CONTROL)) {  // 0.5.59: Ctrl+Numpad 3 cycles RT shadows -> hit-distance -> alignment views
                     const int cur = rt::CurrentSunMode();
                     const int next = cur == 4 ? 5 : cur == 5 ? 2 : 4;
                     rt::SetSunShadowsLive(next);
@@ -4480,7 +4558,7 @@ namespace
                         "debug: alignment (dark = our scene doesn't match the game's depth)" };
                     Announce("RT sun shadows", kName[next]);
                 } else {
-                    const int m = rt::ToggleSunShadows(); Announce("RT sun shadows", m == 0 ? "off (game shadows)" : std::format("on (mode {})", m));
+                    HotEffect(kMeSun);
                 }
             }
             toggleWasDown = toggleDown;
@@ -4496,7 +4574,7 @@ namespace
                     { VK_ADD, 7, "Video screen learning", "OFF", "on (starts 10 s after a load)", true },  // 0.6.104
                     { VK_SUBTRACT, 8, "Steam and fog shadows", "off", "on", true } };  // 0.6.110: Ctrl+Numpad - (0.6.114: three settings)
                 static bool featWasDown[8]{};
-                const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+                const bool ctrl = DevMod(VK_CONTROL);
                 for (int i = 0; i < 8 && g_devCopy; ++i) {  // 0.6.116: developers only (testers and users can't hit them)
                     const bool down = (GetAsyncKeyState(kFeat[i].vk) & 0x8000) != 0 && ctrl == kFeat[i].ctrl;
                     if (down && !featWasDown[i] && kFeat[i].bit == 6) {  // 0.6.100: three settings
@@ -4522,13 +4600,14 @@ namespace
             const int menuReq = g_menuRtRequest.exchange(-1);  // 0.5.92: Gameplay Options On/Off
             const bool rtIsOff = g_masterOff.load() || g_baselineOff.load();
             // 0.6.66: Ctrl+F8 = wipe the ray-traced scene (0.6.65 used Ctrl+Alt+Numpad ., which Windows takes as Ctrl+Alt+Del)
-            const bool resetPress = masterDown && !masterWasDown && (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+            const bool resetPress = masterDown && !masterWasDown && DevMod(VK_CONTROL);
             if (resetPress) {
                 rt::RequestSceneReset("Ctrl+F8");
                 Announce("Reset", "RT scene wiped; it rebuilds over a few seconds");
             }
             static bool benchWasDown = false;  // 0.6.142
-            const bool benchDown = g_benchKey && (GetAsyncKeyState(g_benchKey) & 0x8000) != 0;
+            // 0.46.7 (owner): Alt + the benchmark key (Alt+F11 by default), so a plain F11 stays free for other mods
+            const bool benchDown = g_benchKey && (GetAsyncKeyState(g_benchKey) & 0x8000) != 0 && (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
             if (benchDown && !benchWasDown) { hunt::Stop("stopped"); bench::Toggle(); }
             benchWasDown = benchDown;
             // F8 during a benchmark would spoil it: it cancels the run instead.
@@ -4578,13 +4657,13 @@ namespace
             masterWasDown = masterDown;
             static bool probeWasDown = false;  // debug probe: what do rays through the screen centre hit?
             const bool probeDown = g_probeKey && (GetAsyncKeyState(g_probeKey) & 0x8000) != 0;
-            if (probeDown && !probeWasDown && (GetAsyncKeyState(VK_MENU) & 0x8000)) {  // 0.5.185: Alt+Numpad . = mark
+            if (probeDown && !probeWasDown && DevMod(VK_MENU)) {  // 0.5.185: Alt+Numpad . = mark
                 rt::MarkCharacterEvents();
                 LogWhere();            // 0.6.68
                 rt::soak::UserMark();  // 0.5.205: + the soak log's last 10 s, a centre probe and a heartbeat
                 Announce("Mark", rt::soak::Enabled() ? "the last 10 seconds are in the soak log (character shadow events too)"
                                                      : "the last 8 seconds of character shadow events are in the log");
-            } else if (probeDown && !probeWasDown && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) {  // 0.5.28: Ctrl+Numpad . = baseline
+            } else if (probeDown && !probeWasDown && DevMod(VK_CONTROL)) {  // 0.5.28: Ctrl+Numpad . = baseline
                 g_baselineOff = true;
                 ApplyBaselineOff("Ctrl+Numpad .");
                 Announce("Baseline", "every RT effect off, game look (turn effects on one at a time with their keys)");
@@ -4608,8 +4687,8 @@ namespace
             // (and Ctrl / Alt) lamps in reflections, off-screen probe floor and colour, Numpad 6 thick-glass layer,
             // Numpad 7 (and Alt) see-through surfaces and smoke in reflections, Numpad 9 sharp
             // glass. A modifier combination that has nothing on it does nothing.
-            const bool kCtrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-            const bool kAlt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+            const bool kCtrl = DevMod(VK_CONTROL);
+            const bool kAlt = DevMod(VK_MENU);
             bench::Tick(g_frameCounter.load());
             hunt::Tick();
             slowtest::Tick();  // 0.33.0
@@ -4619,13 +4698,7 @@ namespace
                 if (kCtrl && !kAlt) {  // 0.5.13: Ctrl+Numpad 0 = Ray Reconstruction on/off
                     Announce("DLSS Ray Reconstruction", rt::ToggleRrPaused() ? "off (plain DLSS)" : "on");
                 } else if (!kCtrl && !kAlt) {
-                    const int mode = rt::CycleReflectionDebug();
-                    if (mode == 5) {  // 0.5.43: RT reflections on -> Ray Reconstruction on too (it settles their noise)
-                        rt::SetRrPaused(false);
-                        Announce("Reflections", std::format("{} + DLSS Ray Reconstruction on", rt::ReflectionDebugName(mode)));
-                    } else {
-                        Announce("Reflections", rt::ReflectionDebugName(mode));
-                    }
+                    HotEffect(kMeRefl);  // 0.46.7: Numpad 0 = Reflections on / off (the debug views are gone from the keys)
                 }
             }
             reflWasDown = reflDown;
@@ -4639,6 +4712,7 @@ namespace
                 Announce("Objects attached to characters (weapons, robot parts, shots) in RT",
                          rt::ToggleSceneLeaveOut(2u) ? "LEFT OUT (debug)" : "in");
             }
+            if (sharpDown && !sharpWasDown && !kCtrl && !kAlt) HotQuality();  // 0.46.7: Numpad 9 = Ray Tracing Quality
             sharpWasDown = sharpDown;
             static bool thickWasDown = false;  // 0.5.271: Alt+Numpad 6 = diagnostics (0.6.10: the only use of this key)
             const bool thickDown = g_thickGlassKey && (GetAsyncKeyState(g_thickGlassKey) & 0x8000) != 0;
@@ -4655,6 +4729,7 @@ namespace
                 REX::INFO("Starlight: Lamp test view -> {}", state);
                 Announce("Lamp test view", state, true);
             }
+            if (thickDown && !thickWasDown && !kCtrl && !kAlt) HotEffect(kMeWater);  // 0.46.7: Numpad 6 = Water Reflections
             thickWasDown = thickDown;
             static bool lampWasDown = false;  // 0.4.0: RT lamps on / off
             const bool lampDown = g_rtLampKey && (GetAsyncKeyState(g_rtLampKey) & 0x8000) != 0;
@@ -4667,7 +4742,7 @@ namespace
                 } else if (kAlt) {  // 0.5.254: Alt+Numpad 2 = RT flashlight off (debug)
                     Announce("RT flashlight", rt::ToggleSkipFlashlight() ? "OFF (debug: the other RT lamps stay on)" : "on");
                 } else if (!kCtrl) {
-                    Announce("Lamps", rt::ToggleDirectLights() ? "ray traced (game lamps off)" : "game's own lamps");
+                    HotEffect(kMeLamps);
                 }
             }
             lampWasDown = lampDown;
@@ -4682,9 +4757,7 @@ namespace
                     Announce("RT scene detail", rt::ToggleRigidLod1() ? "stable (detail level 1 for everything: no shadow pops)"
                                                                           : "the game's current detail level (may pop)");
                 } else if (!kCtrl) {  // 0.6.43: plain on / off (the debug view moved to Ctrl+Numpad 5)
-                    const int gi = rt::GiMode() != 0 ? 0 : 1;
-                    rt::SetGiModeRaw(gi);
-                    Announce("Bounce lighting (GI)", rt::GiModeName(gi));
+                    HotEffect(kMeGi);
                 }
             }
             giWasDown = giDown;
@@ -4701,7 +4774,7 @@ namespace
                 const char* state = kBounce[rt::CycleGiBounces() - 1];
                 Announce("Real light bounces", state);
             } else if (lightDown && !lightWasDown && !kAlt) {  // 0.6.43: Ray Reconstruction on / off (also Ctrl+Numpad 0)
-                Announce("DLSS Ray Reconstruction", rt::ToggleRrPaused() ? "off (plain DLSS)" : "on");
+                HotEffect(kMeRr);
             }
             lightWasDown = lightDown;
             static bool sepWasDown = false;  // 0.6.11: Numpad 7 is only Ctrl+Alt = screens and signs as lights
@@ -4711,6 +4784,7 @@ namespace
                 const std::string state = strength ? std::format("strength x{}", strength) : std::string("off (they light things through bounce light)");
                 Announce("Screens and signs as lights", state.c_str());
             }
+            if (sepDown && !sepWasDown && !kCtrl && !kAlt) HotRefraction();  // 0.46.7: Numpad 7 = Glass Refraction
             sepWasDown = sepDown;
             static bool thinWasDown = false;  // 0.2.51 (G3): thin-glass RT reflections on/off
             const bool thinDown = g_thinGlassKey && (GetAsyncKeyState(g_thinGlassKey) & 0x8000) != 0;
@@ -4718,28 +4792,16 @@ namespace
                 hunt::Stop("stopped");
                 bench::Toggle();
             }
-            if (thinDown && !thinWasDown && !kAlt) {
-                static const char* const kThin[3] = { "off", "on",
-                    "debug colours (yellow/white = reflected, green = fading in, orange = smoke-only object filtered, magenta = glass missed, blue = no glass)" };
-                // 0.6.43: Numpad 4 = plain on / off, Ctrl+Numpad 4 = debug colours on / back to on (was one 3-step cycle).
-                const int cur = rt::ThinGlassMode();
-                const int thin = kCtrl ? (cur == 2 ? 1 : 2) : (cur != 0 ? 0 : 1);
-                rt::SetThinGlassMode(thin);
-                // 0.5.62: the glass pass needs the RT reflection pass (its inputs and lighting); say so instead of
-                // reporting "on" while it silently skips.
-                if (thin != 0 && rt::ReflectionDebugMode() != 5)
-                    Announce("RT reflections on thin glass", thin == 1 ? "on, but NOT RUNNING: turn RT reflections on (Numpad 0)"
-                                                                       : "debug colours, but NOT RUNNING: turn RT reflections on (Numpad 0)");
-                else
-                    Announce("RT reflections on thin glass", kThin[thin]);
+            if (thinDown && !thinWasDown && !kAlt && !kCtrl) HotEffect(kMeGlass);  // 0.46.7: Numpad 4 = Glass Reflections (the debug colours are Ctrl+Numpad 4 in development copies)
+            else if (thinDown && !thinWasDown && !kAlt) {
+                rt::SetThinGlassMode(rt::ThinGlassMode() == 2 ? 1 : 2);
+                Announce("RT reflections on thin glass", rt::ThinGlassMode() == 2 ? "debug colours" : "on");
             }
             thinWasDown = thinDown;
             static bool glassWasDown = false;  // 0.2.39 (G2): the game's probe reflection on glass on/off (0.6.10: kept for the water check)
             const bool glassDown = g_glassReflKey && (GetAsyncKeyState(g_glassReflKey) & 0x8000) != 0;
             if (glassDown && !glassWasDown && !kCtrl && !kAlt) {
-                const bool hide = !g_hideGlassProbe.load();
-                g_hideGlassProbe = hide;
-                Announce("Game cubemap reflections on glass", hide ? "hidden" : "shown");
+                HotAmount();  // 0.46.7: Numpad 8 = Reflection Amount level 1..5
             }
             static bool waterWasDown = false;  // 0.30.0: Ctrl+Numpad 8 = RT-only water / with the game's reflections
             if (glassDown && !waterWasDown && kCtrl && !kAlt) {
@@ -5157,7 +5219,7 @@ namespace
             if (e.is_regular_file() && e.path().extension() == L".log" && e.path().filename().wstring().starts_with(L"Starlight "))
                 logs.push_back(e.path());  // 0.5.207: only the plugin's own logs (it deleted soak logs, which sort first)
         std::sort(logs.begin(), logs.end());  // the names sort by time
-        for (std::size_t i = 0; i + 30 < logs.size(); ++i) std::filesystem::remove(logs[i], ec);
+        for (std::size_t i = 0; i + 5 < logs.size(); ++i) std::filesystem::remove(logs[i], ec);  // 0.44.6: the last 5 runs (was 30)
     }
 }
 

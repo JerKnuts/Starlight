@@ -32,7 +32,7 @@ namespace rt::soak
         int   probeGapSeconds = 3;   // [Soak] iSoakProbeGapSeconds: at least this long between auto probes of pops
         float popStep = 0.20f;       // [Soak] fSoakPopStep: tile shadow change (0..1 of the tile) that counts as a pop
         float lightStep = 1.0f;      // [Soak] fSoakLightStep (0.5.208): light change in stops (1 = twice / half as bright)
-        int   pictureGapSeconds = 2; // [Soak] iSoakPictureGapSeconds (0.5.208): at least this long between event pictures (-1 = none)
+        int   pictureGapSeconds = -1; // [Soak] iSoakPictureGapSeconds (0.5.208): at least this long between event pictures (-1 = none)
         int   maxPictures = 400;     // [Soak] iSoakMaxPictures (0.5.208)
         bool  thumbnails = true;     // [Soak] bSoakThumbnails (0.5.209): the per-frame picture pass (pictures + light watcher)
         bool  characterSizes = true; // [Soak] bSoakCharacterSizes (0.5.209): character copy size checks in the skinning pass

@@ -1,4 +1,4 @@
-# Builds build/tester/Starlight <version> Tester.zip: the current DLL, the dist ini with every key off but F8 and F11 (benchmark), Ultra,
+# Builds build/tester/Starlight <version> Tester.zip: the current DLL, the dist ini with every key off but F8 and Alt+F11 (benchmark), Ultra,
 # soak monitor on (no event pictures, nothing on screen), overlay off, the menu esm and script, and a README for the tester.
 # Run after a build: py -3 tools/make_tester.py
 import os, re, shutil, zipfile
@@ -42,7 +42,7 @@ setv('bVerboseLog', 0)
 ini = ini.rstrip('\n') + '\n\n[Overlay]\n; Tester build: the overlay window is off.\nbOverlay=0\n'
 head = f"""; ==== TESTER BUILD ({ver}) ====
 ; Starts at Ultra quality. Keys: F8 switches every RT effect off and back on, to compare with the game's own look;
-; F11 runs the benchmark. Other keys listed below are switched off (set to 0).
+; Alt+F11 runs the benchmark. Other keys listed below are switched off (set to 0).
 ; Logs: Documents\\My Games\\Starfield\\SFSE\\Logs\\Starlight.log, and the "Starlight Logs" folder next to it
 ; (earlier runs, and the soak monitor's "Soak <time>.log": performance every second, shadow and light pops, hitches).
 ; The soak monitor shows nothing on screen (the overlay is off).
@@ -74,6 +74,11 @@ readme = f"""Starlight - Starfield Ray Tracing {ver} - tester build
 Ray-traced shadows, reflections, global illumination and lamp lighting for Starfield.
 This build starts at Ultra quality.
 
+IT HAS ONLY BEEN TESTED ON NVIDIA CARDS. I made it on an NVIDIA RTX 5080 and have never run it on an AMD card, so I do not
+know how it behaves there. I NEED YOUR HELP TESTING IT, whatever card you have: send me your log, run the benchmark if you
+have 5 minutes, and tell me about anything that looks wrong (details under WHAT TO SEND BACK).
+Everyone who sends me a log or a benchmark gets a shout out on the Nexus page: tell me the name you want listed.
+
 REQUIREMENTS
 - Starfield 1.16.244 (Steam). The plugin won't load on any other game version.
 - SFSE (Starfield Script Extender), launch the game through it.
@@ -93,14 +98,14 @@ INSTALL (Mod Organizer 2)
 - Install this zip as a mod, enable it, and enable the Starlight.esm plugin.
 - Without MO2: copy the SFSE, Scripts and textures folders and Starlight.esm into Starfield's Data folder, then enable
   Starlight.esm.
-- In game: Settings > Gameplay Options > Starlight - Ray Tracing. Reflection Amount starts at Maximum.
+- In game: Settings > Gameplay Options > Starlight - Ray Tracing. Reflection Amount has 5 levels and starts at level 3.
 - With OSF Settings installed (optional; for the preview pictures 1.3.0 as re-released 10 December, an earlier 1.3.0 download rejects the page), use its Starlight page instead (F10). The
   Gameplay Options are then ignored.
 
 HOW TO TEST
 - Load a save. RT is on from the start.
-- BENCHMARK: load a save, stand somewhere busy, press F11 and leave the mouse and keyboard alone for about 4 minutes
-  (the HUD disappears and your weapon is holstered; F11 again cancels). It tries each setting on its own and puts everything
+- BENCHMARK: load a save, stand somewhere busy, press Alt+F11 and leave the mouse and keyboard alone for about 4 minutes
+  (the HUD disappears and your weapon is holstered; Alt+F11 again cancels). It tries each setting on its own and puts everything
   back afterwards. Run it in a city (New Atlantis or Neon) and, if you can, once outdoors on a planet.
 - F8 switches every RT effect off (the game's own look) and back on. Use it to compare the same spot both ways.
 - Good places: Neon (lots of lamps and reflections), Jemison / New Atlantis (daylight, crowds), any interior.
@@ -119,6 +124,8 @@ WHAT TO SEND BACK
   happened.
 - After a crash: also the newest file in Documents\\My Games\\Starfield\\SFSE\\Crashlogs\\ (if you use a crash logger; that file may contain your user name).
 - Starlight leaves your Windows user name out of its own log and benchmark files.
+- A log is about 300 KB, so you can paste it on https://pastebin.com/ and send me the link, or use any file-sharing site such as Google Drive.
+- Tell me your graphics card and driver version, even if nothing went wrong. A log from a card I have not tested (AMD especially) is worth a lot to me.
 
 UNINSTALL
 - Disable the mod (or delete SFSE\\Plugins\\Starlight.dll and Starlight.ini, Starlight.esm and

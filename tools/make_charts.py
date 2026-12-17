@@ -1,7 +1,9 @@
 # Builds the performance charts for the Nexus page from the ten benchmark runs ("Bench ... - Run N <Place>" folders in
 # Documents\My Games\Starfield\SFSE\Logs\Starlight Logs). Writes PNGs to "Nexus Images\Performance".
-#   py -3 tools/make_charts.py
-import csv, glob, os, re
+#   py -3 tools/make_charts.py [first folder date, default "2026-12-15 12"] [--all]
+# 0.44.9 (owner): only chart 01 (average frame rate by quality level) is made, from the runs whose folder date is on or after the one given;
+# --all makes the other nine as well.
+import csv, glob, os, re, sys
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -21,11 +23,13 @@ plt.rcParams.update({"font.family": "DejaVu Sans", "figure.facecolor": SURF, "ax
                      "axes.edgecolor": GRID, "font.size": 13})
 
 runs = {}
-for d in sorted(glob.glob(LOGS + "/Bench 2026-12-1[45]* - Run *")):
+START = next((a for a in sys.argv[1:] if not a.startswith("--")), "2026-12-15 12")
+for d in sorted(x for x in glob.glob(LOGS + "/Bench 20* - Run *") if os.path.basename(x)[6:] >= START):
     m = re.search(r" - Run (\d+) (.*)$", d)
     rows = {r["picture"]: r for r in csv.DictReader(open(d + "/results.csv", encoding="utf-8"))}
     runs[m.group(2)] = rows
 places = list(runs)
+SUB = SUB.replace("Average of 10 places.", "Average of %d places." % len(places))
 f = lambda p, k, col="fps": float(runs[p][k][col])
 ultra = {p: (f(p, "Ray tracing on") + f(p, "Ray tracing on (end)")) / 2 for p in places}
 off = {p: f(p, "Ray tracing off") for p in places}
@@ -76,6 +80,9 @@ hbar_labels(ax, bars, "%.0f fps")
 style_x(ax, 20)
 ax.set_xlim(0, 125)
 save(fig, "01 Average fps by quality level")
+if "--all" not in sys.argv:
+    print("chart 01 written from", len(places), "places:", ", ".join(places))
+    sys.exit(0)
 
 # 2. Every place, RT off vs Ultra
 order = sorted(places, key=lambda p: ultra[p])

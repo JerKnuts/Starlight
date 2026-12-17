@@ -3,9 +3,57 @@
 The page a new developer or AI assistant reads first. **Keep it short and current:** replace "Current state" with every
 version bump (AGENTS.md); older notes go to [docs/HISTORY.md](docs/HISTORY.md), per-version detail to [CHANGELOG.md](CHANGELOG.md).
 
-_Last updated: 2026-12-15, version 0.44.5._
+_Last updated: 2026-12-16, version 0.46.8._
 
-## Current state (0.44.5)
+## Current state (0.46.8)
+
+- **Release keys (0.46.7, owner, confirmed working in game 2026-12-16):** the public build has only **F8** (all RT off/on), **Alt+F11** (benchmark; F11 alone does nothing; `iBenchmarkKey=122` plus Alt in `main.cpp`), **Numpad 0-9 = the menu's settings** and **Numpad .** (probe). 0 Reflections, 1 Bounce Lighting, 2 RT Lamps, 3 Sun Shadows, 4 Glass Reflections, 5 Ray Reconstruction, 6 Water Reflections, 7 Glass Refraction (each on/off), 8 Reflection Amount (steps level 1 to 5, wraps), 9 Ray Tracing Quality (Low to Insane, wraps). Code: `HotEffect`, `HotRefraction`, `HotAmount`, `HotQuality` after `Announce` in `main.cpp`; globals `g_amountNow`, `g_refractionNow`. Every Ctrl / Alt combination and F6 go through `DevMod()` and work only with `Starlight.dev`. The old debug cycles on Numpad 0, 8, 9 and the thick-glass key on 6 are gone (their Ctrl/Alt dev combos remain). The key map header of the release ini is written by `tools/make_release.py`. Known quirk: the menu poll only acts when the menu's own value changes, so after a key press, setting the menu to the value it already had does nothing. Old notes in this file that say Numpad 0 cycles debug views, Numpad 1-5 etc. describe the pre-0.46.7 keys (development copies: Ctrl/Alt combos only).
+
+- **Release zip (2026-12-16):** `py -3 tools/make_release.py` writes `build/release/Starlight Ray Tracing.zip` (same name for every release; MO2 suggests it as the mod name; `tools/make_dev.py` writes `build/dev/Starlight Dev.zip` with Starlight.dev) (the Nexus file: DLL, dist ini with the normal hotkeys, esm, script, OSF page + 61 pictures, licences, README.txt; no Streamline files, no Starlight.dev). Run it after a build, like the tester zip.
+
+- 0.45.9 (built): kSamples {1,2,3,3,3,4} (Ultra 3 passes).
+
+- 0.45.8 (built): reflection trace runs `samples` passes a frame (kSamples {1,2,3,3,4,4} in main.cpp ApplyQuality; Reflections.cpp dispatch loop; shader flag bits 28-30). The benchmark numbers and the quality hint fps are stale again (more expensive reflections).
+
+- 0.45.7 (built): temporal blend (40% new) in TraceGlossy's final store for roughness 0.05-0.4 (shader path, no log counter). The Frame Generation theory for the load-screen hangs is still open (OPEN ISSUES).
+
+- 0.45.6 (built): Resolve mildBoost 2.7x (out by roughness 0.45), 28 taps from roughness 0.06. Next if still noisy: 2 rays/pixel for rough 0.04-0.3 in TraceGlossy.
+
+- 0.45.5 (built): Resolve rawMix window 0.04..0.09 (was 0.08..0.15) so boosted floors (rough ~0.10) get the spatial filter; mildBoost 2.0x.
+
+- 0.45.4 (built): Resolve filter (RtReflectDebug.hlsl, "mildBoost"): radius x1.7 fading to x1 over roughness 0.1-0.35, 20 taps above 0.08, against grain at level 5.
+
+- 0.45.3 (built): reflection levels re-centred: level 5 (default, OSF "l5", benchmark baseline kBenchReflLevel=4) = old 0.45.0 level 3 (strength 2.94, gloss 0.312); 1-5 Low -> mid, 5-10 mid -> Maximum (ReflLevelLook, main.cpp).
+
+- 0.45.2 (built): RecordSoakThumb and CaptureLocalLights (Reflections.cpp) skip while SceneLoading()/SceneSettling(); `LoadSkips()` counted in the soak's "scene ready" line. For the load-screen GPU hangs (OPEN ISSUES).
+
+- 0.45.1 (built): wideBoost in LoadSurface ramps evenly over strength 1.5..8 (was 3.5..6.5) so the 10 reflection levels step evenly.
+
+- 0.45.0 (built): Reflection Amount = 10 equal levels (OSF enum "l1".."l10", default l10); level 1 = old Low, 10 = old Maximum, interpolated in ReflLevelLook (main.cpp). Owner picks the default after trying them; the benchmark baseline is level 4 (kBenchReflLevel) until then. fReflectionNormal* ini keys unused.
+
+- 0.44.17 (built): Astral floors (family 7 materials 117 + 125) weight x20, roughness x0.3 (half way to Maximum). 0.44.16 loaded fine after one GPU hang at load (not repeated).
+
+- 0.44.16 (built): second Astral floor texture (family 7 material 125) x16 weight, roughness x0.55.
+
+- 0.44.15 (built): Reflection Amount "Normal" renamed "Default" (labels only; ini keys unchanged).
+
+- 0.44.14 (built): Astral floor roughness x0.7 (sharper), floor only.
+
+- 0.44.13 (built): Normal strength back to 3.0; Astral floor x9, cap 1.0 (floor only).
+
+- 0.44.12 (built): Normal reflection strength 3.0 -> 4.5; the floor x9/cap 1.5 of 0.44.11 undone (x6, cap 1.0).
+
+- 0.44.11 (built): Astral floor x9, cap 1.5 (50% more than x6).
+
+- 0.44.10 (built): Astral floor x6; Ultra character slots 128 -> 256 (crowds lost people to the 128-slot cap: 333 candidates, 128 in the scene).
+
+- 0.44.9 (built): Astral Lounge floor (family 7, material 117) reflections x4 for the owner to judge (LoadSurface, "0.44.9"); maybe made the default for all dark floors. The 0.44.8 benchmark re-run at the Astral Lounge passed (no repeat of the crash). Note: that run's info.txt said Frame Generation ON, though the profile ini says uiFrameGenerationTech=0: switch it off in the game's menu for comparable runs.
+
+- 0.44.8 (built): the benchmark takes no pictures unless the development copy (Starlight.dev) or `[RT] iBenchmarkPictures=1`. Rebuilding the settings pictures (tools/make_previews.py) needs a run with pictures on.
+
+- 0.44.7 (built): benchmark on F11 by default for everyone (iBenchmarkKey=122 in dist ini and code default), calm wait capped at 30 s, ~4 min 25 s total (17 steps). Documented in README and both Nexus texts. Bench folders are not pruned.
+
+- 0.44.6 (built): soak monitor on by default without pictures, 5 runs kept (Soak logs, Starlight logs, Objects bins). Streamline not bundled: stated on the page/README. 0.44.5 was pushed to GitHub (5c9d85b; "Nexus Images/" left out of git). Not pushed since: the owner says when.
 
 - **BETA ON NEXUS: Friday 2026-12-18, early evening. FEATURE FREEZE Wednesday 2026-12-16** (owner, 2026-12-15). After the freeze: fixes only, Nexus text, release zip (no dev keys except F8, no soak monitor, quiet log), benchmark numbers (the 0.44.4 trace-scale change made Low-High slower: the quality hint's fps is stale), owner's one-hour soak on Thursday. Plan: docs/PLAN.md "Beta release checklist".
 

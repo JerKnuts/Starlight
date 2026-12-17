@@ -126,9 +126,9 @@ def build():
                    "reflections. Has no effect while Ray Tracing is Off.", QUALITY_LEVELS, [1, 2, 3, 4, 5], QUALITY_DEFAULT)
     effects = [gpof("SFRT_GPO_" + key, name, desc + " Has no effect while Ray Tracing is Off.") for key, name, desc in EFFECTS]
     amount = gpof("SFRT_GPO_ReflectionAmount", "Reflection Amount",
-                  "How reflective surfaces are with ray-traced reflections. Maximum makes floors "
-                  "and other surfaces sharp and mirror-like; Medium and Less are subtler. Has no effect while Reflections are Off.",
-                  ["Less", "Medium", "Maximum"], [0, 1, 2], 2)
+                  "How reflective surfaces are with ray-traced reflections. 5 makes floors "
+                  "and other surfaces sharp and mirror-like; lower levels are subtler. 3 is the default. Has no effect while Reflections are Off.",
+                  ["1", "2", "3", "4", "5"], [0, 1, 2, 3, 4], 2)  # 0.46.2: 5 levels, default 3
     gpog = record("GPOG", IDS["SFRT_Options"], [
         sub("EDID", zstr("SFRT_Options")),
         sub("NNAM", zstr("Starlight - Ray Tracing")),

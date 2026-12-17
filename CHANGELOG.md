@@ -2,6 +2,158 @@
 
 Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other update bumps the last number.
 
+## 0.46.8 - 2026-12-16
+
+- **Temporary diagnostics quieted (log text only; nothing a player sees changes).** These now log only with `bVerboseLog=1` (0 in the release): the `[charshadow]` lines (character shadow blocks, 360 lines in the last run), the `[water-survey]` lines (160), the `[lamps] capture frame` lines (about 120) and the characters' lowest-point `[chars]` line. The Numpad `.` probe dump, warnings, errors, the soak monitor and the other periodic lines are unchanged. Check: a normal run's `Starlight.log` is about 600 lines shorter; with bVerboseLog=1 they are back.
+
+## 0.46.7 - 2026-12-16
+
+- **The Numpad keys are now the menu's settings (owner).** Numpad 0 Reflections, 1 Bounce Lighting, 2 RT Lamps, 3 Sun Shadows, 4 Glass Reflections, 5 Ray Reconstruction, 6 Water Reflections, 7 Glass Refraction (each on / off), 8 Reflection Amount (steps level 1, 2, 3, 4, 5, then 1), 9 Ray Tracing Quality (Low, Medium, High, Ultra, Insane, then Low). They use the same code as the menu and show the on-screen message; while Ray Tracing is off (F8) they say so. This replaces the old debug cycles on Numpad 0, 8 and 9 and the thick-glass key on 6. Release zip: nothing is set to 0 any more except what the script turns off. Check: each key changes the same thing as the menu entry of that name; Numpad 8 reaches all 5 levels.
+
+- **The benchmark key is now Alt+F11 (owner: F11 clashes with another mod).** The benchmark starts and cancels only while Alt is held with the key in `iBenchmarkKey` (F11 by default). F8 stays the master switch. The release zip (`tools/make_release.py`) now has only F8, Alt+F11, Numpad 0-9 (see above) and Numpad . (the probe) on, with their on-screen notices. The Nexus texts and the tester readme say Alt+F11 and Numpad 1-5. **All other keys are gone from the release (owner):** every Ctrl / Alt combination and F6 now work only with Starlight.dev (code: `DevMod()` in main.cpp), the release ini sets the other key settings to 0 (`iGlassSeparateKey` too, which the dist ini does not list), and its header lists only the release keys. The Nexus texts, the release readme and the README now list them (F8, Alt+F11, Numpad 1-5, Numpad .). Your own installed ini is unchanged (its benchmark key is Alt+Numpad 4 with Starlight.dev). Check: F11 alone does nothing; Alt+F11 starts the benchmark and again cancels it.
+
+## 0.46.6 - 2026-12-16
+
+- **Pictures for Glass Refraction and Water Reflections on the settings page (owner).** Both settings had no pictures. The owner's own off/on screenshots are used: Glass Refraction in two places (Ryujin Lobby seen through glass, The Eye tunnel) and Water Reflections at night (a lake). They sit in `Nexus Images\Glass refraction` and `Nexus Images\Water reflections` (2000x837 originals) and `tools/make_previews.py` crops them to the page's 16:9, adds the fps caption and the Low impact badge. 61 pictures now. I took off/on from how the pictures look (with refraction the lights bend through the glass; with water reflections the dam shows in the lake): if a pair is the wrong way round, swap its two files. Check: the settings page pictures of Glass Refraction and Water Reflections.
+
+## 0.46.5 - 2026-12-16
+
+- **A "Performance impact" badge on the settings page pictures (owner).** The pictures of the settings that cost frame rate now carry a coloured badge in the top left corner: High (red) for Ray Tracing and Reflections (about 15 fps or more at Ultra), Medium (amber) for Bounce Lighting and RT Lamps (about 5-6 fps), Low (green) for Sun Shadows, Glass Reflections and Ray Reconstruction (under 3 fps). Quality and Reflection Amount have none (Quality is the cost itself, and the five Amount levels cost the same). The Reflections hint now says "High" instead of "Very high" so the words match the badge. Made by `tools/make_previews.py` (`IMPACT` table). Check: open the settings page and look at the pictures of Ray Tracing, Reflections, Bounce Lighting, RT Lamps, Sun Shadows, Glass Reflections and Ray Reconstruction.
+
+## 0.46.4 - 2026-12-16
+
+- **Settings page pictures rebuilt from the new ten-place benchmark (owner).** `tools/make_previews.py` now reads the 0.46.2 runs (2560x1440, Frame Generation off) and prints the new fps numbers on the pictures. **Reflection Amount has pictures again, one per level (1 to 5)** in Jemison Mercantile, Ryujin Lobby and Seaweed Farm, captioned "Level N" (level 3 says "(default)"). The Eye (a new view in the tunnel) replaces The Eye Tube. 55 pictures in total. Also new: 10 before/after pairs for the Nexus gallery in `Nexus Images\Before and after 2026-12-16` (RT off and on, Ultra, one per benchmark place; the old 0.43.4 folder is left alone), and the average frame rate chart in `Nexus Images\Performance`. Check: open the settings page and look at the pictures of each setting; the Reflection Amount pictures should get more mirror-like from 1 to 5.
+
+## 0.46.3 - 2026-12-16
+
+- **Performance numbers updated from the new ten-place benchmark (owner).** All ten places run with 0.46.x at 2560x1440, DLSS Quality, Frame Generation off (Astral Lounge, Neon Core, Ryujin Lobby, Ebbside, Akila, New Atlantis, Jemison Mercantile, The Lodge, Seaweed Farm, The Eye). Averages: ray tracing off 99 fps, Low 52, Medium 40, High 36, Ultra 33 (26 in the slowest place, 52 in the fastest), Insane 14. Reflections are costlier than before (the 0.44.4 ray per pixel and 0.45.8 extra passes): about 10 ms, +48% fps when off, so about 15 fps at Ultra; bounce lighting and RT lamps about 5 ms each (+18-19%); glass reflections and Ray Reconstruction about 1.8 ms (+6%); sun shadows 0.8 ms; water reflections and glass refraction under 0.4 ms. Updated in both Nexus texts, the settings page hints (Quality, Reflections, Bounce Lighting, RT Lamps, Sun Shadows, Glass Reflections, Glass Refraction, Ray Reconstruction) and the README. The chart is `Nexus Images\Performance\01 Average fps by quality level.png`.
+
+## 0.46.2 - 2026-12-16
+
+- **Gameplay Options now offer all 5 Reflection Amount levels (owner).** The choice was Less / Medium / Maximum; it is now 1 to 5 with 3 as the default, the same levels as the OSF Settings page (`tools/make_options_esm.py`, new `Starlight.esm`). Players using only Gameplay Options had 3 choices that no longer matched the levels. The settings page default is level 3 too (it was set in 0.46.1). Check: Gameplay Options > Starlight > Reflection Amount shows 1 to 5, a new game starts at 3. An old save may keep the stored value of its old choice (Maximum was 2, which is now level 3).
+
+## 0.46.1 - 2026-12-16
+
+- **Reflection Amount has 5 levels, not 10 (owner: "we don't need 10").** The old default (level 5 of 10) is now level 3, the middle and the default. Level 1 is still the old Low and level 5 the old Maximum; levels 2 and 4 sit halfway between. So the old levels map roughly: 5 -> 3, 10 -> 5, 1 -> 1. The benchmark measures and photographs all 5 (one short step each, about 10 s less than 0.46.0). **A saved choice of "5" from before now means the Maximum**; pick 3 again on the settings page. Players using the Gameplay Options (not OSF Settings) still have only 3 choices, which are now levels 1 to 3.
+
+## 0.46.0 - 2026-12-16
+
+- **The benchmark now measures and photographs all 10 Reflection Amount levels (owner; cut to 5 in 0.46.1).** It used to do only levels 1 and 10. Each level is a short step (2.5 s to settle, 3 s to measure, then the picture) because only the look changes between levels, nothing is rebuilt, so the run grows only by about 20 s (still under 5 minutes). The pictures are named `Reflection amount level N` (level 1 and 10 keep the old names `Less` and `Maximum`). Check: 27 pictures became 35 and results.csv has a row per level; the levels should all cost about the same (0.45.9 measured level 1 and 10 at about 7 ms each).
+
+## 0.45.9 - 2026-12-16
+
+- **Ultra reflection trace passes 4 -> 3 (owner).** The Astral Lounge benchmark with 4 passes: Ultra 34.7 -> 27.5 fps (reflections about 10 ms, was 5). Passes a frame now: Low 2, Medium 3, High 3, Ultra 3, Insane 4. Expect about 2.5 ms back on Ultra; noise about 13% higher than with 4 (square root of 4/3).
+
+## 0.45.8 - 2026-12-16
+
+- **More glossy reflection rays per pixel on every quality level (owner: "all quality levels as little noise as possible, even if it costs frametime").** The reflection trace pass now runs several times a frame (shader flag bits 28-30 = pass number), each pass with its own random numbers, and each pass is averaged into the cell (weight 1/(k+1)). Passes a frame: Low 2, Medium 3, High 3, Ultra 4, Insane 4 (it was 1 everywhere). Noise falls by about the square root of that (Ultra half). Mirrors (roughness below 0.03) skip the extra passes (their rays never differ). Cost: the reflection trace was about 3 ms on Ultra, so expect roughly +9 ms there, +3 ms on Low, +6 ms on Medium/High (the log line "[R] reflection trace passes per frame: N" proves the path; the soak's PERF lines show the new ms). The temporal blend from 0.45.7 stays for the first pass. If that is too much frametime on a level, the table `kSamples` in main.cpp is one number a level. Run the benchmark for the new fps numbers.
+
+## 0.45.7 - 2026-12-16
+
+- **Level 5 still noisy (owner, Frame Generation off): reflections are now averaged over time on mid-roughness surfaces.** A wider filter can't remove one-ray-per-pixel noise without a heavy blur, so TraceGlossy now blends 40% of this frame's sample with last frame's sample of the same cell (about 2.5 frames of averaging, roughly a 1.6x noise cut) for roughness 0.05-0.4 (the boosted floors at menu levels 4-9). It only blends when the old sample still fits (distance 1%, facing 0.97, roughness 0.05), the same test as the rough-surface reuse. Cost: almost nothing on the GPU (one 16-byte read per cell); a reflection of something moving (dancers) lags about two frames. Mirrors (levels 9-10, roughness below 0.05) and rough surfaces (above 0.4) are untouched. No log line (it is a shader path): judge it by eye, and tell me if moving reflections smear.
+
+## 0.45.6 - 2026-12-16
+
+- **Level 5 "still a bit noisy": a wider filter again.** Mid-roughness filter radius boost 2.0x -> 2.7x (fading out by roughness 0.45), 28 taps from roughness 0.06 (was 20). More samples cost a little GPU time in the reflection resolve and soften those floors further. If this is still not clean enough, the next step is a second ray per pixel on these surfaces (about +1-2 ms on Ultra), because the filter can't remove noise without blurring.
+
+## 0.45.5 - 2026-12-16
+
+- **Level 5 still noisy (owner video 01:30): the real cause.** The reflection filter's radius is multiplied by (1 - rawMix), and rawMix handed surfaces with roughness 0.08-0.15 to Ray Reconstruction unfiltered. At level 5 the boosted floors sit exactly there (roughness about 0.10), so 0.45.4's wider filter was mostly switched off for them. The raw window is now roughness 0.04-0.09 (only real mirrors, levels 9-10, stay raw), and the extra radius is 2.0x (was 1.7x) fading out by roughness 0.4. Cost: floors at levels 4-8 are a bit softer than before; mirrors at 9-10 unchanged. Check level 5, and 7-8 for any loss of sharpness you dislike.
+
+## 0.45.4 - 2026-12-16
+
+- **Level 5 (the default) less noisy (owner).** Cause (my reading, not measured): since 0.45.1 the boost reaches further onto rougher surfaces at level 5 (floors land at roughness 0.08-0.25), where rays scatter a little but the filter radius (BlurPx x sqrt(roughness)) was only 3-5 px. The reflection filter now uses up to 1.7x the radius there (fading to 1.0x by roughness 0.35) and 20 taps from roughness 0.08 (was above 0.5). Cost: a little more blur on those surfaces, a few extra filter taps (a small GPU cost in the reflection resolve). Check level 5 on floors; say if it is still grainy (or now too soft).
+
+## 0.45.3 - 2026-12-16
+
+- **Reflection Amount default is level 5, the middle (owner).** Level 5 is the look of the 0.45.0 level 3 (strength 2.94, gloss 0.312). Levels 1-5 step from the old Low (1.5 / 0.5) to it, levels 5-10 from it to the old Maximum (8.0 / 0.06): strength evenly, gloss by an even ratio. The settings page default is 5 (it started at 10 before), and the benchmark baseline is level 5. The boost reach (wideBoost) still follows strength, so it stays smooth. Check: the middle looks as you liked; the steps up and down feel even.
+
+## 0.45.2 - 2026-12-16
+
+- **No plugin GPU work during load screens (owner: "skip it").** Three GPU hangs today (and many on earlier days) hit while a save was loading, the last pass being the soak thumbnail or the lamp light-copy. Both are now skipped while the scene is loading (the thumbnail also while settling). The "scene ready" line in the log says how many were skipped ("N thumbnail / light-copy GPU passes skipped during loads so far"; 0 would mean the path never ran). Check: load the Astral Lounge several times; any more "GPU DEVICE REMOVED" in a load screen? Side effect: no soak thumbnails and no RT lamps until the load ends (they were paused anyway).
+
+## 0.45.1 - 2026-12-16
+
+- **Reflection levels feel even (owner: "between 4 and 5 is a big difference").** The boost's reach onto rough surfaces ("wideBoost") started at strength 3.5 and was full at 6.5, so level 4 -> 5 -> 6 -> 7 (strength 3.7, 4.4, 5.1, 5.8) jumped from 6% to 78%. It now ramps evenly from level 1 (strength 1.5, 0%) to level 10 (strength 8, 100%). Level 10 looks as before; levels 1-4 reach a little further onto rough surfaces, levels 5-9 a little less than before. Check: step through the levels, is any step still a jump?
+
+## 0.45.0 - 2026-12-16
+
+**Reflection Amount is now 10 equal levels (owner), starting at 10.** Low / Default / Maximum are gone. Level 1 is the old Low (gloss 0.5, strength 1.5), level 10 the old Maximum (gloss 0.06, strength 8); strength steps evenly (+0.72 per level), gloss by an even ratio (x0.79 per level). Old Default (0.2 / 3.0) sits near level 4 (0.25 / 3.7). Settings page: "Reflection Amount" 1..10, default 10, no preview pictures (the old ones showed the old looks). The benchmark baseline is level 4, its two amount steps are level 1 and level 10 (labels "level 1 (lowest)", "level 10 (highest)"). Ini: only fReflectionLess* (level 1) and fReflectionMax* (level 10) are used now; fReflectionNormal* is ignored. To check: walk the levels 1-10 in the Astral Lounge and ryujin, tell me which to make the default (and whether the steps feel even).
+
+## 0.44.17 - 2026-12-16
+
+- **Astral Lounge floors more reflective, about half way to Maximum (owner).** Both floor textures (family 7, materials 117 and 125) now get weight x20 (cap 1.0) and roughness x0.3 (0.30 -> about 0.09; Maximum is about 0.02). Floor only. Check glare/noise on Low-Medium; say "more" (x0.15) or "less".
+
+## 0.44.16 - 2026-12-16
+
+- **A second Astral Lounge floor texture, more reflective and sharper (owner's probe 01:01).** Family 7, material 125 (roughness 0.30, albedo 0.05, reflection weight only 0.055): weight x16 (cap 1.0, about 0.9) and roughness x0.55. The first floor (material 117) is unchanged. Check: the floor near the dancers/stage on Default; if still dull or too glary say so.
+
+## 0.44.15 - 2026-12-16
+
+- **Reflection Amount "Normal" renamed "Default" (owner).** Settings page, hint, log line and the benchmark's first step. The ini keys (`fReflectionNormalGloss/Strength`) keep their names so existing inis still work.
+
+## 0.44.14 - 2026-12-16
+
+- **Astral Lounge floor a little sharper (owner).** Roughness of the floor (family 7, material 117) x0.7 (about 0.30 -> 0.21), floor only, so its reflections are less blurred at every level. Check: crisp enough, any new noise on the floor (a sharper lobe is noisier at low quality)? Say if you want more (x0.5) or less.
+
+## 0.44.13 - 2026-12-16
+
+- **Only the Astral Lounge floor changes (owner: "I only wanted that floor texture to change").** Normal reflection strength is back to 3.0 (0.44.12's 4.5 undone). The floor (family 7, material 117) weight multiplier is x9 (was x6), cap 1.0: about 50% more at Normal (weight about 0.74 -> 1.0); at Maximum it was already at the cap, so Maximum looks the same as before. Normal stays blurrier than Maximum (gloss 0.2 vs 0.06).
+
+## 0.44.12 - 2026-12-16
+
+- **Normal reflection setting about 50% stronger; Maximum untouched (owner: "I don't want it as reflective as Maximum").** Normal strength 3.0 -> 4.5 (Maximum is 8.0; gloss unchanged 0.2). This lifts every surface at Normal, the Astral floor included (floor weight about 0.74 -> 1.0 with its x6). The 0.44.11 floor x9 / cap 1.5 is undone (back to x6, cap 1.0). The ini key `fReflectionNormalStrength` now defaults to 4.5 (the installed ini was updated too; its clamp now allows up to 6). Check Normal across places: too bright anywhere?
+
+## 0.44.11 - 2026-12-16
+
+- **Astral Lounge floor about 50% more reflective (owner).** Weight multiplier x6 -> x9 and the cap for this floor 1.0 -> 1.5 (at Maximum x6 already sat at the 1.0 cap, so only a higher cap shows more). Check for glare or blown-out neon reflections on the floor; if too hot, go back to cap 1.0 / x6.
+
+## 0.44.10 - 2026-12-16
+
+- **Astral Lounge floor reflections x6** (was x4; owner).
+- **Many people in a crowd had no reflections or shadows (owner).** Yes, a limit: Ultra gives 128 character "slots" within 60 m, and a person
+  uses several (body, head, hands, hair, clothing are separate skinned meshes). The log at the Astral Lounge: "333 candidates within 60
+  units, 128 in the RT scene". Ultra now has 256 slots (the table's maximum, the same as Insane), radius unchanged. Cost: more character
+  copies rebuilt every frame (the scene pass was 1.6 ms at Ultra, 2.9 ms at Insane with 256 slots: expect up to about 1 ms more in a
+  crowd). High (64 slots), Medium (32) and Low (16) are unchanged: crowds there still lose people. Check: the Astral Lounge crowd on Ultra:
+  everyone should have a shadow and reflect; fps in the crowd (a 40 fps scene may lose 1-2 fps). If 256 is not enough (333 candidates),
+  the cap is the table size in Blas.cpp (kSkinSlotsMax), which can be raised.
+
+## 0.44.9 - 2026-12-16
+
+**Astral Lounge floor: reflections x4 (owner's probe; to look at, maybe the new default).** The probe on the floor (00:18) shows family 7, material 117,
+roughness 0.32, albedo 0.05, reflection weight 0.123. Its weight is now multiplied by 4 (0.49), like the two floors boosted earlier (material 99 x1.5, family 7 /
+material 181 x2.0). Check the Astral Lounge floor at Normal and Maximum: how it looks, any blown-out glare. If x4 looks right on dark floors in general, the
+boost can be made the default for every dark floor of this roughness instead of per material. Also: the benchmark re-run at the Astral Lounge
+finished all 17 steps (Quality Medium 41 fps), so the earlier crash did not repeat.
+
+## 0.44.8 - 2026-12-15
+
+**No screenshots in the player's benchmark (owner).** The benchmark (F11) now writes only the numbers (`results.csv`, `info.txt`): no picture per
+step and no copies of the first picture. The pictures are still taken with the development copy (`Starlight.dev`) or with `[RT]
+iBenchmarkPictures=1`, which the settings-page picture tool needs. Check: F11 in a quiet spot: the Bench folder holds results.csv
+and info.txt only, and the log says "0 pictures".
+
+## 0.44.7 - 2026-12-15
+
+**The benchmark stays in for everyone (owner).** `iBenchmarkKey` is F11 by default now (it was off in the released ini; only the tester zip set
+it), and the page and README explain it. Time: 17 steps, 5 s to settle and 10 s to measure each, 10 s settle for Insane, 8 s at the start:
+about 4 min 25 s, hands off. The wait for the game to run calmly at the start is capped at 30 s (was 45), so even a bad start ends
+under 5 minutes. With the soak monitor on by default it also checks the view stayed still. Benchmark result folders are not pruned (they hold pictures).
+Check: press F11 in a quiet spot, do not touch anything; it should finish in under 5 minutes and say where the results are.
+
+## 0.44.6 - 2026-12-15
+
+**Logs for the beta (owner): on by default, no pictures, the last 5 runs kept.**
+- The soak monitor is on by default now (`[Soak] bSoakMonitor=1`) and records everything it did before (heartbeat, pops and flickers, probes,
+  hitches, loads, RR changes, settings snapshots) but takes no pictures (`iSoakPictureGapSeconds=-1`). Beta reports can attach one log.
+- Only the last 5 runs are kept: the soak logs (was 20), the plugin's own `Starlight <time>.log` files (was 30) and the `Objects *.bin`
+  scene lists (was never pruned). Benchmark result folders (`Bench ...`) are left alone.
+- Streamline: the Nexus text, BBCode and README now say plainly that the Streamline / DLSS files are NOT in the download and
+  are downloaded manually (owner's decision).
+- The 0.44.5 source was pushed to GitHub first (commit 5c9d85b).
+Check: after a few sessions, `SFSE\Logs\Starlight Logs` holds at most 5 Soak logs and 5 Objects lists, `SFSE\Logs` at most 5 old Starlight logs.
+
 ## 0.44.5 - 2026-12-15
 
 **Ebbside load crash: the TLAS buffers are big enough from the start (trial).** Owner (0.44.4): Ebbside crashed again. The log: the load

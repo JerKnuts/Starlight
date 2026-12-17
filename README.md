@@ -1,4 +1,4 @@
-﻿# Starlight - Starfield Ray Tracing 0.44.5
+﻿# Starlight - Starfield Ray Tracing 0.46.8
 
 _Called "Starfield RT" (StarfieldRT.dll, GitHub repository StarfieldRT) before 0.5.264._
 
@@ -19,9 +19,10 @@ An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global ill
 | Screens and signs | Video screens and glowing signs light their surroundings with shadows (High and up; `fScreenLightStrength`), learned as they come into view | Ctrl+Alt+Numpad 7 |
 | DLSS Ray Reconstruction | NVIDIA's AI denoiser runs in place of DLSS-SR whenever DLSS is on. Works with Frame Generation | Numpad 5 (or Ctrl+Numpad 0) |
 
-- **Numpad 0-5** switch one effect each on / off (0.6.43): reflections, GI, RT lamps, sun shadows, thin glass, Ray Reconstruction. NumLock must be on.
+- **Release keys (0.46.7, owner):** the release zip has only **F8**, **Alt+F11** (benchmark), **Numpad 0-9** (the menu's settings: 0 Reflections, 1 Bounce Lighting, 2 RT Lamps, 3 Sun Shadows, 4 Glass Reflections, 5 Ray Reconstruction, 6 Water Reflections, 7 Glass Refraction on / off; 8 steps Reflection Amount through levels 1-5; 9 steps Ray Tracing Quality Low to Insane) and **Numpad .** (probe). Every Ctrl / Alt combination works only with `Starlight.dev` (development copies keep them). The plain Numpad keys are the same in every copy. NumLock must be on.
 - **F8** switches every RT effect off and back on, to compare with the game.
-- Every hotkey shows a short message on screen. The full key map is at the top of `Starlight.ini`.
+- **Alt+F11** runs the benchmark (0.44.7; Alt added in 0.46.7): hands off, about 4.5 minutes (under 5), it steps through every setting and writes the frame rates to `SFSE\Logs\Starlight Logs\Bench <date time>`. Stand still with the view you want measured; press Alt+F11 again to cancel. `iBenchmarkKey=0` turns the key off.
+- Every hotkey shows a short message on screen. The key map is at the top of `Starlight.ini` (the release ini lists only the release keys).
 
 **Known limits:**
 - The beta blockers in [docs/PLAN.md](docs/PLAN.md) are still open: VRAM over long sessions, some wrong distant shadows, a bright tram at night, and photo mode.
@@ -35,7 +36,7 @@ An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global ill
 - Starfield **1.16.244** (Steam). The plugin refuses to load on any other version.
 - [SFSE](https://sfse.silverlock.org/)
 - A GPU with DXR Tier 1.1 (NVIDIA RTX 20-series or newer, AMD RX 6000 or newer). Ray Reconstruction is NVIDIA only.
-- For Ray Reconstruction: the NVIDIA Streamline **2.14.16** runtime with `sl.dlss_d.dll`, plus `nvngx_dlssd.dll` 310.9.16, installed over the game's own Streamline files. Every `sl.*.dll` must come from the same version: a mixed set crashes at start-up. Watch for MO2 Root Builder, which once caused exactly that.
+- For Ray Reconstruction: the NVIDIA Streamline **2.14.16** runtime (not bundled: download it yourself from NVIDIA) with `sl.dlss_d.dll`, plus `nvngx_dlssd.dll` 310.9.16, installed over the game's own Streamline files. Every `sl.*.dll` must come from the same version: a mixed set crashes at start-up. Watch for MO2 Root Builder, which once caused exactly that.
 
 ## Install (Mod Organizer 2)
 
@@ -51,8 +52,8 @@ An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global ill
   - **Ray Tracing** (On / Off; Off is the same as F8).
   - **Ray Tracing Quality** (Low / Medium / High / Ultra, starts at Ultra; the menu's choice overrides the ini's levels). Low has no ray-traced glass reflections.
   - `iReflectionQuality=5` / `iShadowQuality=5` in the ini selects **Insane** (every range and count maxed, full-resolution GI; much slower) until the menu's quality is changed.
-  - **Reflection Amount** is Low / Normal / Maximum (starts at Normal; Normal is what Maximum was before 0.43.16, Low about half, Maximum goes well past it).
-  - Each switch's hint states its **performance impact** (0.44.1), from the ten-place benchmark at Ultra, 2560x1440: Reflections, Bounce Lighting and RT Lamps High (about 5 ms, +23-25% fps when off), Glass Reflections and Ray Reconstruction Medium (about 1.7 ms, +7-8%), Sun Shadows Low (1 ms, +4%), Glass Refraction and Water Reflections Low (not measurable on their own).
+  - **Reflection Amount** has 5 equal levels (0.46.1; level 3 is the default, level 1 the old Low, level 5 the old Maximum).
+  - Each switch's hint states its **performance impact** (0.44.1), from the ten-place benchmark at Ultra, 2560x1440 (0.46.3): Reflections Very high (about 10 ms, +48% fps when off), Bounce Lighting and RT Lamps Medium (about 5 ms, +18-19%), Glass Reflections and Ray Reconstruction Low (about 1.8 ms, +6%), Sun Shadows Low (0.8 ms, +2%), Glass Refraction and Water Reflections Low (0.2 to 0.4 ms, +0-1%).
   - **Glass Refraction** On / Off (0.44.0): what you see through windows shifts a little, as through real glass. Off shows it straight. Works live.
   - One On / Off switch per effect: **Reflections**, **Bounce Lighting**, **RT Lamps**, **Sun Shadows**, **Glass Reflections**, **Water Reflections**, **Ray Reconstruction**. An effect switched Off stays off through quality changes, F8 and Ray Tracing Off/On.
 - **Everything else:** `Starlight.ini`, next to the DLL. Every setting is explained in the file. The quality levels (`iReflectionQuality`, `iShadowQuality`) set the individual values unless they are `-1` (custom).

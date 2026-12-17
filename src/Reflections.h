@@ -29,6 +29,7 @@ namespace rt
         bool  replaceAll = true;      // 0.2.31: RT at every roughness; the game's cubemap reflection is never shown
         float replaceMinWeight = 0.0f;  // 0.2.31: in replace-all mode, fainter pixels fade out (0.2.34 smooth 0.01; 0.2.37: 0 = trace every pixel)
         int   traceScale = 2;         // 0.2.34: 1 = a ray per pixel, 2 = a ray per 2x2 block
+        int   samples = 1;            // 0.45.8: glossy rays per cell a frame (trace passes, averaged); the quality level sets it (less noise, more GPU time)
         bool  hitShadows = true;      // 0.2.34: sun shadow ray at each reflection hit
         unsigned smoothGlassTypes = 4;  // 0.2.46: bit n = G-buffer material type n is glass (0.2.47: default type 2 = glass)
         float glassRoughScale = 0.0f;   // 0.2.46: 0 = mirror-smooth glass, 1 = the game's roughness
@@ -121,6 +122,7 @@ namespace rt
     void PassTimerEnd(int channel, ID3D12GraphicsCommandList* list, bool counted);
     void SetReflectionLook(float gloss, float strength);
     // 0.5.24: live art controls for RT reflections. Each returns the new value (delta 0 = just read it).
+    std::uint64_t LoadSkips();                    // 0.45.2: thumbnail / light-copy passes skipped while a save loaded
     float AdjustReflectionGloss(float delta);     // roughness scale, 0.2..1 (lower = sharper)
     float AdjustReflectionStrength(float delta);  // weight scale, 0.5..3
     const char* ReflectionDebugName(int mode);

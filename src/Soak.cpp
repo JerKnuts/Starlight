@@ -885,9 +885,18 @@ namespace rt::soak
         for (const auto& e : std::filesystem::directory_iterator(dir, ec))
             if (e.is_regular_file() && e.path().filename().wstring().starts_with(L"Soak ") && e.path().extension() == L".log") old.push_back(e.path());
         std::sort(old.begin(), old.end());
-        for (std::size_t i = 0; i + 19 < old.size(); ++i) {
+        // 0.44.6: the last 5 runs (this one and 4 before it); was 20.
+        for (std::size_t i = 0; i + 4 < old.size(); ++i) {
             std::filesystem::remove_all(old[i].parent_path() / old[i].stem(), ec);  // its pictures too
             std::filesystem::remove(old[i], ec);
+        }
+        {   // 0.44.6: the scene object lists ("Objects HH.MM.SS.bin", named by the time of day only): keep the newest 5 by write time
+            std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> bins;
+            for (const auto& e : std::filesystem::directory_iterator(dir, ec))
+                if (e.is_regular_file() && e.path().filename().wstring().starts_with(L"Objects ") && e.path().extension() == L".bin")
+                    bins.emplace_back(e.last_write_time(ec), e.path());
+            std::sort(bins.begin(), bins.end());
+            for (std::size_t i = 0; i + 5 < bins.size(); ++i) std::filesystem::remove(bins[i].second, ec);
         }
         g_file = _wfopen(path.c_str(), L"wb");
         g_fileName = path.filename().string();
@@ -1224,7 +1233,7 @@ namespace rt::soak
         if (loading != g_loading) {
             g_loading = loading;
             if (!loading) g_loadEnd = now;
-            const std::string text = loading ? "scene loading or settling: RT paused, detection off" : "scene ready: RT resumes (detection after 4 s)";
+            const std::string text = loading ? "scene loading or settling: RT paused, detection off" : std::format("scene ready: RT resumes (detection after 4 s); {} thumbnail / light-copy GPU passes skipped during loads so far", LoadSkips());
             Write("LOAD", text);
             Keep("LOAD", text);
             // 0.35.0: what the plugin and the process hold at every load, to see what grows over many doors and loads

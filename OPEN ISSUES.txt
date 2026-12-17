@@ -1,5 +1,5 @@
 STARLIGHT - OPEN ISSUES
-As of version 0.44.5 (2026-12-15). Mod name: Starlight - Starfield Ray Tracing (files renamed to Starlight.* in 0.5.264). Newest problems first within each group.
+As of version 0.46.8 (2026-12-16). Mod name: Starlight - Starfield Ray Tracing (files renamed to Starlight.* in 0.5.264). Newest problems first within each group.
 Kept up to date with every version (see AGENTS.md). Closed items move to the "RECENTLY CLOSED" list at the
 bottom, with the version that fixed them. Full investigation notes up to 0.6.115: docs/HISTORY.md.
 
@@ -7,6 +7,13 @@ bottom, with the version that fixed them. Full investigation notes up to 0.6.115
 === BEING WORKED ON NOW ===
 
 Open:
+- RELEASE KEYS (0.46.7, owner; keys confirmed working in game): the release has F8, Alt+F11 (benchmark), Numpad 0-9 = the menu's settings (0 Reflections, 1 Bounce, 2 Lamps, 3 Sun, 4 Glass Reflections, 5 Ray Reconstruction, 6 Water, 7 Glass Refraction, 8 Reflection Amount level 1-5, 9 Quality Low-Insane) and Numpad . (probe). Every Ctrl / Alt combination works only with Starlight.dev. Known quirk: after a key press, setting the menu to the value it already had does nothing (the menu is read only when its value changes). Old entries below that mention Numpad 0-5 or F11 mean the pre-0.46.7 keys.
+- SOAK COUNTS FROM THE ASTRAL LOUNGE BENCHMARK (0.46.0, 2026-12-16; looked at, not fixed): (1) 135 'character copy problems' logged,
+  nearly all the two objects 12430 / 12431, 0.5-0.6 m from the camera (probably the player's own hands or arms) whose copy
+  collapses to 0.05 m or explodes when its mesh swaps every few frames; the guard leaves them out, so likely invisible.
+  The rest are dancers 10 m away (instances 13126-13147) that explode for a frame and are left out. (2) 390 reflection pops,
+  all one screen tile, camera still, brightness x2-3 or x0.35 and staying: 152 of them at just two spots near the top of the
+  picture (screen 0.11,0.13 and 0.80,0.02). Next: probe those two spots to find what is there.
 - TOO MANY ANIMATED OBJECTS OFFERED FOR SHADOW COPIES: 1,400 rising to 2,000+ at one research station (only 128 get a
   copy), more after each load. 0.42.8 raises the list to 4,096 (IN TEST). Why there are so many is unknown (old records
   still in the game's table?).
@@ -265,6 +272,33 @@ In test (built, waiting for a verdict):
 
 
 === STABILITY ===
+
+- (RE-RUN 2026-12-16 00:11, 0.44.8: the same benchmark at the same spot finished all 17 steps, Quality Medium 41 fps, no hang: the crash did not repeat; watch.)
+- (0.45.2: the soak thumbnail pass and the light copy now skip while a save loads or settles; the "scene ready" log line counts the skips. Check whether the load-screen hangs stop.)
+- (2026-12-16 01:45, 0.45.6, hang no. 4 today, after the 0.45.2 load-time skips, so those skips are not the fix. Pattern: both hangs inspected (01:15, 01:45) came 0.4-3 s after the log said
+  'slDLSSGSetOptions: Frame Generation ON' at the END of a load, and the DRED lists left unfinished were only 'nv.sl.dlss_g ... pacer command list' (op 0 of 186: the GPU never
+  got that far). Sessions that survived show the same ON. FG was ON although StarfieldPrefs.ini says uiFrameGenerationTech=0 (so something else turns it on: check the NVIDIA app / in-game menu).
+  Test: Frame Generation really OFF (log must show only 'Frame Generation OFF'), reload the Astral Lounge ~5 times.)
+- (2026-12-16 22:27, 0.46.4, hang no. 5: the game had just started and the owner loaded a save into an interior; 'scene ready' at 22:27:29, a second reset 3 s later, then
+  DEVICE REMOVED 0x887a0006 at 22:27:33, last pass 'lightCopyPso #9'. The log has NO Frame Generation lines, so Frame Generation was OFF: the Frame Generation theory
+  above is not the whole story. Changes in 0.46.x touch only the benchmark, pictures and text; the ten benchmark runs before it did not hang.)
+- (2026-12-16 21:51-22:29, 0.46.2-0.46.4, hangs no. 5-8 in an hour, every restart after the benchmarks: last plugin pass 'rrPso #10' (21:51), 'Blas tlas #6' (22:03), 'lightCopyPso #9' (22:27),
+  'rrPso #10' (22:28). All page faults at VA 0x0, none at a freed or live allocation. The last pass changes every time, so it is not one of our passes. Both 22:2x hangs came
+  right after a loading screen ended (the '[reset] ... after a loading screen' lines, 0.1 s and 1 s later); the benchmark sessions (one load each) did not hang. Frame Generation OFF in the 22:27
+  log. The windows event 'nvlddmkm 153' has appeared daily since 12-10. NEXT: owner loads the same save 5 times with Starlight disabled in MO2; if it also hangs, it is the game/driver (RTX 5080, driver 32.0.16.2147).)
+- GPU HANGS WHILE LOADING A SAVE (2026-12-16 00:23, 01:04, 01:15; 0.44.9, 0.44.16, 0.45.1): 'GPU DEVICE REMOVED 0x887a0006 (hung)', page fault VA 0, last pass
+  'SFRT Reflections lightCopyPso' or 'soakThumb', game in LoadingMenu, no frames for 2+ s, then the driver reset (Windows nvlddmkm 153). Not new: the
+  same event ID shows 2-10 times a day on 10-14 Dec (never tied to the reflection levels or the floor changes: the 01:15 one was ~11 s after the level was
+  applied but inside the load screen). Windows default GPU timeout (TdrDelay unset = 2 s). Next: look at what the plugin submits on the GPU during a load
+  (soak thumb, light copy) and skip it while 'scene loading or settling'.
+- WHOLE PC CRASHED DURING THE BENCHMARK (2026-12-15 22:41, 0.44.8, Astral Lounge (-36 150 121), 2560x1440, FG off): steps 1-13 finished (everything
+  on 33.5 fps ... Quality Low 49.1 fps). At 22:41:29.73 the benchmark switched Low -> Medium (character slots 16 -> 32, radius 10 -> 20 m; this
+  scene has 154 character candidates and ~460 character-slot events per frame); "the GPU hasn't finished frame 14189 yet", a 66 ms hitch,
+  no game frames for 2.1 s (22:41:32), then GPU DEVICE REMOVED 0x887a0007 (reset) at 22:41:36.9, DRED page fault at VA 0, last pass 'SFRT Reflections
+  soakThumb #1'. Windows logged Kernel-Power 41 (rebooted without a clean shutdown), no BugCheck: the PC froze / reset. The same step passed
+  yesterday (0.43.3, Run 1 Astral Lounge). New since then: reflections trace 1 ray per pixel on Low / Medium / High (0.44.4), TLAS 393216 first
+  allocation (0.44.5), soak monitor on without pictures (0.44.6). Not diagnosed. Next: re-run Astral Lounge; if it repeats at the Medium step, try
+  the same run with the soak monitor off (bSoakMonitor=0), then with iReflectionTraceScale/kScale 2 on Medium.
 
 - GPU HANG TWICE ON 0.37.8 (2026-12-12; soaks 21.18.47 and 21.19.47): 0x887a0006, last pass "SFRT Blas tlas #6" (TLAS compaction, source unchanged that day) both times: at about frame 60 while loading, and at frame 2953, about 10 s after coming back from alt-tab. 0.37.9 takes the 0.37.8 roof-check change out (may not be the cause). Watch.
 8. (Again 2026-12-09 on 0.6.102, 0.6.104, 0.6.105: in the reflection trace. 0.6.106: one session with load and alt-tab fine; watch.) GPU hang during a save load (21:01 on 2026-12-01, version 0.5.227). One-off so far, cause unknown;

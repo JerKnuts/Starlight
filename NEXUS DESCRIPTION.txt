@@ -9,13 +9,21 @@ image first, then the text under it. Lines starting with "-" are bullet points.
 Real-time ray tracing for Starfield. Shadows land where objects really are, reflections show what is really
 there (even off screen), and light bounces off coloured surfaces into the room around them.
 
-This is an EXPERIMENTAL BETA. Expect rough edges and a heavy load on your graphics card. Press F8 at any
+This is an EXPERIMENTAL BETA, and it has only been tested on NVIDIA cards. I made it on an NVIDIA RTX 5080 and have never run it on an AMD card, so I do not know how it behaves there. Expect rough edges and a heavy load on your graphics card. Press F8 at any
 time to switch ray tracing off and compare with the vanilla look.
 
-Tested on NVIDIA only. AMD cards should work but are untested.
+I NEED YOUR HELP TESTING IT. This beta exists to find what I can't find alone. Whatever card you have, you can help, and it takes very little:
+- Send me your log. After you have played for a while, close the game and upload Starlight.log (where it is: see Helping test, below). Even a session where nothing went wrong helps: it shows what runs on your card.
+- Run the benchmark if you have 5 minutes. Press Alt+F11 and leave the game alone. It tries every setting and saves your frame rates, so I can see how Starlight runs on cards I don't own.
+- Tell me about anything that looks wrong. Aim at it, press Numpad . (period), then send me your log with a note of where you were.
+
+Everyone who sends me a log or a benchmark gets a shout out on this page. Tell me the name you want listed.
+
+AMD owners especially: you are the only way I will find out if it works on your card. A log from a card I have not tested is worth a lot to me, even if all it shows is that it did not start.
 
 Not recommended for long play sessions yet. The longer you play, the more things can get finicky, wonky or just
 plain messed up. If that starts to happen, restart the game.
+
 
 ==================================================================================================
 [04-main-features.png]
@@ -38,9 +46,10 @@ Light
 Image quality and control
 - DLSS Ray Reconstruction (NVIDIA RTX) cleans up the ray-traced image, with Frame Generation support.
 - Four quality levels, Low to Ultra, plus an Insane level in the ini for screenshots.
-- Every effect can be switched on or off on its own, from a menu or with a hotkey (Numpad 0-5, NumLock on).
-- A reflection amount setting: Low, Normal or Maximum.
+- Every effect can be switched on or off on its own from the settings menu, and the main ones with a hotkey (see Keys below).
+- A reflection amount setting with 5 levels, from subtle to mirror-sharp.
 - F8 switches all of it off and back on, live.
+- Alt+F11 runs a hands-off benchmark (about 4.5 minutes): it goes through every setting and saves the frame rates, so you can see what each one costs on your PC. Stand still where you want it measured. Press Alt+F11 again to cancel. You can change the key with iBenchmarkKey in Starlight.ini.
 - An on-screen warning tells you if your graphics card or your Streamline files are not up to it.
 
 ==================================================================================================
@@ -51,26 +60,26 @@ Required
 - Starfield Script Extender (SFSE) for 1.16.244.
 - Address Library for SFSE Plugins.
 - A graphics card with hardware ray tracing:
-  - NVIDIA: RTX 20 series or newer (40 / 50 series recommended). Everything works, including DLSS Ray Reconstruction.
-  - AMD: RX 6000 or newer. Untested. DLSS Ray Reconstruction and its Streamline files are NVIDIA only, so skip those steps. The frame rates below are from an NVIDIA card. If you try it, please send your log.
+  - NVIDIA: RTX 20 series or newer (40 / 50 series recommended). Tested only on an RTX 5080; it works there, including DLSS Ray Reconstruction. Other NVIDIA cards are untested too.
+  - AMD: RX 6000 or newer. Never tested, so I don't know if it works. DLSS Ray Reconstruction and its Streamline files are NVIDIA only, so skip those steps. The frame rates below are from an NVIDIA card. If you try it, please send me your log and a benchmark (see Helping test).
 Recommended
 - OSF Settings 1.3.0 or newer: an in-game Starlight menu with preview pictures.
 - For NVIDIA cards, DLSS Ray Reconstruction: the NVIDIA Streamline 2.14.16 files, from
 NVIDIA's Streamline SDK (direct download): https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip.
-It is also linked under Requirements on this page. How to install them is below. Everything else in Starlight works
+They are NOT included in Starlight's download: you download them yourself (NVIDIA's licence terms differ from ours). It is also linked under Requirements on this page. How to install them is below. Everything else in Starlight works
 without them.
 
 PERFORMANCE
 
 Average of ten places on an RTX 5080 at 2560x1440, DLSS Quality, Frame Generation off:
-- Ray tracing off: about 108 fps
-- Low: about 66 fps
-- Medium: about 54 fps
-- High: about 47 fps
-- Ultra: about 41 fps (31 in the slowest place, 57 in the fastest)
-- Insane (ini only, for screenshots): about 15 fps
-At Ultra, RT lamps, reflections and bounce lighting cost about 10 fps each, glass reflections and Ray Reconstruction
-about 3 to 4, sun shadows about 1, water reflections almost nothing.
+- Ray tracing off: about 99 fps
+- Low: about 52 fps
+- Medium: about 40 fps
+- High: about 36 fps
+- Ultra: about 33 fps (26 in the slowest place, 52 in the fastest)
+- Insane (ini only, for screenshots): about 14 fps
+At Ultra, reflections cost about 15 fps, bounce lighting and RT lamps about 6 each, glass reflections and Ray Reconstruction
+about 2 each, sun shadows about 1, water reflections almost nothing.
 Crowded cities run lower and interiors higher. Your results will depend on your card and resolution.
 
 ==================================================================================================
@@ -126,9 +135,25 @@ your game. When OSF Settings is installed, these are ignored.
 The settings
 - Ray Tracing: On / Off (the same as F8).
 - Ray Tracing Quality: Low / Medium / High / Ultra (starts at Ultra). Low has no ray-traced glass.
-- Reflection Amount: Low / Normal / Maximum.
+- Reflection Amount: 5 levels, from subtle to mirror-sharp (3 is the default).
 - An On / Off switch for each effect.
 Advanced settings are in Starlight.ini (Data\SFSE\Plugins), each explained in the file.
+
+Keys (NumLock on for the numpad; each key shows a message on screen)
+- F8: all ray tracing off and back on, to compare with the game's own look.
+- Alt+F11: the benchmark; press it again to cancel.
+- Numpad 0: Reflections on / off.
+- Numpad 1: Bounce Lighting on / off.
+- Numpad 2: RT Lamps on / off.
+- Numpad 3: Sun Shadows on / off.
+- Numpad 4: Glass Reflections on / off.
+- Numpad 5: Ray Reconstruction on / off.
+- Numpad 6: Water Reflections on / off.
+- Numpad 7: Glass Refraction on / off.
+- Numpad 8: Reflection Amount, next level (1 to 5, then back to 1).
+- Numpad 9: Ray Tracing Quality, next level (Low to Insane, then back to Low).
+- Numpad . (period): the probe. Aim at a problem and press it; it writes what is there to the log, for bug reports.
+These are the same settings as in the menu, and the only keys. You can change or turn off any of them in Starlight.ini.
 
 ==================================================================================================
 [10-known-issues.png]
@@ -146,13 +171,23 @@ have random floor shadows.
 ==================================================================================================
 [11-reporting-problems.png]
 
+Helping test
+This is a beta and I am one person with one PC. Every log I get from someone else shows me something I could not see. Thank you for any of these, and everyone who sends me a log or a benchmark gets a shout out on this page (tell me the name you want listed).
+
+1. Send me your log (the most useful thing, and it takes a minute)
+The log is Documents\My Games\Starfield\SFSE\Logs\Starlight.log. It is rewritten each time you start the game, so copy it right after you quit. Older logs are kept in the "Starlight Logs" folder beside it. Upload it to a file-sharing site such as Google Drive or pastebin.com and post the link here. Tell me your graphics card and driver version. Send it even if nothing went wrong.
+
+2. Run the benchmark (5 minutes)
+Load a save where you want it measured, stand still, press Alt+F11 and don't touch the mouse or keyboard. It takes about 4.5 minutes, goes through every setting and saves the frame rates. Then send me the newest folder named "Bench <date and time>" from Documents\My Games\Starfield\SFSE\Logs\Starlight Logs (the results.csv in it is the important file), together with Starlight.log. Press Alt+F11 again to cancel. For numbers I can compare, use 2560x1440, DLSS Quality and Frame Generation off, but any setup helps: tell me what you used.
+
+3. Tell me what looks wrong
 1. Press F8. If the problem goes away, it's Starlight; if it stays, it's the game or another mod.
-2. Take a screenshot with ray tracing on and one with it off.
-3. Report it in the Bugs tab. Say where you were, your graphics card and your quality setting.
-4. Add links to your screenshots and to your log. The log is Documents\My Games\Starfield\SFSE\Logs\Starlight.log;
-upload it to a file-sharing site such as Google Drive and paste the link.
-Grab the log before you start the game again. Older logs are kept in the "Starlight Logs" folder beside it.
+2. Aim at the problem and press Numpad . (the probe). It writes what is there to the log. Then take a screenshot with ray tracing on and one with it off (F8).
+3. Right after that, close the game (or at least do not start it again yet) and grab your log: Documents\My Games\Starfield\SFSE\Logs\Starlight.log
+4. Upload the log to a file-sharing site such as Google Drive or pastebin.com and paste the link, with your screenshots, in the Bugs tab or the Posts tab. Say where you were, your graphics card and your quality setting.
+
 If the game crashed, add the newest file from Documents\My Games\Starfield\SFSE\Crashlogs.
+The "Starlight Logs" folder also holds a "Soak" log for each session. It is small; send the newest one too if you can.
 
 ==================================================================================================
 [05-planned-features.png]
@@ -172,7 +207,7 @@ If the game crashed, add the newest file from Documents\My Games\Starfield\SFSE\
 - The CommonLibSF developers (Starfield Reverse Engineering), whose library Starlight is built on.
 - ozooma10, for OSF Settings.
 - NVIDIA, for DXR, the Streamline SDK and DLSS Ray Reconstruction.
-- Everyone who tests the beta and sends logs.
+- Everyone who tests the beta and sends logs or benchmarks (your names will be listed here).
 
 Starlight is open source under the GPL-3.0 licence: github.com/JerKnuts/Starlight
 Starfield is a trademark of Bethesda Softworks. This mod isn't affiliated with Bethesda or NVIDIA.
