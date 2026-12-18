@@ -861,7 +861,20 @@ namespace rt
             ComPtr<ID3D12Resource> vb, ib, blas;  // 0.2.35: ib = own clamped 32-bit indices
             std::uint64_t          vbBytes = 0, ibBytes = 0, blasBytes = 0, scratchBytes = 0, scratchOffset = 0;
             bool                   builtThisFrame = false;
+            // 0.48.0: what the BLAS holds, so a far character's copy can be left as it is for a frame or two
+            float                  dist = 0.0f;
+            std::uint32_t          builtInstance = ~0u, builtMesh = 0, builtVcount = 0, builtIcount = 0, builtFirst = 0;
+            std::uint64_t          builtFrame = 0;
+            D3D12_GPU_VIRTUAL_ADDRESS builtVa = 0;
         };
+
+        // 0.48.0: copies farther than this are re-posed every kFarEvery-th frame (their slots staggered). They still move with
+        // the character every frame (the TLAS uses the game's current transform); only the pose lags. kFarEvery must stay odd:
+        // the shader's history banks alternate by frame parity.
+        constexpr float         kFarCharDist = 20.0f;
+        constexpr std::uint32_t kFarEvery = 3;
+        std::atomic<bool>       g_farCharSkip{ true };  // 0.48.2: on; the benchmark's test step turns it off
+        std::uint64_t           g_farSkipped = 0, g_farUpdated = 0;
 
         struct Skin
         {
@@ -1433,6 +1446,7 @@ namespace rt
                 }
                 hit->instance = c.instance;
                 hit->lastSeen = frame;
+                hit->dist = c.real;
             }
             const D3D12_RANGE noWrite{ 0, 0 };
             meshes.resource->Unmap(0, &noWrite);
@@ -1446,6 +1460,8 @@ namespace rt
             // Size buffers for the active slots.
             std::uint64_t scratchTotal = 0;
             std::vector<SkinSlot*> active;
+            std::uint32_t skipped = 0;  // 0.48.0: far copies left as they are this frame
+            const bool farSkip = g_farCharSkip.load();
             for (std::uint32_t i = 0; i < slotCount; ++i) {
                 auto& s = g_skin.slots[i];
                 if (s.instance == ~0u) continue;
@@ -1454,6 +1470,14 @@ namespace rt
                     soak::CharEvent(soak::kCharDrop, -1.0f);  // 0.5.205; 0.5.207
                     NoteChar(frame, std::format("slot {}: drops instance {} (mesh {}): not near for {} frames", i, s.instance, s.mesh, kSkinStaleFrames));
                     s.instance = ~0u;
+                    continue;
+                }
+                if (farSkip && s.dist > kFarCharDist && s.blas && s.builtVa == s.blas->GetGPUVirtualAddress() && s.builtInstance == s.instance &&
+                    s.builtMesh == s.mesh && s.builtVcount == s.vcount && s.builtIcount == s.icount && s.builtFirst == s.firstIndex &&
+                    frame - s.builtFrame < kFarEvery && (frame + i) % kFarEvery != 0) {
+                    s.builtThisFrame = true;  // stays in the table with last update's BLAS
+                    ++skipped;
+                    ++g_farSkipped;
                     continue;
                 }
                 const std::uint64_t vbNeed = std::uint64_t(s.vcount) * 12;
@@ -1508,7 +1532,7 @@ namespace rt
                 g_skin.scratchBytes = g_skin.scratch ? sz : 0;
             }
             g_charStats.maxActive = (std::max)(g_charStats.maxActive, static_cast<std::uint32_t>(active.size()));
-            soak::CharsNow(static_cast<std::uint32_t>(cands.size()), static_cast<std::uint32_t>(active.size()), slotCount, over);  // 0.5.205
+            soak::CharsNow(static_cast<std::uint32_t>(cands.size()), static_cast<std::uint32_t>(active.size() + skipped), slotCount, over);  // 0.5.205
             if (frame % 600 == 0) {  // 0.5.185
                 const auto& st = g_charStats;
                 if (st.gains || st.handovers || st.drops || st.meshChanges || st.badMesh || st.allocFails || st.overCapFrames)
@@ -1516,6 +1540,10 @@ namespace rt
                               "{} unusable meshes, {} allocation failures, {} frame(s) with characters over the {} slots; up to {} nearby, {} copies",
                         st.gains, st.handovers, st.drops, st.meshChanges, st.badMesh, st.allocFails, st.overCapFrames, slotCount, st.maxCands, st.maxActive);
                 g_charStats = {};
+                if (g_farSkipped || g_farUpdated)  // 0.48.0
+                    REX::INFO("Starlight: [chars] far copies (over {:.0f} m), last 600 frames: {} updated, {} left as they were", kFarCharDist,
+                        g_farUpdated, g_farSkipped);
+                g_farSkipped = g_farUpdated = 0;
             }
             if (g_charMarkRequested.exchange(false)) {  // 0.5.185: Alt+Numpad . (mark)
                 const auto now = std::chrono::steady_clock::now();
@@ -1579,10 +1607,30 @@ namespace rt
             const UINT transformCount = static_cast<UINT>(tr.sizeBytes / 48);
             list4->SetComputeRootUnorderedAccessView(8, g_skin.slotState->GetGPUVirtualAddress());  // 0.5.50
             list4->SetComputeRootConstantBufferView(9, perScene);
+            // 0.48.0: a copy that sat out a frame or more has old bounds in this frame's bank; without a reset the
+            // exploded-copy checks (CullStretched) would not run for it. Dump bit 1 = reset only.
+            bool anyReset = false;
             for (auto* s : active) {
+                if (s->builtInstance != s->instance || frame - s->builtFrame == 1) continue;
                 const UINT slot = static_cast<UINT>(s - g_skin.slots);
                 UINT c[16] = { s->instance, s->mesh, s->vcount, transformCount, s->icount, s->firstIndex, slot,
-                               static_cast<UINT>(frame + 1), dumpNow ? 1u : 0u };  // 0.5.51: frame never 0; 0.5.53: dump
+                               static_cast<UINT>(frame + 1), 2u };
+                list4->SetComputeRoot32BitConstants(0, 16, c, 0);
+                list4->SetComputeRootUnorderedAccessView(6, s->vb->GetGPUVirtualAddress());
+                list4->SetComputeRootUnorderedAccessView(7, s->ib->GetGPUVirtualAddress());
+                list4->Dispatch(1, 1, 1);
+                anyReset = true;
+            }
+            if (anyReset) {
+                D3D12_RESOURCE_BARRIER ub{};
+                ub.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                list4->ResourceBarrier(1, &ub);
+            }
+            for (auto* s : active) {
+                const UINT slot = static_cast<UINT>(s - g_skin.slots);
+                const bool isFar = farSkip && s->dist > kFarCharDist;
+                UINT c[16] = { s->instance, s->mesh, s->vcount, transformCount, s->icount, s->firstIndex, slot,
+                               static_cast<UINT>(frame + 1), (dumpNow ? 1u : 0u) | (isFar ? 4u : 0u) };  // 0.5.51: frame never 0; 0.5.53: dump; 0.48.0: far
                 if (g_settings.skinGuard) c[9] = 1u;  // 0.5.215; 0.5.217: the shader takes the box from the mesh's bind-pose size
                 if (g_settings.skinGuard) GuardConstants(s->instance, GuardKey(s->vcount, s->icount), frame, c);  // 0.5.275/0.5.276
                 list4->SetComputeRoot32BitConstants(0, 16, c, 0);
@@ -1650,6 +1698,14 @@ namespace rt
                 rt::DredMark(list4, L"SFRT Blas AS build #4");
                 list4->BuildRaytracingAccelerationStructure(&b, 0, nullptr);
                 s->builtThisFrame = true;
+                s->builtInstance = s->instance;
+                s->builtMesh = s->mesh;
+                s->builtVcount = s->vcount;
+                s->builtIcount = s->icount;
+                s->builtFirst = s->firstIndex;
+                s->builtFrame = frame;
+                s->builtVa = s->blas->GetGPUVirtualAddress();
+                if (s->dist > kFarCharDist) ++g_farUpdated;
                 ++g_skin.built;
             }
             for (auto& b : bar) std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
@@ -2342,6 +2398,7 @@ namespace rt
         }
     }
 
+    void SetFarCharacterSkip(bool on) { g_farCharSkip = on; }
     D3D12_GPU_VIRTUAL_ADDRESS GetTlasAddress() { return g_tlasAddress.load(); }
 
     // 0.5.203 (audit H1): GPU completion markers (see Blas.h).

@@ -32,6 +32,7 @@ namespace rt
     };
 
     // GPU address of the most recently built TLAS (0 until the first build).
+    void SetFarCharacterSkip(bool on);  // 0.48.0 (off only in the benchmark's test step)
     D3D12_GPU_VIRTUAL_ADDRESS GetTlasAddress();
     // 0.5.203 (audit H1): GPU completion tracking. Each pass that records plugin work ends with MarkRecorded(list, slot, frame):
     // a WriteBufferImmediate (marker-out: written once everything before it in the list has finished on the GPU) of the

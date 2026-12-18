@@ -58,6 +58,7 @@ Method for Avoiding Self-Intersection"), P6 both detail levels during swaps = th
 P7 lit fog = item 4; P8 opacity micromaps and SER = item 5; P9 / P31 glass refraction = item 6; P30 path tracing = item 7.
 P37 helmet visor reflections and refraction (owner, 2026-12-13): 0.41.0-0.41.2 failed, the last crashed on launch.
 P36 RT in the inventory and character menus (owner, 2026-12-13): the character preview there is not ray traced.
+P38 a separate "log everything, read by an AI" diagnostic mod (owner, 2026-12-17): see OPEN ISSUES.txt. Reuse the soak monitor's sampling, place tracking and report writer, minus the Starlight parts. Do after the beta settles; check Nexus and the SFSE plugin list first.
 P35 screen memory, DONE for water 0.39.0 (2026-12-13): off-screen spots keep the look they had on screen.
 P34 layered materials at ray hits (2026-12-13): hits read only the first layer of a material.
 P33 normal maps on off-screen metal in reflections (2026-12-13): patterned metal goes flat when off screen.

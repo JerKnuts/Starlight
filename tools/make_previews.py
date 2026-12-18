@@ -17,12 +17,14 @@ R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOGS = os.path.expanduser("~/Documents/My Games/Starfield/SFSE/Logs/Starlight Logs")
 OUT = os.path.join(R, "dist", "textures", "starlight")
 SCHEMA = os.path.join(R, "dist", "SFSE", "Plugins", "OSF", "Settings", "schemas", "starlight.json")
-# Average frame rates of the ten benchmark runs (2026-12-16, 0.46.x), burned into the pictures as "about N fps" and the gain or loss
+# Average frame rates of five benchmark runs (2026-12-17, 0.48.x), burned into the pictures as "about N fps" and the gain or loss
 # against everything on (Ultra). Read from each run's results.csv.
 import csv, re
 _rows = []
-for _d in sorted(x for x in glob.glob(os.path.join(LOGS, "Bench 2026-12-16 2* - Run *")) if os.path.basename(x)[6:] >= "2026-12-16 20"):
-    _rows.append({r["picture"]: float(r["fps"]) for r in csv.DictReader(open(os.path.join(_d, "results.csv"), encoding="utf-8"))})
+for _t in ("22.01.00", "22.11.04", "22.20.46", "22.34.05", "22.42.15"):  # Ryujin, Neon Core, Astral, Lodge, Seaweed Farm
+    _d = os.path.join(LOGS, "Bench 2026-12-17 " + _t)
+    _r = {r["picture"]: float(r["fps"]) for r in csv.DictReader(open(os.path.join(_d, "results.csv"), encoding="utf-8"))}
+    _rows.append(_r)
 def bench_fps(picture):
     return sum(r[picture] for r in _rows) / len(_rows)
 ULTRA_FPS = (bench_fps("Ray tracing on") + bench_fps("Ray tracing on (end)")) / 2
@@ -112,8 +114,8 @@ VALUES = {"quality": ["low", "medium", "high", "ultra"], "reflectionAmount": ["l
 
 
 # 0.46.5 (owner): a performance-impact badge (top left) on the pictures of the settings that cost frame rate, from the ten-place
-# benchmark at Ultra: High = 15 fps or more (about +48% and up when off), Medium = 5-6 fps (about +18-19%), Low = under 3 fps.
-IMPACT = {"rayTracing": "High", "reflections": "High", "bounceLight": "Medium", "rtLamps": "Medium", "sunShadows": "Low",
+# benchmark at Ultra: High = 15 fps or more, Medium = 5-12 fps (about +23-29% when off), Low = 3 fps or less.
+IMPACT = {"rayTracing": "High", "reflections": "Medium", "bounceLight": "Medium", "rtLamps": "Medium", "sunShadows": "Low",
           "glassReflections": "Low", "rayReconstruction": "Low", "glassRefraction": "Low", "waterReflections": "Low"}
 IMPACT_COLOUR = {"Low": (34, 139, 34), "Medium": (214, 140, 0), "High": (190, 40, 40)}
 

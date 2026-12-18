@@ -45,7 +45,7 @@
         "key": "quality",
         "type": "enum",
         "label": "Quality",
-        "hint": "Average of ten places on an RTX 5080 at 2560x1440, DLSS Quality, no Frame Generation: Low about 52 fps, Medium 40, High 36, Ultra 33 (ray tracing off: 99). Insane (ini only) runs at about 14 fps. Low has no glass reflections.",
+        "hint": "Average of five places on an RTX 5080 at 2560x1440, DLSS Quality, no Frame Generation: Low about 60 fps, Medium 50, High 44, Ultra 40 (ray tracing off: 106). Insane (ini only) runs at about 15 fps. Low has no glass reflections.",
         "default": "ultra",
         "options": {
           "low": "Low",
@@ -103,7 +103,7 @@
         "key": "reflections",
         "type": "bool",
         "label": "Reflections",
-        "hint": "Ray-traced reflections on floors, metal and water. Off uses the game's own reflections. Performance impact: High (about half again as many fps with it off, about 15 fps at Ultra).",
+        "hint": "Ray-traced reflections on floors, metal and water. Off uses the game's own reflections. Performance impact: Medium (about a quarter more fps with it off, about 10 fps at Ultra).",
         "default": true,
         "preview": {
           "false": [
@@ -226,7 +226,7 @@
         "key": "bounceLight",
         "type": "bool",
         "label": "Bounce Lighting",
-        "hint": "Light bouncing off walls and floors into the room. Off uses the game's own ambient light. Performance impact: Medium (about a fifth more fps with it off; much more at Insane).",
+        "hint": "Light bouncing off walls and floors into the room. Off uses the game's own ambient light. Performance impact: Medium (about a quarter more fps with it off; much more at Insane).",
         "default": true,
         "preview": {
           "false": [
@@ -255,7 +255,7 @@
         "key": "rtLamps",
         "type": "bool",
         "label": "RT Lamps",
-        "hint": "Lamps and lights shaded and shadowed with rays. Off uses the game's own lamp lighting. Performance impact: Medium, more with many lamps (about a fifth more fps with it off).",
+        "hint": "Lamps and lights shaded and shadowed with rays. Off uses the game's own lamp lighting. Performance impact: Medium, more with many lamps (about a quarter more fps with it off).",
         "default": true,
         "preview": {
           "false": [
@@ -284,7 +284,7 @@
         "key": "sunShadows",
         "type": "bool",
         "label": "Sun Shadows",
-        "hint": "Ray-traced sun and moon shadows. Off uses the game's own shadow maps. Performance impact: Low (about 1 ms, 2% more fps with it off).",
+        "hint": "Ray-traced sun and moon shadows. Off uses the game's own shadow maps. Performance impact: Low (under 1 ms, 1% more fps with it off).",
         "default": true,
         "preview": {
           "false": [
@@ -313,7 +313,7 @@
         "key": "glassReflections",
         "type": "bool",
         "label": "Glass Reflections",
-        "hint": "Ray-traced reflections on windows and glass. Not used on Low quality. Performance impact: Low (about 6% more fps with it off).",
+        "hint": "Ray-traced reflections on windows and glass. Not used on Low quality. Performance impact: Low (about 7% more fps with it off).",
         "default": true,
         "preview": {
           "false": [
@@ -392,7 +392,7 @@
         "key": "rayReconstruction",
         "type": "bool",
         "label": "Ray Reconstruction",
-        "hint": "DLSS Ray Reconstruction (NVIDIA RTX with DLSS on). Off looks noisier. Performance impact: Low (it costs about 6% of the frame rate; the picture is cleaner and sharper with it on).",
+        "hint": "DLSS Ray Reconstruction (NVIDIA RTX with DLSS on). Off looks noisier. Performance impact: Low (it costs about 7% of the frame rate; the picture is cleaner and sharper with it on).",
         "default": true,
         "preview": {
           "false": [

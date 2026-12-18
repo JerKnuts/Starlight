@@ -1,5 +1,5 @@
 STARLIGHT - OPEN ISSUES
-As of version 0.46.8 (2026-12-16). Mod name: Starlight - Starfield Ray Tracing (files renamed to Starlight.* in 0.5.264). Newest problems first within each group.
+As of version 0.48.3 (2026-12-17). Mod name: Starlight - Starfield Ray Tracing (files renamed to Starlight.* in 0.5.264). Newest problems first within each group.
 Kept up to date with every version (see AGENTS.md). Closed items move to the "RECENTLY CLOSED" list at the
 bottom, with the version that fixed them. Full investigation notes up to 0.6.115: docs/HISTORY.md.
 
@@ -7,6 +7,24 @@ bottom, with the version that fixed them. Full investigation notes up to 0.6.115
 === BEING WORKED ON NOW ===
 
 Open:
+- 0.48.3: menu performance figures updated from the five runs. The Discord and Reddit drafts still give the 0.46 figures.
+- FIVE-PLACE RESULT (0.46.2 -> 0.48, 2560x1440, DLSS Quality; Ryujin, Neon Core, Astral, Lodge, Seaweed Farm): average fps Low 52.8 -> 59.8, Medium 40.6 -> 49.9, High 36.6 -> 43.7, Ultra 33.2 -> 40.5 (+22%), Insane 13.7 -> 15.0.
+- 0.48.2 RESULT (The Lodge 2560x1440, 22:34, against 0.46.2): Ultra 30.1 -> 36.8 fps, reflections 10.87 -> 4.24 ms, Low 46 -> 53, Medium 34 -> 43, High 31 -> 37. Far-character updates 36.0 -> 36.5-36.8 fps. No errors, no hang.
+- 6th load hang, 22:32 on 0.48.2: a second load 7 s after the first one finished (skin 0/256). Last pass Blas AS build #8. PC last booted 12-16 22:07, so not restarted between hangs. Windows logs GPU reset events (nvlddmkm 153) every day since at least 12-09, so resets are not new with 0.47/0.48 (not all are known to be load hangs).
+- 0.48.2 RESULT (Astral Lounge 2560x1440, 22:20, against 0.46.2): Ultra 30.1 -> 35.0 fps, reflections 7.18 -> 2.90 ms. Far-character updates: no gain here (nearly all copies within 20 m; 35.0 on vs 35.4 off). Loaded without hanging. One 528 ms frame in the High step.
+- 5th load hang, 22:19 on 0.48.2: during the loading screen 40 s after launch, before any character copy existed (skin 0/256, RT scene empty), so the far-character change is not involved. Stopped at a game DSV clear; last plugin pass soakThumb #1 (3 of the 5 hangs). Next tests: bSoakMonitor=0; load test with Starlight disabled.
+- 0.48.2 RESULT (Neon Core 2560x1440, 22:11, against 0.46.2): Ultra 28.3 -> 35.9 fps, reflections 11.35 -> 4.28 ms, Low 46 -> 55, Medium 35 -> 46, High 31 -> 40. Far-character updates alone: 34.8 -> 35.5-35.9 fps, scene 3.23 -> 2.85-2.89 ms. Loaded without hanging.
+- 0.48.2 IN TEST: far-character updates on again. Watch distant people and load hangs.
+- 0.48.1 RESULT (Ryujin Lobby 2560x1440, 22:01, loaded first try): far characters every third frame: scene 2.73 -> 2.19 ms, 47.4 -> 49.9 fps (end step 47.6). About two thirds of copy updates skipped. Still off by default: needs a look at distant people and more loads.
+- 0.48.1: fourth hang at 21:58 on 0.48.0 (last pass rrPso #10, 34 of 39 ops). Far-character updates switched off to tell whether they matter; if 0.48.1 also hangs, they are not the cause.
+- GPU HANG ON LOADING, 3 times on 2026-12-17 (RTX 5080, 2560x1440): 21:27 on 0.46.10 (last pass soakThumb #1), 21:43 on 0.47.0 (TLAS AS build #8), 21:57 on 0.48.0 (soakThumb #1, stopped 33 of 3440 ops, 14 frames after load). Starts before 0.48.0, so probably not the far-character change; not ruled out. Still to do: load the same save about 5 times with Starlight disabled.
+- 0.48.0 IN TEST: far (over 20 m) character copies re-posed every third frame. Check distant shadows and reflections; compare scene ms with the benchmark step "far characters updated every frame".
+- 0.47.0 RESULT (Ryujin Lobby 2560x1440, 2026-12-17 21:45): fast scene build saves nothing (scene 2.60 vs 2.67 ms, within noise) - dropped. Lamps without grate/leaf rays save 0.48 ms (3.88 -> 3.40, ~2% fps) - not worth the shadows. NEXT CANDIDATE: character copies. Scene ms is 0.74 Low / 0.84 Medium / 0.99 High (64 copies) / 2.71 Ultra (256 copies, up to ~350 characters nearby): update far characters less often; measure first. Freezes of 2.4 s and 7.7 s at 21:50:43-48 after the run, processor idle, no menu (cause unknown).
+- PERFORMANCE CANDIDATES (audit 2026-12-17, soak log of the 2560x1440 run, not built): scene (TLAS) full rebuild 2.64 ms GPU every frame, FAST_TRACE, 61,450 instances in 80,896 descriptors (also runs with RT off) - measure PREFER_FAST_BUILD (build and trace ms both) and a smaller margin; RT lamps 3.9 ms, two ray traversals per shadowed lamp (solid, then alpha-tested only) - measure the second one share; CPU: cpu_rt 7.5 ms a frame, soak monitor 1.7 ms with bSoakMonitor=1 as shipped (matters only CPU-limited).
+- 0.46.10 AT THE SAME RESOLUTION (Ryujin Lobby, 2560x1440, 2026-12-17 21:29, against 0.46.2): Ultra 40.3 -> 47.6 fps (end step 41.1 -> 47.9), reflections 5.34 -> 2.18 ms, Low 69 -> 77, Medium 53 -> 64, High 48 -> 56, Insane unchanged 18.8. No errors; the earlier unexplained freezes did not recur. One 635 ms GI frame when Insane switched back to Ultra (14 Dec had 777 ms there too). Published fps numbers are stale.
+- 0.46.10 BENCHMARK (Ryujin Lobby, 2026-12-17 21:18, 3440x1440): reflections ~3.0 ms on every level (0.46.2 at 2560x1440: 3.5-6.7). No errors, no hang, before/after pair 1.5 s (0.46.9 confirmed). Look not yet judged by the owner. Soak log: freezes of 2.4 s and 7.7 s with no menu open at 21:18:16-22, just before the benchmark measured (cause not looked into); a few single slow frames (reflections 32-51 ms, GI 27-50 ms); up to 769 characters nearby for 256 slots.
+- RED LIGHT LEAKS FROM AN AIRLOCK (owner, 2026-12-17, 0.46.9, Research Camp exterior, player 29.3 67.6 8.9; parked by the owner for now): RT on, the interior's red spot lamp lights the ground, rocks and pipes outside. Probe 21:13:28: lamp colour (4074,0,0) 4.18 m away adds 2.86 red; its shadow ray ends at 2.93 m (the 0.5.42 'last 30%' skip), 'reaches the lamp'. Inferred, not proven: the wall or floor is in the skipped 1.25 m. Owner: worse with RT lamps off (not explained). Proposed: a test key for full-length lamp shadow rays plus a probe line naming solid blockers in the skipped stretch; not built yet.
+- PERFORMANCE (0.46.10, IN TEST): reflection passes were identical (wasted); now one pass, same blend. Check ms and look. Mirrors trace again. Next candidates: TLAS fast build (test), RT lamps cost, soak monitor cost in the release. The fps numbers in the settings hints and Nexus text are stale after this.
 - RELEASE KEYS (0.46.7, owner; keys confirmed working in game): the release has F8, Alt+F11 (benchmark), Numpad 0-9 = the menu's settings (0 Reflections, 1 Bounce, 2 Lamps, 3 Sun, 4 Glass Reflections, 5 Ray Reconstruction, 6 Water, 7 Glass Refraction, 8 Reflection Amount level 1-5, 9 Quality Low-Insane) and Numpad . (probe). Every Ctrl / Alt combination works only with Starlight.dev. Known quirk: after a key press, setting the menu to the value it already had does nothing (the menu is read only when its value changes). Old entries below that mention Numpad 0-5 or F11 mean the pre-0.46.7 keys.
 - SOAK COUNTS FROM THE ASTRAL LOUNGE BENCHMARK (0.46.0, 2026-12-16; looked at, not fixed): (1) 135 'character copy problems' logged,
   nearly all the two objects 12430 / 12431, 0.5-0.6 m from the camera (probably the player's own hands or arms) whose copy
@@ -563,6 +581,8 @@ P36. RT in the inventory and character menus: the character preview there is not
 P37. Helmet visor reflections and refraction (owner, 2026-12-13; tried 0.41.0-0.41.2: never drawn, 0.41.2 crashed).
     Visor = family 12, 84-tri / 70-vertex skinned mesh ~4 cm before the face; kind rules in BuildInstances are rigid-only.
 
+P38. A separate "log everything, read by an AI" diagnostic mod (owner, 2026-12-17; NOT part of Starlight, a possible side project after the beta settles). Idea: an SFSE plugin that records a whole session (frame times and hitches by place and cell, RAM / VRAM, CPU, loaded plugins and SFSE DLLs, system and driver info, load times, crash context) in a structured, compact log plus an automatic summary short enough to paste into an AI. Starlight's soak monitor and its Soak Report (html / md) already do this for Starlight; most of Soak.cpp (about 1,770 lines) is tied to Starlight, so the generic part would have to be pulled out. Search on 2026-12-17 found no Starfield mod that logs frame time and stutter by place (only a memory / CPU monitor, mod 14025 and 14925, and general tools: RTSS, CapFrameX); not checked in depth. Open questions: size of an "everything" log, privacy (Starlight already strips the user name), overhead, support load of a second mod.
+
 === RECENTLY CLOSED (for reference) ===
 - EBBSIDE LOAD CRASH: FIXED in 0.44.5 (owner, 2026-12-15: "got into Ebbside, working"). The load asks for ~310000 TLAS instances; the buffers grew
   262144 -> 393216 mid-load and the GPU hung in "SFRT Blas tlas" (2026-12-14 tries 1-3 and 2026-12-15 21:57). The first allocation is now 393216.
@@ -684,7 +704,7 @@ P37. Helmet visor reflections and refraction (owner, 2026-12-13; tried 0.41.0-0.
   effects back on one by one (finds problems caused by two effects together).
 - Freezing a scene: tfc 1 in the console (free camera, time stopped); companions: "Wait here".
 - Build: tools\build_shaders.ps1 (if shaders changed), xmake f -p windows -a x64 -m release -y, xmake -y;
-  install to C:\GTS\mods\Starfield RT (Dev)\SFSE\Plugins\ only while Starfield is closed;
+  install to C:\GTS\mods\Starlight Dev\SFSE\Plugins\ only while Starfield is closed;
   then py -3 tools/make_tester.py (tester zip in build\tester).
 - Lessons: a probe beats a theory (several wrong guesses this week: 0.5.251, 0.5.253, 0.5.226); a light at
   the camera hides its own shadows; the probe's lamp list only shows lamps within 8 m (the lamp pass centre

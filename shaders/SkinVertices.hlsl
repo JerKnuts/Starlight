@@ -75,6 +75,19 @@ float3 BindPosition(uint v, out bool preSkinned);
 void main(uint3 tid : SV_DispatchThreadID)
 {
     const uint v = tid.x;
+    if (Dump & 2u)  // 0.48.0: reset this frame's bounds bank only (a copy that was not updated for a frame or more)
+    {
+        if (v == 0)
+        {
+            const uint nb = kBoundsOff + (Frame & 1u) * kBank + Slot * 32u;
+            const uint nbb = kBindOff + (Frame & 1u) * kBank + Slot * 32u;
+            SlotState.Store4(nb, uint4(Frame, 0x7FFFFFFFu, 0x7FFFFFFFu, 0x7FFFFFFFu));
+            SlotState.Store4(nb + 16u, uint4(0x80000000u, 0x80000000u, 0x80000000u, 0u));
+            SlotState.Store4(nbb, uint4(Frame, 0x7FFFFFFFu, 0x7FFFFFFFu, 0x7FFFFFFFu));
+            SlotState.Store4(nbb + 16u, uint4(0x80000000u, 0x80000000u, 0x80000000u, 0u));
+        }
+        return;
+    }
     // 0.2.35: copy this slot's indices out of the shared pool, clamped to the vertex count. An index past the
     // vertices is undefined behaviour for a BLAS build and hung the GPU (the pool range can change under a
     // character whose mesh streams while it holds a slot).
@@ -96,7 +109,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     // around them they were collapsed after 60 frames: no mannequin in reflections or shadows (soak test, Neon).
     const bool gameSkinned = (Lods.Load(Instance * 80 + 8) & 0x40000000u) != 0;
     const bool frozen = !gameSkinned && history && st.x >= kFrozenFrames && length(t - PerSceneRows[0].xyz) < kFrozenRadius;
-    if (Dump != 0 && v < 44)  // 0.5.53: instance record (24 dwords) then LOD record (20 dwords)
+    if ((Dump & 1u) != 0u && v < 44)  // 0.5.53: instance record (24 dwords) then LOD record (20 dwords)
     {
         const uint src = v < 24 ? Instances.Load(Instance * 96 + v * 4) : Lods.Load(Instance * 80 + (v - 24) * 4);
         SlotState.Store(kRecords + Slot * 176 + v * 4, src);
@@ -116,7 +129,7 @@ void main(uint3 tid : SV_DispatchThreadID)
             count = st.x + ((lastMove + 1u >= Frame && lastMove != 0u) ? 1u : 0u);
             count = min(count, 100000u);
         }
-        else
+        else if ((Dump & 4u) == 0u)  // 0.48.0: a far copy has no last-frame history, so it says nothing about movement
         {
             uint dummy;
             SlotState.InterlockedMax(kBank, Frame, dummy);

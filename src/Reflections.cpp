@@ -1417,30 +1417,23 @@ namespace rt
         }
         if (composite) {  // 0.2.34: the trace pass runs over the trace grid (1 ray per traceScale^2 pixels)
             const UINT s = c.traceScale;
-            // 0.45.8: several trace passes a frame, each with its own random numbers; the shader averages pass k into the cell
-            // with weight 1/(k+1) (flag bits 28-30 = k). One pass is the old behaviour.
-            const UINT spp = static_cast<UINT>((std::clamp)(g_settings.samples, 1, 6));
+            // 0.46.10: one trace pass. 0.45.8 ran `samples` passes and put the pass number in flag bits 28-30, but PushConstants
+            // writes the fade-in over bits 24-31, so the shader read 7 in every pass: the same ray each time, blended with weight
+            // 1/8. The shader now does that blend once, with the weight the passes added up to (1 - (7/8)^samples), so the
+            // picture is the same. `samples` - 1 goes in flag bits 22-23, which PushConstants leaves alone.
+            const UINT spp = static_cast<UINT>((std::clamp)(g_settings.samples, 1, 4));
             static UINT lastSpp = 0;
             if (spp != lastSpp) {
                 lastSpp = spp;
-                REX::INFO("Starlight: [R] reflection trace passes per frame: {} (one glossy ray per cell each)", spp);
+                REX::INFO("Starlight: [R] reflection trace: one pass a frame, blend weight {:.3f} (samples setting {})",
+                    1.0 - std::pow(0.875, static_cast<double>(spp)), spp);
             }
-            for (UINT k = 0; k < spp; ++k) {
-                if (k > 0) {
-                    D3D12_RESOURCE_BARRIER ub{};
-                    ub.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-                    ub.UAV.pResource = g_rad.Get();
-                    list->ResourceBarrier(1, &ub);
-                }
-                c.flags = (c.flags & ~(7u << 28)) | (k << 28);
-                PushConstants(list, c);
-                rt::DredMark(list, L"SFRT reflection trace #1");
-                list->Dispatch(((width + s - 1) / s + 7) / 8, ((height + s - 1) / s + 7) / 8, 1);
-            }
-            if (spp > 1) {
-                c.flags &= ~(7u << 28);
-                PushConstants(list, c);
-            }
+            c.flags = (c.flags & ~(3u << 22)) | ((spp - 1u) << 22);
+            PushConstants(list, c);
+            rt::DredMark(list, L"SFRT reflection trace #1");
+            list->Dispatch(((width + s - 1) / s + 7) / 8, ((height + s - 1) / s + 7) / 8, 1);
+            c.flags &= ~(3u << 22);
+            PushConstants(list, c);
         } else {
             rt::DredMark(list, L"SFRT reflection trace full #2");
             list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);

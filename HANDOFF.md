@@ -3,9 +3,20 @@
 The page a new developer or AI assistant reads first. **Keep it short and current:** replace "Current state" with every
 version bump (AGENTS.md); older notes go to [docs/HISTORY.md](docs/HISTORY.md), per-version detail to [CHANGELOG.md](CHANGELOG.md).
 
-_Last updated: 2026-12-16, version 0.46.8._
+_Last updated: 2026-12-16, version 0.48.3._
 
-## Current state (0.46.8)
+## Current state (0.48.3)
+
+- **0.48.3:** menu/ini/README/preview-picture performance figures redone from five places on 0.48.x (Ultra 33 -> 40 fps average). No rendering change. Load hang still open.
+- **0.48.2:** far-character updates ON again (owner). Waiting: a look at distant people, load hangs.
+- **0.48.1:** far-character updates OFF (on only in the benchmark test step) after GPU hangs at 21:57 and 21:58 on 0.48.0. Hangs also on 0.46.10 (21:27) and 0.47.0 (21:43), with different last passes. 0.48.1 loaded and benchmarked (22:01): the test step gave +2.5 fps (scene 2.73 -> 2.19 ms). Owner to decide on turning it on; load test with Starlight disabled still waiting.
+- **0.48.0 (in test):** character copies over 20 m are skinned and their BLAS rebuilt every third frame (`kFarCharDist`, `kFarEvery` in Blas.cpp; keep it odd, SkinVertices history alternates by frame parity). A skipped copy gets its bounds bank reset before its next update so CullStretched still runs. The 0.47.0 test steps are removed. Waiting for a Ryujin Lobby benchmark and a look at distant people.
+- **0.47.0 (in test):** two benchmark steps in the development copy only: TLAS PREFER_FAST_BUILD (compare scene ms and the ray passes with step 1) and RT lamps without the alpha-tested ray (measurement only, picture changes). Ran 2026-12-17: fast build saves nothing, the lamp ray 0.48 ms (both dropped). Next candidate: update far character copies less often (scene ms 0.99 at High with 64 copies, 2.71 at Ultra with 256). Measured at 2560x1440 for 0.46.10: Ultra 47.6 fps against 40.3 for 0.46.2.
+- **0.46.10, performance (owner: "more FPS without sacrificing visuals"):** the 0.45.8 multi-pass reflection trace had traced one identical ray `samples` times since it was built (PushConstants overwrote the pass number). Now one pass with the same total blend weight; mirrors (rough < 0.03) trace again. Installed and measured at Ryujin Lobby: reflections ~3.0 ms at 3440x1440 (was 5.3 at 2560x1440). Owner to judge the look. The released 0.46.8 has this waste. Next speed candidates: TLAS with PREFER_FAST_BUILD (the scene costs about 3 ms; measure both), RT lamps (4-8 ms), the soak monitor's cost in the release (benchmark with bSoakMonitor=0).
+- **The beta is out (released 2026-12-16, 0.46.8-BETA):** https://www.nexusmods.com/starfield/mods/19006, also a GitHub pre-release v0.46.8. After the release: fixes from tester logs.
+- **0.46.9** (built, installed only in the `Starlight Dev` mod, not committed): the benchmark takes its "ray tracing off" picture 1.5 s after the switch. Check in game: the log line "before/after pair ... N s after" shows about 1.5 s.
+- **Waiting on:** tester logs and benchmarks (read each whole log, list findings, fix in the next version, add the tester to the Nexus shout-outs); the owner's load-hang test (same save about 5 times with Starlight disabled).
+- r/starfieldmods bans AI-written posts: write no posts or replies for it. The `Nexus Images` folder stays out of git.
 
 - **Release keys (0.46.7, owner, confirmed working in game 2026-12-16):** the public build has only **F8** (all RT off/on), **Alt+F11** (benchmark; F11 alone does nothing; `iBenchmarkKey=122` plus Alt in `main.cpp`), **Numpad 0-9 = the menu's settings** and **Numpad .** (probe). 0 Reflections, 1 Bounce Lighting, 2 RT Lamps, 3 Sun Shadows, 4 Glass Reflections, 5 Ray Reconstruction, 6 Water Reflections, 7 Glass Refraction (each on/off), 8 Reflection Amount (steps level 1 to 5, wraps), 9 Ray Tracing Quality (Low to Insane, wraps). Code: `HotEffect`, `HotRefraction`, `HotAmount`, `HotQuality` after `Announce` in `main.cpp`; globals `g_amountNow`, `g_refractionNow`. Every Ctrl / Alt combination and F6 go through `DevMod()` and work only with `Starlight.dev`. The old debug cycles on Numpad 0, 8, 9 and the thick-glass key on 6 are gone (their Ctrl/Alt dev combos remain). The key map header of the release ini is written by `tools/make_release.py`. Known quirk: the menu poll only acts when the menu's own value changes, so after a key press, setting the menu to the value it already had does nothing. Old notes in this file that say Numpad 0 cycles debug views, Numpad 1-5 etc. describe the pre-0.46.7 keys (development copies: Ctrl/Alt combos only).
 
@@ -55,7 +66,7 @@ _Last updated: 2026-12-16, version 0.46.8._
 
 - 0.44.6 (built): soak monitor on by default without pictures, 5 runs kept (Soak logs, Starlight logs, Objects bins). Streamline not bundled: stated on the page/README. 0.44.5 was pushed to GitHub (5c9d85b; "Nexus Images/" left out of git). Not pushed since: the owner says when.
 
-- **BETA ON NEXUS: Friday 2026-12-18, early evening. FEATURE FREEZE Wednesday 2026-12-16** (owner, 2026-12-15). After the freeze: fixes only, Nexus text, release zip (no dev keys except F8, no soak monitor, quiet log), benchmark numbers (the 0.44.4 trace-scale change made Low-High slower: the quality hint's fps is stale), owner's one-hour soak on Thursday. Plan: docs/PLAN.md "Beta release checklist".
+- **Pre-release plan (done: the beta went out early, on 2026-12-16).** It was: after the freeze, fixes only, Nexus text, release zip (no dev keys except F8, no soak monitor, quiet log), benchmark numbers (the 0.44.4 trace-scale change made Low-High slower: the quality hint's fps is stale), owner's one-hour soak on Thursday. Plan: docs/PLAN.md "Beta release checklist".
 
 - 0.44.5 (installed): TLAS first allocation 393216 (Blas.cpp kFirstTlasCapacity) for the Ebbside load crash (grew 262144 -> 393216 mid-load, then device hung). Owner confirmed: Ebbside loads (closed in OPEN ISSUES). Reflections steady on all levels confirmed by the owner (0.44.4).
 
@@ -784,7 +795,7 @@ Starlight is an SFSE plugin that ray-traces sun shadows, reflections, thin glass
 | What | Where |
 |---|---|
 | Project | `%USERPROFILE%\Desktop\Starfield Modding\Ray Tracing` |
-| Install target (MO2 mod) | `C:\GTS\mods\Starfield RT (Dev)\SFSE\Plugins\` (DLL + ini); the esm sits at the mod root |
+| Install target (MO2 mod) | `C:\GTS\mods\Starlight Dev\SFSE\Plugins\` (DLL + ini); the esm sits at the mod root. `C:\GTS\mods\Starlight Ray Tracing` holds the released 0.46.8 |
 | Streamline 2.14.16 mod | `C:\GTS\mods\Streamline 2.14.16 (RT)`. The clean SDK copy to restore it from is in `dlls\Streamline-sdk-v2.14.16\bin\x64` (git-ignored) |
 | Game folder the game runs from | `C:\GTS\Stock Game\` (MO2 Stock Game copy, not the Steam folder). Streamline loads from here |
 | Game INIs (MO2 profile) | `C:\GTS\profiles\okok\` (not `Documents\My Games`) |
@@ -799,8 +810,8 @@ Build and install:
 powershell -ExecutionPolicy Bypass -File tools\build_shaders.ps1   # only if shaders/ changed
 xmake f -p windows -a x64 -m release -y
 xmake -y
-Copy-Item build\windows\x64\release\Starlight.dll "C:\GTS\mods\Starfield RT (Dev)\SFSE\Plugins\"
-Copy-Item dist\Starlight.ini "C:\GTS\mods\Starfield RT (Dev)\SFSE\Plugins\"   # only if the ini changed
+Copy-Item build\windows\x64\release\Starlight.dll "C:\GTS\mods\Starlight Dev\SFSE\Plugins\"
+Copy-Item dist\Starlight.ini "C:\GTS\mods\Starlight Dev\SFSE\Plugins\"   # only if the ini changed
 ```
 
 - After installing, check that the DLL's file version matches `VERSION`.

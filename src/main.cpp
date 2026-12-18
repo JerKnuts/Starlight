@@ -2917,6 +2917,8 @@ namespace
             bool allOff = false;
             bool noRefraction = false;  // 0.44.2: Glass Refraction off
             bool brief = false;         // 0.46.0: short step (picture + quick fps): nothing is rebuilt, only the look changes
+            bool devOnly = false;       // 0.47.0: a performance test, development copy only
+            bool farEveryFrame = false; // 0.48.2: far character copies updated every frame (as before 0.48.0)
         };
         constexpr Step kSteps[] = {
             { "Ray tracing on", "everything on (Ultra, Default reflections)" },
@@ -2938,6 +2940,8 @@ namespace
             { "Quality Medium", "quality Medium", -1, 2 },
             { "Quality High", "quality High", -1, 3 },
             { "Quality Insane", "quality Insane", -1, 5 },
+            // 0.48.2: what does updating far character copies every third frame save? Compare with step 1.
+            { "Test far characters every frame", "TEST: far characters updated every frame", -1, 4, kBenchReflLevel, false, false, false, true, true },
             { "Ray tracing on (end)", "everything on again (compare with step 1)" },  // how much the scene itself changed
         };
         // The first picture also stands for these: the same settings, so no second wait.
@@ -2948,6 +2952,11 @@ namespace
         constexpr std::uint64_t kFirstMs = 8000, kSettleMs = 5000, kInsaneMs = 10000, kMeasureMs = 10000;
         constexpr std::uint64_t kBriefSettleMs = 2500, kBriefMeasureMs = 3000;  // 0.46.0: the level steps
         constexpr std::uint64_t kNudgeEveryMs = 5000;
+        // 0.46.9 (a reddit comment: the before and after shots were not at the same angle): the "ray tracing off" picture is taken
+        // this long after the switch, right after the "on" picture, instead of at the end of its 15 s step. Same view, same people.
+        constexpr std::uint64_t kEarlyShotMs = 1500;
+        bool          g_earlyShot = false;           // the early picture of this step is done
+        std::uint64_t g_onShotAt = 0;                // when the "on" picture was taken
         // 0.43.4: the first step also waits until the game has run calmly: no frame over 60 ms and no scene loading for 4 s
         // (a run started a minute after a load measured 8% low: the bounce light was still building up). At most 45 s.
         constexpr std::uint64_t kCalmMs = 4000, kCalmMaxMs = 30000;  // 0.44.7: 30 s at most (was 45), so a run stays under 5 minutes
@@ -3167,6 +3176,7 @@ namespace
             NudgeBack();
             if (kSteps[g_step].allOff) UndoAllOff();
             g_step = -1;
+            rt::SetFarCharacterSkip(true);  // 0.48.2
             g_quietMessages = false;
             for (int e = 0; e < kMeCount; ++e) g_menuEffectOn[e] = g_effects[e];
             for (int e = 0; e < kMeCount; ++e)
@@ -3196,6 +3206,7 @@ namespace
             rt::SetReflectionLook(gloss, strength);
             rt::SetGlassRefraction(s.noRefraction ? 0 : (g_refractionIni > 0 ? g_refractionIni : 1));  // 0.44.2: on, except in its own step
             if (s.off >= 0) SetMenuEffect(s.off, false);
+            rt::SetFarCharacterSkip(!s.farEveryFrame);  // 0.48.2
             if (s.allOff) {
                 g_probeWas = g_hideGlassProbe.load();
                 g_sharpWas = g_sharpGlass.load();
@@ -3204,6 +3215,7 @@ namespace
             }
             g_since = GetTickCount64();
             g_measureFrom = 0;
+            g_earlyShot = false;
             if (step == 0) { g_calmSince = g_since; g_lastTick = Clock::now(); }
             HideHud();
             NudgeBack();
@@ -3258,7 +3270,7 @@ namespace
                 kCount, rt::report::NoUser(g_dir.string()));
             WriteInfo(place, where);
             // The one message, before the HUD goes; nothing is shown again until the run ends.
-            Announce("Benchmark", std::format("about {} minutes: hands off", (kFirstMs - kSettleMs + kInsaneMs - kSettleMs + (kCount - 5) * (kSettleMs + kMeasureMs) + 5 * (kBriefSettleMs + kBriefMeasureMs) + 30000) / 60000), true);
+            Announce("Benchmark", std::format("about {} minutes: hands off", (kFirstMs - kSettleMs + kInsaneMs - kSettleMs + (kCount - 5 - (g_devCopy ? 0 : 1)) * (kSettleMs + kMeasureMs) + 5 * (kBriefSettleMs + kBriefMeasureMs) + 30000) / 60000), true);
             for (int e = 0; e < kMeCount; ++e) {
                 g_effects[e] = g_menuEffectOn[e].load();
                 g_menuEffectOn[e] = true;
@@ -3294,7 +3306,7 @@ namespace
                 float cam[3]{};
                 rt::soak::CameraPosition(cam);
                 const std::string line = std::format("{},\"{}\",{},{:.2f},{:.2f},{:.1f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{},\"{}\",{:.0f} {:.0f} {:.0f}\n",
-                    g_step + 1, label, s.shot, 1000.0 / frameMs, frameMs, g_worstMs, total, bounce, refl, lamps, sun, glass, scene,
+                    g_rows.size(), label, s.shot, 1000.0 / frameMs, frameMs, g_worstMs, total, bounce, refl, lamps, sun, glass, scene,
                     mb, place, cam[0], cam[1], cam[2]);
                 std::fputs(line.c_str(), g_csv);
                 std::fflush(g_csv);
@@ -3302,7 +3314,11 @@ namespace
             // The picture is taken after the numbers, so its cost is in no measurement.
             if (g_step == 0) LogHudState();
             if (!g_benchPictures) {}  // 0.44.8: players get the numbers only
-            else if (rt::bench::SaveWindowPicture(PictureFile(s.shot), g_width, g_height)) ++g_pictures;
+            else if (s.allOff && g_earlyShot) {}  // 0.46.9: taken early, see Tick
+            else if (rt::bench::SaveWindowPicture(PictureFile(s.shot), g_width, g_height)) {
+                ++g_pictures;
+                if (g_step == 0) g_onShotAt = GetTickCount64();
+            }
             else REX::WARN("Starlight: [bench] no picture for {} (is the game in front?)", s.shot);
         }
 
@@ -3333,6 +3349,15 @@ namespace
             }
             const std::uint64_t now = GetTickCount64();
             const auto tick = Clock::now();
+            if (g_benchPictures && kSteps[g_step].allOff && !g_earlyShot && g_measureFrom == 0 && now - g_since >= kEarlyShotMs) {
+                g_earlyShot = true;  // 0.46.9: the "off" picture right after the "on" one
+                if (rt::bench::SaveWindowPicture(PictureFile(kSteps[g_step].shot), g_width, g_height)) {
+                    ++g_pictures;
+                    REX::INFO("Starlight: [bench] before/after pair: the off picture was taken {:.1f} s after the on picture", static_cast<double>(now - g_onShotAt) / 1000.0);
+                } else {
+                    g_earlyShot = false;
+                }
+            }
             if (g_measureFrom == 0) {
                 const std::uint64_t settle = g_step == 0 ? kFirstMs : kSteps[g_step].level == 5 ? kInsaneMs : kSteps[g_step].brief ? kBriefSettleMs : kSettleMs;
                 if (now - g_since < settle) {
@@ -3361,7 +3386,9 @@ namespace
             g_lastTick = tick;
             if (now - g_measureFrom < (kSteps[g_step].brief ? kBriefMeasureMs : kMeasureMs) || frame == g_measureFrame) return;
             Report(now, frame);
-            if (g_step + 1 < kCount) { Begin(g_step + 1); return; }
+            int next = g_step + 1;
+            while (next < kCount && kSteps[next].devOnly && !g_devCopy) ++next;  // 0.47.0
+            if (next < kCount) { Begin(next); return; }
             Finish();
             // Long since written (the first picture is over a minute old by now).
             std::error_code ec;

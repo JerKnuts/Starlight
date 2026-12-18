@@ -2329,15 +2329,11 @@ void TraceGlossy(uint2 q)
     const uint addr = p.y * PitchBytes + p.x * 4;
     Surface sf = LoadSurface(p, addr);
     g_llShadowCap = sf.rough >= 0.3f ? 0u : 4u;  // 0.6.40
-    const uint sppK = (Flags >> 28) & 7u;  // 0.45.8: trace pass number this frame (0 = the first)
     if (!sf.valid)
     {
-        if (sppK == 0u)
-            Rad.Store4(radAddr, uint4(0, 0, 0, 0));  // view dist 0 = no sample here
+        Rad.Store4(radAddr, uint4(0, 0, 0, 0));  // view dist 0 = no sample here
         return;
     }
-    if (sppK > 0u && sf.rough < 0.03f)
-        return;  // a mirror ray is the same every pass
     // 0.6.97 (P11): a rough surface (roughness >= 0.4) traces every other frame in a checkerboard. In between, last
     // frame's sample for this cell stays in place, but only if it still fits: same distance (1%) and facing. Anything
     // that moved or came into view fails that test and traces as before. Not for the probe's crosshair cell.
@@ -2356,9 +2352,9 @@ void TraceGlossy(uint2 q)
     // roughness 0.06-0.11, raw to DLSS-RR) reflecting a thin light strip, the pattern decided which pixels' rays caught the
     // strip: a regular halftone of dots, the same size near and far, that RR kept as detail and that swam as the camera
     // moved. Uncorrelated per pixel, it is noise RR can resolve; the R2 step still spreads each pixel's rays over time.
-    const uint hp = GiHashU(p.x * 0x8da6b343u ^ p.y * 0xd8163841u ^ 0x5bd1e995u ^ (sppK * 0x9E3779B1u));
+    const uint hp = GiHashU(p.x * 0x8da6b343u ^ p.y * 0xd8163841u ^ 0x5bd1e995u ^ (7u * 0x9E3779B1u));  // 0.46.10: the 7 keeps the old pattern
     const float2 u = frac(float2(float(hp >> 16), float(hp & 0xFFFFu)) * (1.0f / 65536.0f) +
-                          float((Frame + sppK * 1009u) & 4095u) * float2(0.7548777f, 0.5698403f));
+                          float((Frame + 7u * 1009u) & 4095u) * float2(0.7548777f, 0.5698403f));
     const float3 r = sf.rough < 0.03f ? reflect(sf.view, sf.n) : SampleGgxReflection(sf.n, -sf.view, alpha, u);
     RayDesc ray;
     ray.Origin = PerSceneRows[0].xyz + sf.posRel + sf.n * (0.05f + sf.viewDist * 0.002f);
@@ -2690,32 +2686,22 @@ void TraceGlossy(uint2 q)
         radiance = src / max(sf.e, 1e-6f);
     }
     radiance = min(radiance, 16.0f / max(sf.e, 1e-6f));  // firefly guard (0.4.3: 16x the exposure's white, was 64x)
-    // 0.45.7: temporal average for mid-roughness surfaces (roughness 0.05-0.4: the boosted floors at menu levels 4-9), where one ray
-    // a pixel is grainy and the spatial filter alone could not clean it without a heavy blur. Blends 40% of this frame's sample
-    // with last frame's sample of the same cell, only if it still fits (distance 1%, facing, roughness), the test the checkerboard
-    // reuse above uses. About 2.5 frames of averaging; a moving reflection lags a couple of frames. FeatNoRayReuse turns it off.
-    if (sppK > 0u)
+    // 0.46.10: blend with last frame's sample of this cell (same distance, 1%), with the weight the 0.45.8 passes added up to
+    // (flag bits 22-23 = the samples setting - 1; see Reflections.cpp). A mirror ray is not blended.
+    if (sf.rough >= 0.03f)
     {
-        // 0.45.8: pass k of this frame: running average with the passes before it (weight 1/(k+1)).
         const uint4 prevS = Rad.Load4(radAddr);
         const float prevDist = asfloat(prevS.z);
         if (prevDist > 0.0f && abs(prevDist - sf.viewDist) < 0.01f * sf.viewDist)
         {
             const float3 prevL = float3(f16tof32(prevS.x), f16tof32(prevS.x >> 16), f16tof32(prevS.y));
             if (all(isfinite(prevL)))
-                radiance = lerp(prevL, radiance, 1.0f / float(sppK + 1u));
-        }
-    }
-    else if (!FeatNoRayReuse && sf.rough >= 0.05f && sf.rough < 0.4f)
-    {
-        const uint4 prevS = Rad.Load4(radAddr);
-        const float prevDist = asfloat(prevS.z);
-        if (prevDist > 0.0f && abs(prevDist - sf.viewDist) < 0.01f * sf.viewDist &&
-            dot(UnpackNormal(prevS.w), sf.n) > 0.97f && abs(f16tof32(prevS.y >> 16) - sf.rough) < 0.05f)
-        {
-            const float3 prevL = float3(f16tof32(prevS.x), f16tof32(prevS.x >> 16), f16tof32(prevS.y));
-            if (all(isfinite(prevL)))
-                radiance = lerp(prevL, radiance, 0.4f);
+            {
+                float keep = 1.0f;
+                [loop] for (uint i = 0u; i <= ((Flags >> 22) & 3u); ++i)
+                    keep *= 0.875f;
+                radiance = lerp(prevL, radiance, 1.0f - keep);
+            }
         }
     }
     Rad.Store4(radAddr, uint4(f32tof16(radiance.r) | (f32tof16(radiance.g) << 16), f32tof16(radiance.b) | (f32tof16(sf.rough) << 16),

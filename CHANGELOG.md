@@ -2,6 +2,58 @@
 
 Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other update bumps the last number.
 
+## 0.48.3 - 2026-12-17
+
+The performance figures in the menu are brought up to date. No change to rendering.
+
+- Measured at five places (Ryujin Lobby, Neon Core, Astral Lounge, The Lodge, Seaweed Farm), RTX 5080, 2560x1440, DLSS Quality: Low about 60 fps, Medium 50, High 44, Ultra 40, ray tracing off 106. On 0.46.2 the same places gave 53, 41, 37, 33.
+- Each switch's performance hint and the fps printed on the preview pictures follow the new runs. Reflections drops from High to Medium impact.
+- The pictures themselves are unchanged (0.46.2).
+- Check: the Starlight page in Gameplay Options / OSF Settings shows the new numbers.
+
+## 0.48.2 - 2026-12-17
+
+The far-character change is on again.
+
+- Copies over 20 m away are updated every third frame. Measured at Ryujin Lobby (Ultra, 2560x1440): 47.4 -> 49.9 fps, scene 2.73 -> 2.19 ms.
+- The benchmark's test step is back to "TEST: far characters updated every frame" (the old behaviour).
+- Check: distant people's shadows and reflections, especially walking; whether loading a save hangs.
+
+## 0.48.1 - 2026-12-17
+
+The far-character change is switched off while the load hangs are looked into.
+
+- Character copies are updated every frame again, as before 0.48.0. Only the benchmark's test step turns the slower updates on (now "TEST: far characters updated every third frame").
+- Why: the game hung on the graphics card twice on 0.48.0 (21:57 and 21:58). Hangs also happened on 0.46.10 and 0.47.0 the same evening, so 0.48.0 may not be the cause; this build tells them apart.
+
+## 0.48.0 - 2026-12-17
+
+Far characters' ray tracing copies are re-posed every third frame.
+
+- Copies over 20 m away are updated on one frame in three, staggered. They still move with the character every frame; only their pose (arms, legs) lags by up to two frames in shadows and reflections. Nearer characters are unchanged, and all 256 are still in the scene.
+- Why: character copies looked like most of the scene time at Ultra (2.7 ms against 1.0 ms at High, which allows 64). Not yet measured with this change.
+- Benchmark (development copy): "TEST: far characters updated every frame" turns it off for one step; compare its scene ms with step 1. The two 0.47.0 test steps are removed (fast scene build saved nothing; the grate and leaf ray only 0.48 ms).
+- Check: distant people's shadows and reflections, especially while they walk; the log line "far copies (over 20 m)".
+
+## 0.47.0 - 2026-12-17
+
+Two performance test steps in the benchmark (development copy only; players' benchmark is unchanged).
+
+- "TEST: faster scene build": the ray tracing scene is rebuilt with the fast-build setting. Compare scene ms, and the ray passes' ms (they may get slower), with step 1.
+- "TEST: RT lamps without grate and leaf rays": skips the second lamp shadow ray, to see what it costs. The picture changes in this step: grates, fences and leaves lose their lamp shadows.
+- Nothing changes outside these two steps. A run takes about 30 s longer in the development copy.
+
+## 0.46.10 - 2026-12-17
+
+- **Faster reflections: the extra reflection passes were doing the same work again.** Since 0.45.8 the reflection trace ran 2 to 4 times a frame (Low 2, Medium / High / Ultra 3, Insane 4), meant to use new random rays each time. The pass number never reached the shader (it was written into bits the fade-in value overwrites), so every pass traced the same ray. It now runs once and blends with last frame's sample with the same total weight, so the picture should match. Expected: the reflection time in the benchmark drops to roughly a third to a half (about 10-11 ms to 4 ms at most places on Ultra, RTX 5080, 3440x1440). Measured (Ryujin Lobby, Ultra, 3440x1440): 2.97 ms, against 5.34 ms for 0.46.2 at 2560x1440 (about 7 ms at the same resolution).
+- **Mirror-smooth surfaces are traced again.** The same fault made surfaces with roughness under 0.03 skip the ray trace once RT had faded in, so they kept an old sample or showed the game's probe. They now trace every frame and may look different (better).
+- The noise reduction 0.45.8 seemed to bring came from that blend with earlier frames, which is kept. The 0.45.7 "40% new" blend never ran and is removed.
+- Check: the log line "[R] reflection trace: one pass a frame, blend weight 0.330"; no "pipeline unavailable"; reflections look the same (floors, level 5, moving people); run Alt+F11 and compare the reflections ms with 0.46.8. The shader changed: watch the first load (small changes in this shader have hung the GPU before).
+
+## 0.46.9 - 2026-12-17
+
+- **Benchmark before/after pictures are at the same angle (a Reddit comment on the release post said the shots were taken from different angles).** The "ray tracing off" picture was taken at the end of its own 15 s step, so the camera and the people had moved since the "on" picture. It is now taken 1.5 s after the switch, right after the "on" picture, so a pair is about 1.5 s apart. Only matters for pictures (development copies, or `iBenchmarkPictures=1`); the numbers are unchanged. The log says "before/after pair: the off picture was taken N s after the on picture". Check: that line shows about 1.5 s.
+
 ## 0.46.8 - 2026-12-16
 
 - **Temporary diagnostics quieted (log text only; nothing a player sees changes).** These now log only with `bVerboseLog=1` (0 in the release): the `[charshadow]` lines (character shadow blocks, 360 lines in the last run), the `[water-survey]` lines (160), the `[lamps] capture frame` lines (about 120) and the characters' lowest-point `[chars]` line. The Numpad `.` probe dump, warnings, errors, the soak monitor and the other periodic lines are unchanged. Check: a normal run's `Starlight.log` is about 600 lines shorter; with bVerboseLog=1 they are back.
