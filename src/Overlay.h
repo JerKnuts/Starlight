@@ -23,7 +23,7 @@ namespace rt::overlay
         float        opacity = 0.88f;
         bool         startVisible = true;
         bool         hideWhenGameInactive = true;
-        int          x = -1, y = -1, w = 620, h = 820;  // -1 = top right of the game's monitor
+        int          x = -1, y = -1, w = 620, h = 820;  // -1 = right edge, middle of the game's monitor
         std::wstring ini;  // where the window rectangle is saved
     };
 
@@ -39,6 +39,7 @@ namespace rt::overlay
     // Opens the window (once). The callbacks run on the overlay thread a few times a second.
     void Start(const Settings& s, LiveFn live, KeysFn keys);
     bool Running();
+    void SetKey(int vk);         // 0.52.0: the show/hide key changed in the OSF Settings menu
     void HoldHidden(bool hold);  // 0.6.127: kept out of the way while pictures are taken
 
     // A line in the found/notification list (tag: KEY, POP, FLICKER, SHIMMER, PROBE, SWEEP, HITCH, GPU, RR, LOAD, MARK, WARN...).

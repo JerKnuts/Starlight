@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "title": "Starlight - Ray Tracing",
-  "description": "Real ray tracing for Starfield. F8 switches every ray-traced effect off and on at any time.",
+  "description": "Real ray tracing for Starfield. The RT on/off key (F8 by default, change it under Keys) switches every ray-traced effect off and on at any time.",
   "groups": {
     "General": [
       {
@@ -46,7 +46,7 @@
         "type": "enum",
         "label": "Quality",
         "hint": "Average of five places on an RTX 5080 at 2560x1440, DLSS Quality, no Frame Generation: Low about 60 fps, Medium 50, High 44, Ultra 40 (ray tracing off: 106). Insane (ini only) runs at about 15 fps. Low has no glass reflections.",
-        "default": "ultra",
+        "default": "medium",
         "options": {
           "low": "Low",
           "medium": "Medium",
@@ -416,6 +416,148 @@
             }
           ]
         }
+      }
+    ],
+    "Keys": [
+      {
+        "key": "masterToggleKey",
+        "type": "key",
+        "label": "RT on/off key",
+        "hint": "Switches every ray-traced effect off and back on at any time. Default F8. Change it if it clashes with another mod (F9 is Starfield's quickload key), or clear it for no key.",
+        "default": "F8",
+        "allowUnbound": true
+      },
+      {
+        "key": "overlayKey",
+        "type": "key",
+        "label": "Info window key",
+        "hint": "Shows or hides Starlight's information window (soak and log screen). Default F7.",
+        "default": "F7",
+        "allowUnbound": true
+      },
+      {
+        "key": "benchmarkKey",
+        "type": "key",
+        "label": "Benchmark key",
+        "hint": "Hold Alt and press this key to start or cancel the settings benchmark (under 5 minutes, hands off). Default F11.",
+        "default": "F11",
+        "allowUnbound": true
+      }
+    ],
+    "Effect keys": [
+      {
+        "key": "reflectDebugKey",
+        "type": "key",
+        "label": "Reflections key",
+        "hint": "Reflections on / off. Default Numpad 0.",
+        "default": 96,
+        "allowUnbound": true
+      },
+      {
+        "key": "giKey",
+        "type": "key",
+        "label": "Bounce Lighting key",
+        "hint": "Bounce Lighting on / off. Default Numpad 1.",
+        "default": 97,
+        "allowUnbound": true
+      },
+      {
+        "key": "rtLampKey",
+        "type": "key",
+        "label": "RT Lamps key",
+        "hint": "RT Lamps on / off. Default Numpad 2.",
+        "default": 98,
+        "allowUnbound": true
+      },
+      {
+        "key": "sunToggleKey",
+        "type": "key",
+        "label": "Sun Shadows key",
+        "hint": "Sun Shadows on / off. Default Numpad 3.",
+        "default": 99,
+        "allowUnbound": true
+      },
+      {
+        "key": "thinGlassKey",
+        "type": "key",
+        "label": "Glass Reflections key",
+        "hint": "Glass Reflections on / off. Default Numpad 4.",
+        "default": 100,
+        "allowUnbound": true
+      },
+      {
+        "key": "localLightKey",
+        "type": "key",
+        "label": "Ray Reconstruction key",
+        "hint": "DLSS Ray Reconstruction on / off. Default Numpad 5.",
+        "default": 101,
+        "allowUnbound": true
+      },
+      {
+        "key": "thickGlassKey",
+        "type": "key",
+        "label": "Water Reflections key",
+        "hint": "Water Reflections on / off. Default Numpad 6.",
+        "default": 102,
+        "allowUnbound": true
+      },
+      {
+        "key": "glassSeparateKey",
+        "type": "key",
+        "label": "Glass Refraction key",
+        "hint": "Glass Refraction on / off. Default Numpad 7.",
+        "default": 103,
+        "allowUnbound": true
+      },
+      {
+        "key": "glassReflKey",
+        "type": "key",
+        "label": "Reflection Amount key",
+        "hint": "Goes to the next Reflection Amount level (1 to 5, then back to 1). Default Numpad 8.",
+        "default": 104,
+        "allowUnbound": true
+      },
+      {
+        "key": "sharpGlassKey",
+        "type": "key",
+        "label": "Quality key",
+        "hint": "Goes to the next Ray Tracing Quality (Low, Medium, High, Ultra, Insane, then back to Low). Default Numpad 9.",
+        "default": 105,
+        "allowUnbound": true
+      },
+      {
+        "key": "probeKey",
+        "type": "key",
+        "label": "Probe key",
+        "hint": "Writes what is under the crosshair to Starlight.log, for bug reports. Default Numpad . (period).",
+        "default": 110,
+        "allowUnbound": true
+      }
+    ],
+    "Debug keys": [
+      {
+        "key": "pixCaptureKey",
+        "type": "key",
+        "label": "GPU capture key",
+        "hint": "Saves a one-frame GPU capture to Documents\\Starlight Captures. Default none.",
+        "default": 255,
+        "allowUnbound": true
+      },
+      {
+        "key": "litTestKey",
+        "type": "key",
+        "label": "Fully lit test key",
+        "hint": "Development copies only: RT forced to fully lit while the game's sun shadow maps stay off. Default none.",
+        "default": 255,
+        "allowUnbound": true
+      },
+      {
+        "key": "skipPassKey",
+        "type": "key",
+        "label": "Skip pass key",
+        "hint": "Development copies only: cycles through the game's shadow passes. Default none.",
+        "default": 255,
+        "allowUnbound": true
       }
     ]
   }

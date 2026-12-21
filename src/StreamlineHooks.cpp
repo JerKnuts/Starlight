@@ -697,7 +697,8 @@ namespace rt
                     vs->rrOk = false;
                     vs->tagged = false;
                 }
-                if (g_vp.size() > 64) g_vp.clear();  // safety: never grows without bound
+                // safety: never grows without bound. 0.48.12: keep viewports that still hold Ray Reconstruction, so it gets freed
+                if (g_vp.size() > 64) std::erase_if(g_vp, [](const auto& e) { return !e.second.rrUsed; });
             }
             return g_slDLSSSetOptions(viewport, o);
         }

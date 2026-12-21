@@ -1,5 +1,5 @@
 # Builds build/release/Starlight Ray Tracing.zip (version inside README.txt and the DLL): the file for the Nexus page (0.46.6, owner: "the Nexus zip we would release right now").
-# Like the tester zip (tools/make_tester.py) but for everyone: the dist ini with its normal hotkeys (F8 master switch, Alt+F11 benchmark,
+# Like the tester zip (tools/make_tester.py) but for everyone: the SHORT ini (dist/Starlight.release.ini) with its normal hotkeys (F8 master switch, Alt+F11 benchmark,
 # Numpad 0-9 = the menu's settings, Numpad . probe), Ultra, soak monitor on without pictures, profiler on (the benchmark's GPU times need it), overlay off.
 # No Streamline/DLSS files (the page tells players where to get them), no Starlight.dev.
 # Run after a build: py -3 tools/make_release.py
@@ -15,48 +15,29 @@ plug = os.path.join(out, 'SFSE', 'Plugins')
 os.makedirs(plug)
 shutil.copy2(os.path.join(R, r'build\windows\x64\release\Starlight.dll'), plug)
 
-ini = open(os.path.join(R, r'dist\Starlight.ini'), 'rb').read().decode('utf-8-sig')
+# 0.53.0 (owner): the Nexus zip gets a short ini with only what a player needs to change something (dist\Starlight.release.ini, written by hand).
+# The full ini with every developer setting stays in dist\Starlight.ini and the tester zip. Every setting left out has the same code default
+# as the full ini, except the three that are written into the short one (iSunShadows=2, bDLSSRayReconstruction=1, bProfiler=1).
+ini = open(os.path.join(R, r'dist\Starlight.release.ini'), 'rb').read().decode('utf-8-sig')
 nl = '\r\n' if '\r\n' in ini else '\n'
 ini = ini.replace('\r\n', '\n')
-def setv(key, val):
-    global ini
-    pat = re.compile(rf'^{key}=.*$', re.M)
-    assert len(pat.findall(ini)) == 1, key
-    ini = pat.sub(f'{key}={val}', ini)
-# 0.46.7 (owner): F8, Alt+F11, Numpad 0-9 (the menu's settings) and Numpad . (the probe); Ctrl / Alt combinations need Starlight.dev
-setv('iReflectionQuality', 4)
-setv('iShadowQuality', 4)
-setv('bStartAllOff', 0)
-setv('bSoakMonitor', 1)
-setv('iSoakPictureGapSeconds', -1)  # no event pictures
-setv('bProfiler', 1)
-setv('bVerboseLog', 0)
-KEYMAP = '''; ---- Keys (release build). NumLock must be ON for the numpad keys. Each key shows what it did as a top-left message.
-;   F8          all RT effects off / back on (iMasterToggleKey, 119 = F8)
-;   Alt+F11     run the settings benchmark, again to cancel (iBenchmarkKey, 122 = F11; Alt must be held)
-;   Numpad 0    Reflections on / off
-;   Numpad 1    Bounce Lighting on / off
-;   Numpad 2    RT Lamps on / off
-;   Numpad 3    Sun Shadows on / off
-;   Numpad 4    Glass Reflections on / off
-;   Numpad 5    Ray Reconstruction on / off
-;   Numpad 6    Water Reflections on / off
-;   Numpad 7    Glass Refraction on / off
-;   Numpad 8    Reflection Amount: next level (1 to 5, then back to 1)
-;   Numpad 9    Ray Tracing Quality: next level (Low, Medium, High, Ultra, Insane, then back to Low)
-;   Numpad .    probe: logs what is under the crosshair (for bug reports)
-; These are the settings of the OSF Settings menu. There are no other keys in this build (set a key to 0 to turn it off).
-'''
-head, sep, rest = ini.partition('; Each key shows what it switched as a top-left message (bOnScreenMessages).\n')
-assert sep, 'key map header not found'
-ini = KEYMAP + rest.lstrip('\n') if False else KEYMAP + '\n' + rest.lstrip('\n')
-ini = ini.rstrip('\n') + '\n\n[Overlay]\n; The overlay window is a development tool: off.\nbOverlay=0\n'
 open(os.path.join(plug, 'Starlight.ini'), 'wb').write(ini.replace('\n', nl).encode())
 
 shutil.copy2(os.path.join(R, r'dist\Starlight.esm'), out)
 os.makedirs(os.path.join(out, 'Scripts'))
 shutil.copy2(os.path.join(R, r'dist\Scripts\SFRT_OptionsQuest.pex'), os.path.join(out, 'Scripts'))
 shutil.copytree(os.path.join(R, r'dist\SFSE\Plugins\OSF'), os.path.join(plug, 'OSF'))
+# 0.53.1 (owner): no info window key in the Nexus build (the window is a development tool); the dev copy and the tester zip keep it.
+import json
+sch = os.path.join(plug, 'OSF', 'Settings', 'schemas', 'starlight.json')
+raw = open(sch, 'rb').read().decode('utf-8')
+nl2 = '\r\n' if '\r\n' in raw else '\n'
+doc = json.loads(raw)
+for grp in doc['groups'].values():
+    grp[:] = [e for e in grp if e.get('key') != 'overlayKey']
+# 0.53.2 (owner): no Debug keys group either (GPU capture, fully lit test, skip pass are development tools)
+doc['groups'].pop('Debug keys', None)
+open(sch, 'wb').write((json.dumps(doc, indent=2, ensure_ascii=False) + '\n').replace('\n', nl2).encode('utf-8'))
 shutil.copytree(os.path.join(R, r'dist\textures'), os.path.join(out, 'textures'))
 shutil.copy2(os.path.join(R, 'LICENSE'), os.path.join(out, 'LICENSE.txt'))
 lic = os.path.join(out, 'Third-party licenses')

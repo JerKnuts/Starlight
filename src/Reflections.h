@@ -103,6 +103,9 @@ namespace rt
     void PrewarmPipelines(ID3D12Device* device);  // 0.6.55: build the RT pipelines in the background at the main menu
     bool PipelinesReady();  // 0.6.88: the background pipeline build has finished (RT passes can run)
     bool LampPipelineReady();  // 0.6.88: the RT lamp shader (built on its own, ~1 minute cold) is ready
+    // Benchmark test steps: these paths as they were before their change (0 = everything current)
+    inline constexpr unsigned kOldBounce = 1u, kOldSigns = 2u, kOldLamps = 4u, kOldShare = 8u, kOldRate = 16u;
+    void SetTestOld(unsigned paths);
     int  CycleReflectionDebug();
     int  ReflectionDebugMode();
     // 0.2.28: live brightness of reflected objects (PageUp / PageDown): multiplies the probe light by `factor`.
@@ -195,6 +198,7 @@ namespace rt
     // list (`list`), so reflections read a stable copy. Returns false if the source buffers aren't known upload buffers.
     // 0.4.3: records a GPU copy of them on `list` (changes its compute state: the caller restores it) and returns the
     // slot buffer; switchOff = point the game's ranges descriptor at the slot's emptied copy (byte 65760) now.
+    bool IsLightCopySlot(ID3D12Resource* resource);  // 0.49.8: one of our lamp copies
     ID3D12Resource* CaptureLocalLights(ID3D12Device* device, ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS lightCb,
         D3D12_GPU_VIRTUAL_ADDRESS counts, D3D12_GPU_DESCRIPTOR_HANDLE table, bool& switchOff);
     bool ToggleLocalLights();

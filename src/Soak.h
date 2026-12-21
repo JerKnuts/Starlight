@@ -107,6 +107,7 @@ namespace rt::soak
     private:
         CpuSection   m_s;
         std::int64_t m_t0 = 0;
+        double       m_soakBefore = 0.0;  // 0.48.10: monitoring time already counted on this thread when the scope opened
     };
 
     constexpr int kTilesX = 48, kTilesY = 27;

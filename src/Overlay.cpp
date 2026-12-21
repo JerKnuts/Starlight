@@ -15,6 +15,7 @@
 #include <map>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 
 namespace rt::overlay
 {
@@ -34,7 +35,7 @@ namespace rt::overlay
         int               g_scroll[2]{};
         int               g_content[2]{};
 
-        struct Item { Clock::time_point at; std::string time, tag, text; };
+        struct Item { Clock::time_point at; std::string time, tag, text; std::uint64_t id; };
         std::mutex                         g_lock;
         std::deque<Item>                   g_items;
         std::map<std::string, std::string, std::less<>> g_states;
@@ -152,13 +153,27 @@ namespace rt::overlay
                 }
                 const auto now = Clock::now();
                 if (items.empty()) y += Text(dc, x, y, width, "Nothing yet.", kMuted, g_font, top, bottom);
+                // 0.48.14: laying out all 300 items on every repaint kept the overlay thread at about a third of a processor
+                // core. Each item's height is remembered, and items outside the window are only counted.
+                static std::unordered_map<std::uint64_t, int> heights;  // paint thread only
+                static int heightsWidth = 0;
+                if (heightsWidth != width || heights.size() > 1200) {
+                    heights.clear();
+                    heightsWidth = width;
+                }
                 for (const auto& it : items) {
+                    if (const auto known = heights.find(it.id); known != heights.end() && (y + known->second < top || y > bottom)) {
+                        y += known->second;
+                        continue;
+                    }
                     const bool fresh = now - it.at < std::chrono::seconds(5);
                     if (fresh) Fill(dc, x - 4, y - 1, x - 1, y + 16, TagColour(it.tag));
                     Text(dc, x, y, 62, it.time, kMuted, g_small, top, bottom);
                     Text(dc, x + 62, y, 70, it.tag, TagColour(it.tag), g_bold, top, bottom);
                     const int h = Text(dc, x + 134, y, width - 134, it.text, fresh ? kText : RGB(200, 205, 212), g_font, top, bottom);
-                    y += (std::max)(h, 16) + 4;
+                    const int step = (std::max)(h, 16) + 4;
+                    heights[it.id] = step;
+                    y += step;
                 }
             } else {
                 const auto rows = g_keys ? g_keys() : std::vector<Row>{};
@@ -283,7 +298,10 @@ namespace rt::overlay
             case WM_TIMER: {
                 // the toggle key (only while the game has focus), auto-hide while another program is in front
                 static bool wasDown = false;
-                const bool down = g_set.key && (GetAsyncKeyState(g_set.key) & 0x8000) != 0;
+                const bool down = g_set.key && (GetAsyncKeyState(g_set.key & 0xFF) & 0x8000) != 0 &&
+                                 (!(g_set.key & 0x100) || (GetAsyncKeyState(VK_SHIFT) & 0x8000)) &&
+                                 (!(g_set.key & 0x200) || (GetAsyncKeyState(VK_CONTROL) & 0x8000)) &&
+                                 (!(g_set.key & 0x400) || (GetAsyncKeyState(VK_MENU) & 0x8000));  // 0.52.0: Shift/Ctrl/Alt bits
                 const bool game = GameIsForeground();
                 if (down && !wasDown && game) {
                     if (GetAsyncKeyState(VK_CONTROL) & 0x8000) {
@@ -326,11 +344,11 @@ namespace rt::overlay
             HMONITOR mon = GameIsForeground() && fg ? MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY) : MonitorFromPoint({ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
             MONITORINFO mi{ sizeof(mi) };
             GetMonitorInfoW(mon, &mi);
-            if (x < -30000 || y < -30000 || x == -1 || y == -1) {
-                x = mi.rcWork.right - w - 24;
-                y = mi.rcWork.top + 24;
-            }
             h = (std::min)(h, static_cast<int>(mi.rcWork.bottom - mi.rcWork.top));
+            if (x < -30000 || y < -30000 || x == -1 || y == -1) {  // no saved position: right edge, middle of the screen
+                x = mi.rcWork.right - w - 24;
+                y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - h) / 2;
+            }
             g_wnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"Starlight overlay",
                 WS_POPUP, x, y, w, h, nullptr, nullptr, self, nullptr);
             if (!g_wnd) {
@@ -360,6 +378,8 @@ namespace rt::overlay
         std::thread(Thread).detach();
     }
 
+    void SetKey(int vk) { g_set.key = vk; }
+
     void HoldHidden(bool hold) { g_heldHidden = hold; }
 
     bool Running() { return g_running.load(); }
@@ -369,8 +389,9 @@ namespace rt::overlay
         SYSTEMTIME st{};
         GetLocalTime(&st);
         std::lock_guard lock(g_lock);
+        static std::uint64_t nextId = 0;
         g_items.push_back({ Clock::now(), std::format("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond), std::string(tag),
-            std::string(text.substr(0, 600)) });
+            std::string(text.substr(0, 600)), ++nextId });
         while (g_items.size() > 300) g_items.pop_front();
     }
 

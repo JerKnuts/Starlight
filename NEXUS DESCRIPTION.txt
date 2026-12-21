@@ -124,6 +124,8 @@ Remove the mod. A save made with it mentions the missing Starlight.esm once, whi
 
 Load a save and ray tracing is on.
 
+Ray tracing starts as soon as the loading screen closes and fades in over a second. If your graphics card freezes or the driver resets after loads, set fRtSettleSeconds=3, fRtFadeSeconds=3 and bRtFastReturn=0 in Starlight.ini: it then waits a few seconds and fades in.
+
 OSF Settings (HIGHLY recommended)
 With OSF Settings 1.3.0 or newer installed, press F10 and choose Starlight - Ray Tracing. You get
 preview pictures of what each option does, and changes apply live. I strongly recommend this over the in-game options.
@@ -134,7 +136,7 @@ your game. When OSF Settings is installed, these are ignored.
 
 The settings
 - Ray Tracing: On / Off (the same as F8).
-- Ray Tracing Quality: Low / Medium / High / Ultra (starts at Ultra). Low has no ray-traced glass.
+- Ray Tracing Quality: Low / Medium / High / Ultra (starts at Medium). Low has no ray-traced glass.
 - Reflection Amount: 5 levels, from subtle to mirror-sharp (3 is the default).
 - An On / Off switch for each effect.
 Advanced settings are in Starlight.ini (Data\SFSE\Plugins), each explained in the file.

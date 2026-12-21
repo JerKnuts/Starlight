@@ -24,13 +24,27 @@ namespace rt::osf
         {
             using OSFSettings::API::Status;
             Values v;
+            {
+                const std::scoped_lock lock(g_lock);
+                if (g_have) v = g_values;  // 0.48.10: a read that fails below keeps the last value, not the built-in default
+            }
             // The first read decides whether the page is there at all (an OSF Settings without our schema: UnknownMod).
             if (const auto status = g_client.GetBool(kMod, "rayTracing", &v.rayTracing); status != Status::Ok) {
                 REX::WARN("Starlight: OSF Settings: cannot read 'rayTracing' (status {})", static_cast<std::uint32_t>(status));
                 return;
             }
-            for (int e = 0; e < 7; ++e) g_client.GetBool(kMod, kEffectKey[e], &v.effect[e]);
+            for (int e = 0; e < 7; ++e) {
+                if (const auto status = g_client.GetBool(kMod, kEffectKey[e], &v.effect[e]); status != Status::Ok) {
+                    REX::WARN("Starlight: OSF Settings: cannot read '{}' (status {})", kEffectKey[e], static_cast<std::uint32_t>(status));
+                }
+            }
             g_client.GetBool(kMod, "glassRefraction", &v.glassRefraction);  // 0.44.0
+            // 0.52.0: key settings; 0xFF (kUnboundKey) = cleared
+            const auto readKey = [&](const char* name, int& out) {
+                std::uint32_t k = 0;
+                if (g_client.GetKey(kMod, name, &k) == Status::Ok) out = k == OSFSettings::API::kUnboundKey ? 0 : static_cast<int>(k);
+            };
+            for (int i = 0; i < kKeyCount; ++i) readKey(kKeyNames[i], v.key[i]);
             char text[32]{};
             std::uint32_t required = 0;
             if (g_client.GetEnum(kMod, "quality", text, sizeof(text), &required) == Status::Ok) {

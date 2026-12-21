@@ -23,6 +23,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <vector>
+#include <thread>
 
 namespace rt
 {
@@ -422,15 +423,26 @@ namespace rt
             g_blankCount.fetch_add(1, std::memory_order_relaxed);
         }
 
+        // 0.48.15: SlotForCpu that tries the heap of the previous descriptor first (a run almost always stays in one heap).
+        // `last` lives only as long as the caller's lock on g_heapLock.
+        BufferView* SlotNear(SIZE_T cpu, Heap*& last, UINT& index)
+        {
+            if (last && cpu >= last->cpuStart && cpu < last->cpuStart + SIZE_T(last->count) * g_increment) {
+                index = static_cast<UINT>((cpu - last->cpuStart) / g_increment);
+                return &last->views[index];
+            }
+            return SlotForCpu(cpu, &last, &index);
+        }
+
         void CopyRange(ID3D12Device* d, SIZE_T dst, SIZE_T src, UINT n)
         {
+            Heap* sheap = nullptr;
+            Heap* heap = nullptr;
             for (UINT i = 0; i < n; ++i) {
-                Heap* sheap = nullptr;
                 UINT sindex = 0;
-                BufferView* s = SlotForCpu(src + SIZE_T(i) * g_increment, &sheap, &sindex);
-                Heap* heap = nullptr;
+                BufferView* s = SlotNear(src + SIZE_T(i) * g_increment, sheap, sindex);
                 UINT index = 0;
-                BufferView* t = SlotForCpu(dst + SIZE_T(i) * g_increment, &heap, &index);
+                BufferView* t = SlotNear(dst + SIZE_T(i) * g_increment, heap, index);
                 if (t) {
                     SetOwnedFrom(heap, index, s ? sheap : nullptr, sindex);  // 0.5.17
                     *t = s ? *s : BufferView{};
@@ -618,6 +630,7 @@ namespace rt
                 g_increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
                 g_rtvIncrement = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
                 auto** vt = *reinterpret_cast<void***>(device);
+                AuditVtable("device", vt, 100);  // 0.50.3: before our patches, so another plugin's patches show
                 const std::pair<std::size_t, void*> hooks[] = {
                     { kCreateDescriptorHeap, reinterpret_cast<void*>(&H_CreateDescriptorHeap) },
                     { kCreateConstantBufferView, reinterpret_cast<void*>(&H_CreateConstantBufferView) },
@@ -1066,14 +1079,93 @@ namespace rt
     {
     }
 
+    namespace
+    {
+        struct AuditTarget { std::string what; void** vt; std::size_t n; };
+        std::mutex                g_auditLock;
+        std::vector<AuditTarget>  g_auditTargets;
+        std::atomic<bool>         g_auditThread{ false };
+
+        std::string AuditModule(const void* a)
+        {
+            HMODULE m = nullptr;
+            wchar_t path[MAX_PATH]{};
+            if (!a || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                    reinterpret_cast<LPCWSTR>(a), &m) || !m || !GetModuleFileNameW(m, path, MAX_PATH)) return "(unknown)";
+            std::wstring w(path);
+            const auto cut = w.find_last_of(L"\\/");
+            if (cut != std::wstring::npos) w = w.substr(cut + 1);
+            std::string s;
+            for (wchar_t c : w) s.push_back(c < 128 ? static_cast<char>(c) : '?');
+            return s;
+        }
+
+        void AuditNow(const AuditTarget& t, const char* when)
+        {
+            std::map<std::string, std::string> others;  // module -> slot list
+            std::map<std::string, int> counts;
+            for (std::size_t i = 0; i < t.n; ++i) {
+                MEMORY_BASIC_INFORMATION mbi{};
+                if (!VirtualQuery(t.vt + i, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) break;
+                const std::string mod = AuditModule(t.vt[i]);
+                ++counts[mod];
+                std::string lower = mod;
+                for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (lower != "d3d12.dll" && lower != "d3d12core.dll" && lower != "sl.interposer.dll" && lower != "starlight.dll")
+                    others[mod] += std::format(" {}", i);
+            }
+            std::string sum;
+            for (const auto& [m, c] : counts) sum += std::format(" {}={}", m, c);
+            REX::INFO("Starlight: [audit] {} vtable {:p} ({}):{}", t.what, static_cast<void*>(t.vt), when, sum);
+            for (const auto& [m, slots] : others) REX::INFO("Starlight: [audit]   {}: slots owned by {}:{}", t.what, m, slots);
+        }
+    }
+
+    void AuditVtable(const char* what, void** vtable, std::size_t count)
+    {
+        if (!vtable) return;
+        AuditTarget t{ what, vtable, count };
+        AuditNow(t, "at install");
+        {
+            std::lock_guard lock(g_auditLock);
+            g_auditTargets.push_back(t);
+        }
+        if (!g_auditThread.exchange(true)) {
+            std::thread([] {
+                for (const auto& [ms, label] : { std::pair<DWORD, const char*>{ 20000, "after 20 s" }, { 70000, "after 90 s" } }) {
+                    Sleep(ms);
+                    std::vector<AuditTarget> copy;
+                    {
+                        std::lock_guard lock(g_auditLock);
+                        copy = g_auditTargets;
+                    }
+                    for (const auto& t : copy) AuditNow(t, label);
+                }
+            }).detach();
+        }
+    }
+
     bool InstallDeviceCreationHook()
     {
         auto** slot = reinterpret_cast<void**>(reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) + kIatD3D12CreateDeviceRva);
         HMODULE sl = GetModuleHandleW(L"sl.interposer.dll");
         void* expected = sl ? reinterpret_cast<void*>(GetProcAddress(sl, "D3D12CreateDevice")) : nullptr;
         if (!expected || *slot != expected) {
-            REX::WARN("Starlight: D3D12CreateDevice import mismatch (slot {:p}, sl.interposer {:p}); device hooks skipped", *slot, expected);
-            return false;
+            // Another plugin (for example Overland) already redirected this import. Hook on top of theirs instead of giving up: our
+            // hook calls whatever is in the slot, so their hook still runs and then reaches sl.interposer.
+            void* cur = *slot;
+            MEMORY_BASIC_INFORMATION mbi{};
+            const bool exec = cur && VirtualQuery(cur, &mbi, sizeof(mbi)) &&
+                              (mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
+            HMODULE owner = nullptr;
+            wchar_t name[MAX_PATH] = L"(not in a module)";
+            if (exec && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                           reinterpret_cast<LPCWSTR>(cur), &owner) && owner) {
+                GetModuleFileNameW(owner, name, MAX_PATH);
+            }
+            REX::WARN("Starlight: D3D12CreateDevice import already redirected (slot {:p} in {}, sl.interposer {:p}, executable {}); {}", cur,
+                Narrow(name), expected, exec, exec ? "chaining on top of it" : "device hooks skipped");
+            if (!exec) return false;
         }
         if (!PatchPointer(slot, reinterpret_cast<void*>(&H_D3D12CreateDevice), &g_origCreateDevice)) {
             REX::WARN("Starlight: could not patch D3D12CreateDevice import ({})", GetLastError());

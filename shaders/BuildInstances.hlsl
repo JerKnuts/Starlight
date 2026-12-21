@@ -196,6 +196,11 @@ bool LeftoverRun(uint id)
     return (a.y >= 4u && a.y > a.x) || (a.x == 0u && b.y >= 12u && b.y > 2u * b.x);
 }
 
+// 0.49.1: an actor standing on its feet turns only about the vertical (yaw).
+bool Upright(float4 q) { return abs(q.x) + abs(q.y) <= 0.03f; }
+// The first-person rig follows the view: yaw, then pitch, never a sideways roll (y w = x z). A ragdoll rolls.
+bool NoRoll(float4 q) { return abs(q.y * q.w - q.x * q.z) < 0.05f; }
+
 [numthreads(64, 1, 1)]
 void main(uint3 tid : SV_DispatchThreadID)
 {
@@ -427,7 +432,7 @@ void main(uint3 tid : SV_DispatchThreadID)
                         // 0.4.5: 1.5 m sideways (was 0.75): running, the body lags or leans and dropped out of the tag
                         // 0.4.6: parts anchored near head height (helmet, head, pack) sit level with the camera: rel.z
                         // down to -0.6 (0.4.5 started at 0.5 and missed them; they showed in windows). 1.2 m sideways.
-                        if (length(rel.xy) < 1.2f && rel.z > -0.6f && rel.z < 2.5f)
+                        if (length(rel.xy) < 1.2f && rel.z > -0.6f && rel.z < 2.5f && Upright(q))  // 0.49.1: not a body on the floor
                         {
                             flags |= kForceNonOpaque;
                             hitGroup = 1;
@@ -438,12 +443,14 @@ void main(uint3 tid : SV_DispatchThreadID)
                         // (LOD position handle bit 30); in third person the first-person body isn't drawn, and our own
                         // skinning of its half-animated skeleton gave the T-pose. Tilted + not drawn + near = dropped.
                         const bool drawnSkinned = (Lods.Load(id * 80 + 8) & 0x40000000u) != 0;
-                        if (!drawnSkinned && abs(q.x) + abs(q.y) > 0.03f && length(rel) < 6.0f)
+                        if (!drawnSkinned && !Upright(q) && NoRoll(q) && length(rel) < 6.0f)
                             valid = false;
                         // 0.5.65: ...and in first person that tilted rig IS drawn: the arms you see. It is anchored away
                         // from "right under the camera", so the 0.2.67 test missed it and the arms showed in reflections.
                         // NPCs stand upright (yaw only), so a drawn tilted rig this close is the player's.
-                        if (drawnSkinned && abs(q.x) + abs(q.y) > 0.03f && length(rel) < 2.5f)
+                        // 0.49.1: no sideways roll, and 1.5 m (was 2.5; the rig's parts sit 0.3 to 0.65 m from the camera).
+                        // Dead bodies lie tilted, so every one within 2.5 m was taken for the rig and lost its shadow.
+                        if (drawnSkinned && !Upright(q) && NoRoll(q) && length(rel) < 1.5f)
                         {
                             flags |= kForceNonOpaque;
                             hitGroup = 1;
@@ -603,7 +610,7 @@ void main(uint3 tid : SV_DispatchThreadID)
                     if (sid >= InstanceRecords || (sid > id ? sid - id : id - sid) > 64u)
                         continue;
                     const float3 srel = PerSceneRows[0].xyz - asfloat(Instances.Load3(sid * 96 + 32));
-                    if (length(srel.xy) < 1.2f && srel.z > -0.6f && srel.z < 2.5f)
+                    if (length(srel.xy) < 1.2f && srel.z > -0.6f && srel.z < 2.5f && Upright(asfloat(Instances.Load4(sid * 96 + 16))))
                     {
                         flags |= kForceNonOpaque;
                         hitGroup = 1;

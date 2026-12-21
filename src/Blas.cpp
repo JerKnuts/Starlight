@@ -100,6 +100,10 @@ namespace rt
         float                              g_scanMaxMs = 0.0f;  // 0.25.2: longest scan slice since the last log
         D3D12_GPU_VIRTUAL_ADDRESS          g_lastMeshVa = 0;
         std::uint64_t                      g_lastMeshSize = 0;
+        // 0.49.2: a loading screen closed and its wait is still running: fewer BLAS builds a frame and no TLAS (load hang
+        // 2026-12-19 19:29: GPU hung in the TLAS build 2.3 s after the screen, 20527 builds queued, RT passes still waiting).
+        bool g_afterLoad = false;
+        std::uint64_t g_afterLoadFrom = 0;
         bool                               g_budgetWarned = false;
         // 0.1.27: mesh statistics from the last scan (logged with the BLAS summary).
         struct ScanStats { std::uint32_t used = 0, inPool = 0, outOfPool = 0, skinned = 0, tooBig = 0, settling = 0; } g_scanStats;
@@ -199,7 +203,7 @@ namespace rt
         void ReleasePendingFrees(std::uint64_t frame)
         {
             std::erase_if(g_pendingFrees, [frame](const PendingFree& p) {
-                if (frame - p.frame <= kGraveyardFrames || !FrameDone(p.frame)) return false;  // 0.5.203: + GPU completion
+                if (frame - p.frame <= kGraveyardFrames || !SafeToFree(p.frame)) return false;  // 0.5.203: + GPU completion
                 FreeRange(p.page, p.offset, p.size);
                 return true;
             });
@@ -354,7 +358,10 @@ namespace rt
                 // 0.2.10: only when the index and vertex counts are unchanged (the same mesh moved in memory). The game
                 // also reuses mesh slots for different meshes; keeping the old BLAS then left a wrong, often huge,
                 // invisible shape in the scene (a 10,000+ triangle BLAS on a 136-triangle mesh shadowed a whole wall).
-                if ((e.built || e.queued) && (key.indexCount != e.key.indexCount || key.vertexCount != e.key.vertexCount)) {
+                // 0.48.10 (audit S9): a mesh still waiting for its first build has no built key yet; compare with the queued one.
+                // Comparing with the empty built key called it a reused slot on every scan and queued it again.
+                const MeshKey& known = e.built ? e.key : e.buildKey;
+                if ((e.built || e.queued) && (key.indexCount != known.indexCount || key.vertexCount != known.vertexCount)) {
                     Retire(e, frame);
                     e.key = {};
                     e.buildKey = {};
@@ -504,7 +511,8 @@ namespace rt
                 for (std::uint32_t i = 0; i < kCompactRing && !batch; ++i)
                     if (!g_compact[i].frame) { batch = &g_compact[i]; batchSlot = i; }
             }
-            while (!g_queue.empty() && builds < g_settings.buildsPerFrame) {
+            const auto perFrame = g_afterLoad ? (std::min)(g_settings.buildsAfterLoad, g_settings.buildsPerFrame) : g_settings.buildsPerFrame;
+            while (!g_queue.empty() && builds < perFrame) {
                 const std::uint32_t mi = g_queue.front();
                 g_queue.pop_front();
                 auto& e = g_entries[mi];
@@ -568,6 +576,12 @@ namespace rt
                 const std::uint64_t vDst = stagingUsed;
                 const std::uint64_t iDst = (vDst + vBytes + 255) & ~255ull;
                 const std::uint64_t end = (iDst + iBytes + 255) & ~255ull;
+                if (end > kStagingBytes && stagingUsed == 0) {  // 0.48.10: can never fit; waiting for it would block the queue
+                    REX::WARN("Starlight: mesh {} needs {} MB to copy, more than the staging buffer; left out of ray tracing", mi, end >> 20);
+                    e.key = k;
+                    e.skipped = true;
+                    continue;
+                }
                 if (end > kStagingBytes) {
                     g_queue.push_front(mi);  // next frame
                     e.queued = true;
@@ -732,7 +746,7 @@ namespace rt
             bool copied = false;
             for (std::uint32_t s = 0; s < kCompactRing; ++s) {
                 auto& b = g_compact[s];
-                if (!b.frame || frame - b.frame < 5 || !FrameDone(b.frame)) continue;
+                if (!b.frame || frame - b.frame < 5 || !SafeToFree(b.frame)) continue;
                 for (std::size_t i = 0; i < b.reqs.size(); ++i) {
                     const auto [mesh, gen] = b.reqs[i];
                     if (mesh >= g_entries.size()) continue;
@@ -835,7 +849,7 @@ namespace rt
         std::atomic<bool>          g_fastReturn{ true };
         std::atomic<bool>          g_screenOpen{ false }, g_quickBack{ false };
         std::atomic<std::uint64_t> g_screenClosedMs{ 0 }, g_rrHoldUntilMs{ 0 };
-        float g_fadeSeconds = 0.5f;    // 0.5.106: ini fRtFadeSeconds (0.5.104 had 0.75 s)
+        float g_fadeSeconds = 3.0f;    // 0.5.106: ini fRtFadeSeconds; 0.48.8: 3 s (was 0.5) to soften the longer wait
         std::atomic<long long> g_settleEndNs{ 0 };  // 0.5.104: steady_clock time when settling last ended (0 = still settling)
         std::uint64_t WaitFrames(std::uint64_t oldFrames, float seconds, std::uint64_t floorFrames)
         {
@@ -1384,16 +1398,22 @@ namespace rt
             // character shadow vanishing and another appearing.
             float slotDist[kSkinSlotsMax];
             for (std::uint32_t i = 0; i < slotCount; ++i) slotDist[i] = -1.0f;  // -1: its instance is not a candidate this frame
+            // 0.48.15: who holds which slot, looked up once instead of walking all 256 slots for every candidate
+            std::unordered_map<std::uint32_t, std::uint32_t> slotOf;
+            slotOf.reserve(kSkinSlotsMax * 2);
+            for (std::uint32_t i = 0; i < slotCount; ++i)
+                if (g_skin.slots[i].instance != ~0u) slotOf.emplace(g_skin.slots[i].instance, i);
+            const auto holder = [&](std::uint32_t instance) -> SkinSlot* {
+                const auto it = slotOf.find(instance);
+                return it != slotOf.end() && g_skin.slots[it->second].instance == instance ? &g_skin.slots[it->second] : nullptr;
+            };
             for (const auto& c : cands)
-                for (std::uint32_t i = 0; i < slotCount; ++i)
-                    if (g_skin.slots[i].instance == c.instance) { slotDist[i] = c.dist; break; }
+                if (const SkinSlot* s = holder(c.instance)) slotDist[s - g_skin.slots] = c.dist;
             for (const auto& c : cands) {
                 SkinSlot* hit = nullptr;
                 std::uint32_t prevInst = ~0u;  // 0.5.185
                 bool fresh = false;
-                for (std::uint32_t i = 0; i < slotCount; ++i) {
-                    if (g_skin.slots[i].instance == c.instance) { hit = &g_skin.slots[i]; break; }
-                }
+                hit = holder(c.instance);
                 if (!hit) {
                     for (std::uint32_t i = 0; i < slotCount; ++i) {
                         auto& s = g_skin.slots[i];
@@ -1445,6 +1465,7 @@ namespace rt
                         hit->vcount, c.dist));
                 }
                 hit->instance = c.instance;
+                slotOf[c.instance] = slotIdx;
                 hit->lastSeen = frame;
                 hit->dist = c.real;
             }
@@ -1840,17 +1861,23 @@ namespace rt
             desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
             desc.SampleDesc.Count = 1;
             desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            // 0.48.12 (audit S7): make the whole new ring first; on any failure the old one stays as it was.
+            ComPtr<ID3D12Resource> fresh[kRing];
+            std::uint64_t* mapped[kRing]{};
             for (std::uint32_t i = 0; i < kRing; ++i) {
-                if (g_tlas.addrRing[i]) g_graveyard.emplace_back(frame, std::move(g_tlas.addrRing[i]));
-                g_tlas.addrMapped[i] = nullptr;
                 if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ,
-                        nullptr, IID_PPV_ARGS(&g_tlas.addrRing[i])))) {
+                        nullptr, IID_PPV_ARGS(&fresh[i])))) {
                     return false;
                 }
                 const D3D12_RANGE none{ 0, 0 };
                 void* p = nullptr;
-                if (FAILED(g_tlas.addrRing[i]->Map(0, &none, &p))) return false;  // stays mapped (upload heap)
-                g_tlas.addrMapped[i] = static_cast<std::uint64_t*>(p);
+                if (FAILED(fresh[i]->Map(0, &none, &p))) return false;  // stays mapped (upload heap)
+                mapped[i] = static_cast<std::uint64_t*>(p);
+            }
+            for (std::uint32_t i = 0; i < kRing; ++i) {
+                if (g_tlas.addrRing[i]) g_graveyard.emplace_back(frame, std::move(g_tlas.addrRing[i]));
+                g_tlas.addrRing[i] = std::move(fresh[i]);
+                g_tlas.addrMapped[i] = mapped[i];
             }
             g_tlas.addrCapacity = cap;
             return true;
@@ -1890,18 +1917,22 @@ namespace rt
                 const std::uint64_t until = frame + WaitFrames(90, 1.0f, 30);  // 0.5.103: was 90 frames
                 if (until > g_quietUntil.load()) g_quietUntil = until;
             }
+            // 0.48.12 (audit S7): make all three before retiring the old ones.
+            auto descs = CreateGpuBuffer(device5, std::uint64_t(instances) * sizeof(D3D12_RAYTRACING_INSTANCE_DESC), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            auto result = CreateGpuBuffer(device5, info.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+            auto scratch = CreateGpuBuffer(device5, info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            if (!descs || !result || !scratch) {
+                REX::WARN("Starlight: TLAS buffer allocation failed ({} instances)", instances);
+                g_tlasAddress = 0;  // the old structure is not rebuilt this frame, so nothing may trace it
+                return false;
+            }
             ComPtr<ID3D12Resource>* old[] = { &g_tlas.descs, &g_tlas.result, &g_tlas.scratch };
             for (auto* r : old) {
                 if (*r) g_graveyard.emplace_back(frame, std::move(*r));
             }
-            g_tlas.descs = CreateGpuBuffer(device5, std::uint64_t(instances) * sizeof(D3D12_RAYTRACING_INSTANCE_DESC), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            g_tlas.result = CreateGpuBuffer(device5, info.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-            g_tlas.scratch = CreateGpuBuffer(device5, info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            if (!g_tlas.descs || !g_tlas.result || !g_tlas.scratch) {
-                REX::WARN("Starlight: TLAS buffer allocation failed ({} instances)", instances);
-                g_tlas.capacity = 0;
-                return false;
-            }
+            g_tlas.descs = std::move(descs);
+            g_tlas.result = std::move(result);
+            g_tlas.scratch = std::move(scratch);
             g_tlas.capacity = instances;
             g_tlas.resultBytes = info.ResultDataMaxSizeInBytes;
             g_tlas.scratchBytes = info.ScratchDataSizeInBytes;
@@ -2480,7 +2511,21 @@ namespace rt
         return m;
     }
 
-    bool FrameDone(std::uint64_t frame)
+    static bool LaterWorkFinished(std::uint32_t stuckSlot, std::uint64_t stuckFrame)  // 0.48.15
+    {
+        const volatile std::uint32_t* marks = g_marks.load();
+        if (!marks) return false;
+        for (std::uint32_t s = 0; s < kMarkSlots; ++s) {
+            const std::uint64_t rec = g_markRec[s].load();
+            if (s == stuckSlot || rec <= stuckFrame) continue;
+            std::uint64_t gpu = (rec & ~0xFFFFFFFFull) | marks[s];
+            if (gpu > rec) gpu -= 0x100000000ull;
+            if (gpu > stuckFrame) return true;
+        }
+        return false;
+    }
+
+    static bool MarksPassed(std::uint64_t frame, bool forFree)
     {
         const volatile std::uint32_t* marks = g_marks.load();
         if (!marks) return true;  // no tracking: callers keep their frame/time delays
@@ -2501,7 +2546,9 @@ namespace rt
                 g_markSeen[s] = gpu;
                 g_markWaitFrom[s] = latest;
             }
-            if (latest - g_markWaitFrom[s].load() >= kMarkStuck) {
+            // 0.48.15 (audit S6): a timeout alone never frees memory. For a free, a pass recorded after this one must also
+            // have finished on the GPU, which shows the queue has moved past the missing list.
+            if (latest - g_markWaitFrom[s].load() >= kMarkStuck && (!forFree || LaterWorkFinished(s, rec))) {
                 // A pass whose marker is 300+ frames behind: a command list the game never executed (dropped). Waiting on it
                 // would stop RT for good, so it no longer counts. Logged, since it is also the one case without proof.
                 if (g_markStuckLogs.fetch_add(1) < 10)
@@ -2516,6 +2563,8 @@ namespace rt
         (void)any;
         return true;
     }
+    bool FrameDone(std::uint64_t frame) { return MarksPassed(frame, false); }
+    bool SafeToFree(std::uint64_t frame) { return MarksPassed(frame, true); }
     namespace { std::atomic<std::uint32_t> g_leaveOut{ 0 }; }  // 0.5.271: bit 0 characters, bit 1 character-linked rigid objects, 0.26.0 bit 2 screens
     std::uint32_t SceneLeaveOut() { return g_leaveOut.load(std::memory_order_relaxed) & 7u; }
     void SetSceneLeaveOut(std::uint32_t bits) { g_leaveOut.store(bits); }
@@ -2733,7 +2782,7 @@ namespace rt
             return false;
         }
         // Release buffers retired long enough ago that the GPU can no longer be using them.
-        std::erase_if(g_graveyard, [frame](const auto& g) { return frame - g.first > kGraveyardFrames && FrameDone(g.first); });  // 0.5.203
+        std::erase_if(g_graveyard, [frame](const auto& g) { return frame - g.first > kGraveyardFrames && SafeToFree(g.first); });  // 0.5.203
         ReleasePendingFrees(frame);  // 0.2.7: BLAS ranges retired long enough ago go back to their page
         ReleaseEmptyPages(frame);    // 0.25.1
         // 0.5.203 (audit H1): this frame reuses the ring slots of frame - kRing (TLAS address upload, counter read-back, skin
@@ -2808,8 +2857,41 @@ namespace rt
         if (FAILED(device->QueryInterface(IID_PPV_ARGS(&device5))) || FAILED(list->QueryInterface(IID_PPV_ARGS(&list4)))) {
             return false;
         }
-        recorded |= CompactReady(device5.Get(), list4.Get(), frame);  // 0.25.0: before this frame's builds and TLAS
-        if (!g_queue.empty()) {
+        // 0.48.5: while the loading screen is open, record no GPU work at all: no BLAS builds or compaction, no skinning,
+        // no TLAS (every effect pass already waits). The builds read the game's vertex / index buffers while the game is
+        // swapping them out; load hangs kept coming with RT only "paused" (2026-12-18 21:56: page fault on a read).
+        const bool hold = g_loadPollWorks.load() && g_screenOpen.load();
+        {
+            static std::uint32_t s_heldFrames = 0;
+            if (hold) {
+                if (!s_heldFrames++) REX::INFO("Starlight: [load] loading screen open: no ray tracing GPU work until it closes");
+                g_tlasAddress = 0;  // no pass may trace the old scene; the first build after the screen sets it again
+            } else if (s_heldFrames) {
+                // 0.48.6: a changed or retired mesh has its queued flag cleared but stays in the queue, and is queued again.
+                // Harmless while the queue drains every frame; held for a whole load it reached 204,794 entries (0.48.5,
+                // hung as work resumed). Keep the first entry of each mesh.
+                const std::size_t before = g_queue.size();
+                std::vector<bool> seen(g_entries.size(), false);
+                std::deque<std::uint32_t> unique;
+                for (const auto mi : g_queue) {
+                    if (mi >= seen.size() || seen[mi]) continue;
+                    seen[mi] = true;
+                    g_entries[mi].queued = true;
+                    unique.push_back(mi);
+                }
+                g_queue.assign(unique.begin(), unique.end());
+                REX::INFO("Starlight: [load] loading screen closed: GPU work resumes ({} frames held, {} BLAS builds queued, {} repeats removed)",
+                    s_heldFrames, g_queue.size(), before - g_queue.size());
+                s_heldFrames = 0;
+                if (g_settings.buildsAfterLoad > 0) {  // 0.49.2
+                    g_afterLoad = true;
+                    g_afterLoadFrom = frame;
+                    REX::INFO("Starlight: [load] until the wait ends: {} BLAS builds a frame, no scene (TLAS) build", g_settings.buildsAfterLoad);
+                }
+            }
+        }
+        if (!hold) recorded |= CompactReady(device5.Get(), list4.Get(), frame);  // 0.25.0: before this frame's builds and TLAS
+        if (!hold && !g_queue.empty()) {
             void* mapped = nullptr;
             const std::uint64_t offset = meshes.gpuva - meshes.resource->GetGPUVirtualAddress();
             const D3D12_RANGE readRange{ static_cast<SIZE_T>(offset), static_cast<SIZE_T>(offset + meshes.sizeBytes) };
@@ -2877,6 +2959,27 @@ namespace rt
             bool loading = g_sceneLoading.load();
             if (busy) loading = true;
             else if (loading && (afterScreen || frame - s_calmSince >= WaitFrames(45, 0.5f, 20))) loading = false;  // 0.5.103: was 90 frames; 0.41.11: 1 s -> 0.5 s
+            {
+                // 0.48.4: an open loading screen is still a load, however quiet the streaming is. RT used to switch back on
+                // in such a lull (2026-12-18 21:44: resumed under the screen, GPU hang 0.55 s later).
+                static bool s_held = false;
+                const bool screen = g_loadPollWorks.load() && g_screenOpen.load();
+                if (screen && !loading && !s_held)
+                    REX::INFO("Starlight: loading screen still open: ray tracing stays paused until it closes");
+                s_held = screen && (s_held || !loading);
+                if (screen) loading = true;
+            }
+            {
+                // 0.49.0 (P45), log only: when the scene already looks ready although the fixed wait after a load is still
+                // running. Ready = nothing loading, few builds left, the table size steady, the GPU caught up.
+                static std::uint64_t s_readyLogged = 0;
+                const std::uint64_t until = g_quietUntil.load();
+                if (!loading && !g_sceneLoading.load() && calm && frame < until && s_readyLogged != until && frame >= kRing && FrameDone(frame - kRing)) {
+                    s_readyLogged = until;
+                    REX::INFO("Starlight: [resume] the scene looks ready {} frames before the fixed wait ends ({} builds queued, {} records settling, "
+                              "{:.0f} fps); nothing changes (log only)", until - frame, g_queue.size(), g_scanStats.settling, g_fps);
+                }
+            }
             g_lastFrame = frame;
             if (afterScreen && !loading && !g_sceneLoading.load() && frame < g_quietUntil.load()) {
                 g_quietUntil = frame;  // 0.42.0: the settle wait was still running when the screen lifted
@@ -2895,7 +2998,12 @@ namespace rt
             }
         }
         timer::Stamp(list4.Get(), timer::kAfterBlas);
-        if (g_settings.tlasEnabled) {
+        if (g_afterLoad && !hold && !SceneSettling()) {  // 0.49.2
+            g_afterLoad = false;
+            REX::INFO("Starlight: [load] wait over after {} frames: building the scene ({} BLAS builds still queued)", frame - g_afterLoadFrom, g_queue.size());
+        }
+        if (g_afterLoad) g_tlasAddress = 0;
+        if (g_settings.tlasEnabled && !hold && !g_afterLoad) {
             soak::CpuScope cpuTlas(soak::kCpuTlas);  // 0.5.208
             recorded |= BuildTlas(device5.Get(), list4.Get(), table, meshes, perScene, frame);
         }

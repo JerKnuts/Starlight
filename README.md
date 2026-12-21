@@ -1,4 +1,4 @@
-﻿# Starlight - Starfield Ray Tracing 0.48.3
+﻿# Starlight - Starfield Ray Tracing 0.53.4
 
 _Called "Starfield RT" (StarfieldRT.dll, GitHub repository StarfieldRT) before 0.5.264._
 
@@ -50,7 +50,7 @@ An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global ill
 - **With OSF Settings** (optional, 1.3.0 for the preview pictures): open it (F10) and choose **Starlight - Ray Tracing**. It has the options below, applies them live and keeps them across saves. The Gameplay Options are then ignored.
 - **In game:** Settings > Gameplay Options > **Starlight - Ray Tracing** has these options. They apply live, are saved with the game, and need `Starlight.esm`.
   - **Ray Tracing** (On / Off; Off is the same as F8).
-  - **Ray Tracing Quality** (Low / Medium / High / Ultra, starts at Ultra; the menu's choice overrides the ini's levels). Low has no ray-traced glass reflections.
+  - **Ray Tracing Quality** (Low / Medium / High / Ultra, starts at Medium; the menu's choice overrides the ini's levels). Low has no ray-traced glass reflections.
   - `iReflectionQuality=5` / `iShadowQuality=5` in the ini selects **Insane** (every range and count maxed, full-resolution GI; much slower) until the menu's quality is changed.
   - **Reflection Amount** has 5 equal levels (0.46.1; level 3 is the default, level 1 the old Low, level 5 the old Maximum).
   - Each switch's hint states its **performance impact** (0.44.1), from five benchmark places at Ultra, 2560x1440 (0.48.x): Reflections, Bounce Lighting and RT Lamps Medium (about 5 to 6 ms, +23-29% fps when off), Glass Reflections and Ray Reconstruction Low (about 1.5 to 1.8 ms, +7%), Sun Shadows Low (0.2 ms, +1%), Glass Refraction and Water Reflections Low (0.2 ms or less, +0-1%).
@@ -73,7 +73,7 @@ An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global ill
 You need:
 - Visual Studio 2022 Build Tools (MSVC);
 - [xmake](https://xmake.io) 3.0 or newer;
-- the Windows SDK 10.0.26100 (for `dxc.exe`).
+- the Windows SDK 10.0.26100, and DXC 1.8.2502 for the shaders (`dxc_2025_02_20.zip` from the v1.8.2502 release of microsoft/DirectXShaderCompiler, unpacked to `..\dxc-1.8.2502\dxc`, or set `STARLIGHT_DXC`).
 
 CommonLibSF and the Streamline headers are vendored in [external/](external/). Build from **PowerShell** (in Git Bash, xmake picks MinGW):
 

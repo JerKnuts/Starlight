@@ -14,6 +14,7 @@ namespace rt
     {
         bool enabled = true;
         int  buildsPerFrame = 128;   // BLAS builds recorded per frame at most
+    int  buildsAfterLoad = 32;   // 0.49.2: [RT] iBlasBuildsAfterLoad: the same between a loading screen and the end of its wait; 0 = off
         bool skinGuard = true;       // 0.5.215: [RT] bCharacterShadowGuard: keep character shadow copies inside their usual box
         bool holdScene = true;       // 0.5.216: [RT] bHoldSceneChanges: keep an object's last mesh until the new one's BLAS is ready; sticky kind
         int  budgetMB = 2048;       // total BLAS memory cap
@@ -42,6 +43,8 @@ namespace rt
                                     kMarkGiCapture, kMarkSlots = 16 };
     void MarkRecorded(ID3D12GraphicsCommandList* list, std::uint32_t slot, std::uint64_t frame);
     bool FrameDone(std::uint64_t frame);
+    // 0.48.15 (audit S6): FrameDone for freeing memory: a marker that never arrives is given up on only after later work finished.
+    bool SafeToFree(std::uint64_t frame);
     std::uint64_t LatestRecordedFrame();
     // 0.5.184: every rigid object uses its LOD entry 1 mesh (stable while the game swaps detail). Alt+Numpad 1 toggles.
     // The TLAS build and every ray pass read it in the same frame (BuildInstances AlphaTest bit 2, sun AlphaFlags bit 9,

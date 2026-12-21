@@ -969,12 +969,15 @@ namespace rt::soak
         }
     }
 
+    static thread_local double t_soakCpuMs = 0.0;  // 0.48.10: monitoring time, taken out of the section around it
+
     CpuScope::CpuScope(CpuSection s) : m_s(s)
     {
         if (!Enabled()) return;
         LARGE_INTEGER q{};
         QueryPerformanceCounter(&q);
         m_t0 = q.QuadPart;
+        m_soakBefore = t_soakCpuMs;
     }
 
     CpuScope::~CpuScope()
@@ -982,7 +985,10 @@ namespace rt::soak
         if (!m_t0 || !g_qpf.QuadPart) return;
         LARGE_INTEGER q{};
         QueryPerformanceCounter(&q);
-        CpuMs(m_s, static_cast<double>(q.QuadPart - m_t0) * 1000.0 / static_cast<double>(g_qpf.QuadPart));
+        double ms = static_cast<double>(q.QuadPart - m_t0) * 1000.0 / static_cast<double>(g_qpf.QuadPart);
+        if (m_s == kCpuSoak) t_soakCpuMs += ms;
+        else ms -= t_soakCpuMs - m_soakBefore;
+        CpuMs(m_s, ms);
     }
 
     void CpuMs(CpuSection s, double ms)

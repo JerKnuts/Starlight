@@ -43,6 +43,10 @@ namespace rt
     // True once a device has been created and its descriptor hooks are in place.
     bool DeviceHooksReady();
 
+    // 0.50.3: compatibility diagnostic. Logs which modules own the entries of a D3D12 vtable (other plugins that patched it show up
+    // by name), now and again 20 s and 90 s later, to see what a mod such as Overland hooks and whether it changes after we hook.
+    void AuditVtable(const char* what, void** vtable, std::size_t count);
+
     // 0.1.31: DRED (Device Removed Extended Data). Call EnableDred before the game creates its device; then
     // CheckDeviceRemoved once per frame logs the removal reason, the faulting GPU address with the allocations
     // around it, and where each command list stopped. Returns true once the device is gone.

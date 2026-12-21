@@ -11,6 +11,7 @@ if os.path.isdir(out):
 plug = os.path.join(out, 'SFSE', 'Plugins')
 os.makedirs(plug)
 shutil.copy2(os.path.join(R, r'build\windows\x64\release\Starlight.dll'), plug)
+shutil.copy2(os.path.join(R, r'tools\collect_logs.ps1'), out)
 
 ini = open(os.path.join(R, r'dist\Starlight.ini'), 'rb').read().decode('utf-8-sig')
 nl = '\r\n' if '\r\n' in ini else '\n'
@@ -29,8 +30,8 @@ def setv(key, val):
     pat = re.compile(rf'^{key}=.*$', re.M)
     assert len(pat.findall(ini)) == 1, key
     ini = pat.sub(f'{key}={val}', ini)
-setv('iReflectionQuality', 4)
-setv('iShadowQuality', 4)
+setv('iReflectionQuality', 2)
+setv('iShadowQuality', 2)
 setv('bStartAllOff', 0)
 setv('bSoakMonitor', 1)
 setv('iBenchmarkKey', 122)  # F11 : the benchmark. Owner (2026-12-10): no other keys but F8 and this
@@ -41,7 +42,7 @@ setv('bProfiler', 1)
 setv('bVerboseLog', 0)
 ini = ini.rstrip('\n') + '\n\n[Overlay]\n; Tester build: the overlay window is off.\nbOverlay=0\n'
 head = f"""; ==== TESTER BUILD ({ver}) ====
-; Starts at Ultra quality. Keys: F8 switches every RT effect off and back on, to compare with the game's own look;
+; Starts at Medium quality. Keys: F8 switches every RT effect off and back on, to compare with the game's own look;
 ; Alt+F11 runs the benchmark. Other keys listed below are switched off (set to 0).
 ; Logs: Documents\\My Games\\Starfield\\SFSE\\Logs\\Starlight.log, and the "Starlight Logs" folder next to it
 ; (earlier runs, and the soak monitor's "Soak <time>.log": performance every second, shadow and light pops, hitches).
@@ -72,7 +73,7 @@ readme = f"""Starlight - Starfield Ray Tracing {ver} - tester build
 =====================================================
 
 Ray-traced shadows, reflections, global illumination and lamp lighting for Starfield.
-This build starts at Ultra quality.
+This build starts at Medium quality (the default; High and Ultra are in the menu).
 
 IT HAS ONLY BEEN TESTED ON NVIDIA CARDS. I made it on an NVIDIA RTX 5080 and have never run it on an AMD card, so I do not
 know how it behaves there. I NEED YOUR HELP TESTING IT, whatever card you have: send me your log, run the benchmark if you
@@ -116,6 +117,8 @@ HOW TO TEST
   - stutters, crashes, freezes.
 
 WHAT TO SEND BACK
+- Easiest: right-click collect_logs.ps1 (in this zip) and choose "Run with PowerShell". It puts one zip with the logs on your
+  Desktop, with your Windows user name removed. It sends nothing anywhere.
 - After a benchmark: open Documents\\My Games\\Starfield\\SFSE\\Logs\\Starlight Logs\\, right-click the newest
   "Bench <date time>" folder, choose "Compress to ZIP file" and send that zip. It holds the results, your graphics
   card, CPU, resolution, DLSS and Frame Generation settings, the log, the other mods and tools loaded into the game, and a half-size picture of each step.

@@ -40,6 +40,7 @@
 #include "Soak.h"  // 0.5.205: soak monitor
 #include "Overlay.h"  // 0.5.206: overlay window
 #include "Report.h"  // 0.6.68
+#include "GpuStats.h"  // 0.49.10: clocks and power in the benchmark
 #include <psapi.h>
 #include <chrono>
 
@@ -158,8 +159,24 @@ namespace
     bool g_waterRtPass = true;                     // [RT] bRTWaterReflections
     int g_sunToggleKey = VK_NUMPAD3;  // [RT] iSunToggleKey: live on/off for RT sun shadows (0 = disabled; 0.4.1: was F11)
     bool g_devCopy = false;  // an empty "Starlight.dev" next to the ini: overlay and test keys
+    // 0.48.10: keys count only while the game is in front (Numpad 9 typed elsewhere could switch to Insane).
+    // 0.52.0: vk may carry modifier bits (0x100 Shift, 0x200 Ctrl, 0x400 Alt, from a setting such as "Shift+F8"): then the key counts only
+    // while those modifiers are held too. A plain key ignores modifiers, as before (Ctrl+F8 still reaches the F8 code).
+    inline SHORT KeyState(int vk)
+    {
+        DWORD pid = 0;
+        const HWND front = GetForegroundWindow();
+        if (front) GetWindowThreadProcessId(front, &pid);
+        if (pid != GetCurrentProcessId()) return static_cast<SHORT>(0);
+        if ((vk & 0x700) != 0) {
+            if (((vk & 0x100) && !(GetAsyncKeyState(VK_SHIFT) & 0x8000)) || ((vk & 0x200) && !(GetAsyncKeyState(VK_CONTROL) & 0x8000)) ||
+                ((vk & 0x400) && !(GetAsyncKeyState(VK_MENU) & 0x8000)))
+                return static_cast<SHORT>(0);
+        }
+        return GetAsyncKeyState(vk & 0xFF);
+    }
     // 0.46.7 (owner): the release has only F8, Alt+F11, Numpad 1-5 and Numpad . : Ctrl / Alt combinations count only with Starlight.dev
-    inline bool DevMod(int vk) { return g_devCopy && (GetAsyncKeyState(vk) & 0x8000) != 0; }
+    inline bool DevMod(int vk) { return g_devCopy && (KeyState(vk) & 0x8000) != 0; }
     int g_reflectDebugKey = VK_NUMPAD0;  // [Debug] iReflectionDebugKey: 0.2.25 R2 debug views (0 = disabled; 0.4.1: was F2)
     int g_probeKey = VK_DECIMAL;  // [Debug] iProbeKey: log what rays through the screen centre hit (0 = disabled; 0.4.1: was F8)
     std::atomic<bool> g_hideGlassProbe{ true };  // [RT] bHideGameGlassReflections: 0.2.39 (G2), toggled live with iGlassReflectionKey
@@ -175,6 +192,9 @@ namespace
     std::atomic<bool> g_skipThickGlassLayer{ true };  // [RT] bHideThickGlassLayer: 0.2.48, toggled with iThickGlassLayerKey
     int g_thickGlassKey = VK_NUMPAD6;                 // [RT] iThickGlassLayerKey
     int g_glassSeparateKey = VK_NUMPAD7;
+    // 0.48.15 (audit S11): [Debug] bHitNoGameBuffers=1 - the sun, reflection, GI, glass and lamp passes read no game
+    // textures or vertex buffers at ray hits (no alpha cutouts, flat grey hits), to test whether a crash comes from them.
+    bool g_hitNoGameBuffers = false;
     bool g_verboseLog = false;  // 0.5.156: [Debug] bVerboseLog: the R1/G1/cube binding surveys (thousands of log lines)
     bool g_onScreenMessages = true;                   // [RT] bOnScreenMessages: 0.3.1 hotkeys show what they switched on the HUD
     int g_rtLampKey = VK_NUMPAD2;                     // [RT] iRTLampKey: 0.4.0 RT lamps on / off (game lamps)
@@ -345,7 +365,7 @@ namespace
                 std::filesystem::path(path).string());
             framesLeft = -1;
         }
-        const bool down = (GetAsyncKeyState(g_pixCaptureKey) & 0x8000) != 0;
+        const bool down = (KeyState(g_pixCaptureKey) & 0x8000) != 0;
         if (down && !keyWasDown && framesLeft < 0) {
             path = NewCapturePath();
             params = {};
@@ -365,7 +385,7 @@ namespace
     rt::BlasSettings        g_baseBlas;
     rt::SunShadowSettings   g_baseSun;
     rt::ReflectionSettings  g_baseRefl;
-    int                     g_iniReflQuality = 4, g_iniShadowQuality = 4;  // 0.5.157: Ultra default
+    int                     g_iniReflQuality = 2, g_iniShadowQuality = 2;  // 0.53.4: Medium default (0.5.157 to 0.53.3: Ultra)
     int                     g_appliedRefl = -2, g_appliedShadow = -2;
     float                   g_iniMinAngle = -1.0f;  // 0.5.100: [RT] fTlasMinScreenSize (-1 = from the quality level)
 
@@ -870,6 +890,34 @@ namespace
             amountValue = osf.reflectionAmount;
             refractionValue = osf.glassRefraction ? 1 : 0;  // 0.44.0
             for (int i = 0; i < kMeCount; ++i) effectValue[i] = osf.effect[i];
+            // 0.53.0: every key from the OSF menu (rt::osf::kKeyNames order). A key left at the menu's default keeps the ini value, so an ini
+            // edit still works; a key changed in the menu wins. 0xFF = cleared = no key.
+            struct KeyMap { int* var; int menuDefault; };  // var null = the overlay key
+            static const KeyMap kMap[rt::osf::kKeyCount] = {
+                { &g_masterKey, VK_F8 }, { nullptr, VK_F7 }, { &g_benchKey, VK_F11 }, { &g_giKey, VK_NUMPAD1 }, { &g_rtLampKey, VK_NUMPAD2 },
+                { &g_sunToggleKey, VK_NUMPAD3 }, { &g_thinGlassKey, VK_NUMPAD4 }, { &g_localLightKey, VK_NUMPAD5 }, { &g_thickGlassKey, VK_NUMPAD6 },
+                { &g_glassSeparateKey, VK_NUMPAD7 }, { &g_glassReflKey, VK_NUMPAD8 }, { &g_sharpGlassKey, VK_NUMPAD9 },
+                { &g_reflectDebugKey, VK_NUMPAD0 }, { &g_probeKey, VK_DECIMAL }, { &g_pixCaptureKey, 0 }, { &g_litTestKey, 0 }, { &g_skipCycleKey, 0 } };
+            static int iniKey[rt::osf::kKeyCount];
+            static int lastKey[rt::osf::kKeyCount];
+            static bool keysInit = false;
+            if (!keysInit) {  // the globals still hold the ini values the first time we get here
+                keysInit = true;
+                for (int i = 0; i < rt::osf::kKeyCount; ++i) { iniKey[i] = kMap[i].var ? *kMap[i].var : g_overlaySettings.key; lastKey[i] = -2; }
+            }
+            bool changedKeys = false;
+            for (int i = 0; i < rt::osf::kKeyCount; ++i) {
+                const int menu = osf.key[i];
+                if (menu < 0) continue;  // not delivered
+                const int use = menu != kMap[i].menuDefault ? menu : iniKey[i];
+                if (kMap[i].var) *kMap[i].var = use; else rt::overlay::SetKey(use);
+                if (use != lastKey[i]) { lastKey[i] = use; changedKeys = true; }
+            }
+            if (changedKeys) {
+                std::string list;
+                for (int i = 0; i < rt::osf::kKeyCount; ++i) if (lastKey[i] != iniKey[i] && lastKey[i] != -2) list += std::format(" {}={:#x}", rt::osf::kKeyNames[i], lastKey[i]);
+                REX::INFO("Starlight: [keys] from OSF Settings, changed from the ini:{}", list.empty() ? " none" : list);
+            }
         } else {
             source = "Gameplay Options";
             RE::TESGlobal* rtOpt = g_optRt.load();
@@ -992,11 +1040,75 @@ namespace
             g_menuRtRequest = on;
         }
     }
+    std::string Plain(const wchar_t* w)
+    {
+        std::string o;
+        for (; w && *w; ++w) o.push_back(*w < 128 ? static_cast<char>(*w) : '?');
+        return o;
+    }
+
+    // 0.51.0: a key setting can be a name ("F9", "Numpad3", "Insert", "A", "None") or a Windows virtual-key number (120, 0x78).
+    // 0, "None" and "Off" mean no key. An unreadable value keeps the default and is logged.
+    int ReadKey(const wchar_t* section, const wchar_t* name, int def, const std::wstring& ini)
+    {
+        wchar_t buf[64]{};
+        GetPrivateProfileStringW(section, name, L"", buf, 64, ini.c_str());
+        std::wstring v(buf);
+        while (!v.empty() && iswspace(v.back())) v.pop_back();
+        while (!v.empty() && iswspace(v.front())) v.erase(v.begin());
+        const auto semi = v.find(L';');
+        if (semi != std::wstring::npos) { v.erase(semi); while (!v.empty() && iswspace(v.back())) v.pop_back(); }
+        if (v.empty()) return def;
+        std::wstring k;
+        for (wchar_t c : v) if (c != L' ' && c != L'_' && c != L'-') k.push_back(static_cast<wchar_t>(towlower(c)));
+        // 0.52.0: modifiers, "Shift+F8", "Ctrl+Alt+F9": bits 0x100 Shift, 0x200 Ctrl, 0x400 Alt above the key code.
+        int mods = 0;
+        for (bool again = true; again;) {
+            again = false;
+            for (const auto& [pre, bit] : { std::pair<const wchar_t*, int>{ L"shift+", 0x100 }, { L"ctrl+", 0x200 }, { L"control+", 0x200 }, { L"alt+", 0x400 } }) {
+                const std::size_t n = wcslen(pre);
+                if (k.size() > n && k.compare(0, n, pre) == 0) { mods |= bit; k.erase(0, n); again = true; }
+            }
+        }
+        const auto fin = [&](int c) { return c ? (c | mods) : 0; };
+        if (k.size() == 1 && k[0] == L'0') return 0;
+        if (k.size() > 1 || !iswdigit(k[0])) {
+            wchar_t* endp = nullptr;
+            const long num = wcstol(k.c_str(), &endp, 0);
+            if (endp && endp != k.c_str() && *endp == 0) return fin(static_cast<int>(num));
+        }
+        if (k == L"none" || k == L"off" || k == L"no" || k == L"disabled") return 0;
+        if (k.size() == 1 && ((k[0] >= L'a' && k[0] <= L'z') || (k[0] >= L'0' && k[0] <= L'9'))) return fin(static_cast<int>(towupper(k[0])));
+        if ((k[0] == L'f') && k.size() <= 3) {
+            const int n = _wtoi(k.c_str() + 1);
+            if (n >= 1 && n <= 24) return fin(VK_F1 + n - 1);
+        }
+        std::wstring np = k;
+        if (np.rfind(L"numpad", 0) == 0) np = np.substr(6); else if (np.rfind(L"num", 0) == 0) np = np.substr(3); else np.clear();
+        if (np.size() == 1 && np[0] >= L'0' && np[0] <= L'9') return fin(VK_NUMPAD0 + (np[0] - L'0'));
+        static const std::pair<const wchar_t*, int> names[] = {
+            { L"multiply", VK_MULTIPLY }, { L"add", VK_ADD }, { L"plus", VK_ADD }, { L"subtract", VK_SUBTRACT }, { L"minus", VK_SUBTRACT },
+            { L"decimal", VK_DECIMAL }, { L"period", VK_DECIMAL }, { L"divide", VK_DIVIDE },
+            { L"insert", VK_INSERT }, { L"ins", VK_INSERT }, { L"delete", VK_DELETE }, { L"del", VK_DELETE }, { L"home", VK_HOME }, { L"end", VK_END },
+            { L"pageup", VK_PRIOR }, { L"pgup", VK_PRIOR }, { L"pagedown", VK_NEXT }, { L"pgdn", VK_NEXT },
+            { L"up", VK_UP }, { L"down", VK_DOWN }, { L"left", VK_LEFT }, { L"right", VK_RIGHT },
+            { L"tab", VK_TAB }, { L"space", VK_SPACE }, { L"backspace", VK_BACK }, { L"enter", VK_RETURN }, { L"return", VK_RETURN },
+            { L"escape", VK_ESCAPE }, { L"esc", VK_ESCAPE }, { L"pause", VK_PAUSE }, { L"scrolllock", VK_SCROLL }, { L"capslock", VK_CAPITAL },
+            { L"printscreen", VK_SNAPSHOT }, { L"numlock", VK_NUMLOCK },
+            { L"semicolon", VK_OEM_1 }, { L"equals", VK_OEM_PLUS }, { L"comma", VK_OEM_COMMA }, { L"dash", VK_OEM_MINUS },
+            { L"slash", VK_OEM_2 }, { L"tilde", VK_OEM_3 }, { L"grave", VK_OEM_3 }, { L"backtick", VK_OEM_3 },
+            { L"openbracket", VK_OEM_4 }, { L"backslash", VK_OEM_5 }, { L"closebracket", VK_OEM_6 }, { L"quote", VK_OEM_7 },
+        };
+        for (const auto& [nm, code] : names) if (k == nm) return fin(code);
+        REX::WARN("Starlight: [keys] {} = '{}' is not a key name or number; keeping the default ({})", Plain(name), Plain(v.c_str()), def);
+        return def;
+    }
+
     void LoadSettingsAndTools()
     {
         const auto ini = (PluginDirectory() / L"Starlight.ini").wstring();
         const bool pix = GetPrivateProfileIntW(L"Debug", L"bLoadPixGpuCapturer", 0, ini.c_str()) != 0;
-        g_pixCaptureKey = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iPixCaptureKey", 0, ini.c_str()));
+        g_pixCaptureKey = ReadKey(L"Debug", L"iPixCaptureKey", 0, ini);
         g_maskTestMode = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iMaskTest", 0, ini.c_str()));
         g_maskTestCell = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iMaskTestCell", 64, ini.c_str()));
         REX::INFO("Starlight: settings bLoadPixGpuCapturer={} iPixCaptureKey={:#x} iMaskTest={} iMaskTestCell={}",
@@ -1008,6 +1120,7 @@ namespace
         rt::BlasSettings blas;
         blas.enabled = GetPrivateProfileIntW(L"RT", L"bEnableBLAS", 1, ini.c_str()) != 0;
         blas.buildsPerFrame = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iBlasBuildsPerFrame", 128, ini.c_str()));
+        blas.buildsAfterLoad = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iBlasBuildsAfterLoad", 0, ini.c_str()));  // 0.49.2
         blas.skinGuard = GetPrivateProfileIntW(L"RT", L"bCharacterShadowGuard", 1, ini.c_str()) != 0;  // 0.5.215
         blas.holdScene = GetPrivateProfileIntW(L"RT", L"bHoldSceneChanges", 1, ini.c_str()) != 0;  // 0.5.216
         g_dropLeftovers = GetPrivateProfileIntW(L"RT", L"bDropLeftoversIndoors", 1, ini.c_str()) != 0;  // 0.37.20
@@ -1021,8 +1134,8 @@ namespace
         blas.skinRadius = static_cast<float>(GetPrivateProfileIntW(L"RT", L"iSkinnedRadius", 20, ini.c_str()));
         blas.skinSlots = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iSkinnedMax", 32, ini.c_str()));
         // 0.2.34: quality levels. -1 = custom (the individual settings below), 0 off, 1 low, 2 medium, 3 high, 4 ultra, 5 insane (0.6.87).
-        const int reflQuality = (std::clamp)(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iReflectionQuality", 4, ini.c_str())), -1, 5);
-        const int shadowQuality = (std::clamp)(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iShadowQuality", 4, ini.c_str())), -1, 5);
+        const int reflQuality = (std::clamp)(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iReflectionQuality", 2, ini.c_str())), -1, 5);
+        const int shadowQuality = (std::clamp)(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iShadowQuality", 2, ini.c_str())), -1, 5);
         blas.tlasMaxExtent = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iTlasMaxInstanceSize", 1000, ini.c_str()));
         {  // 0.5.100: -1 = follow the quality level; 0 = off
             wchar_t buf[32]{};
@@ -1032,17 +1145,17 @@ namespace
         }
         {  // 0.5.106: after-load timing
             wchar_t a[32]{}, b[32]{};
-            GetPrivateProfileStringW(L"RT", L"fRtSettleSeconds", L"1", a, 32, ini.c_str());
-            GetPrivateProfileStringW(L"RT", L"fRtFadeSeconds", L"0.5", b, 32, ini.c_str());
+            GetPrivateProfileStringW(L"RT", L"fRtSettleSeconds", L"0", a, 32, ini.c_str());
+            GetPrivateProfileStringW(L"RT", L"fRtFadeSeconds", L"1", b, 32, ini.c_str());
             rt::SetLoadTiming(static_cast<float>(_wtof(a)), static_cast<float>(_wtof(b)));
-            rt::SetFastReturn(GetPrivateProfileIntW(L"RT", L"bRtFastReturn", 1, ini.c_str()) != 0);  // 0.42.0
+            rt::SetFastReturn(GetPrivateProfileIntW(L"RT", L"bRtFastReturn", 1, ini.c_str()) != 0);  // 0.42.0; 0.48.7: off (load hangs); 0.49.6: on again (owner)
             REX::INFO("Starlight: after a load: wait {} s once the scene is ready, then fade in over {} s", static_cast<float>(_wtof(a)), static_cast<float>(_wtof(b)));
         }
         blas.alphaTest = GetPrivateProfileIntW(L"RT", L"bAlphaTest", 1, ini.c_str()) != 0;
         blas.glassSeparate = GetPrivateProfileIntW(L"RT", L"bGlassSeparate", 1, ini.c_str()) != 0;  // 0.2.44
-        g_glassSeparateKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGlassSeparateKey", VK_NUMPAD7, ini.c_str()));
+        g_glassSeparateKey = ReadKey(L"RT", L"iGlassSeparateKey", VK_NUMPAD7, ini);
         g_skipThickGlassLayer = GetPrivateProfileIntW(L"RT", L"bHideThickGlassLayer", 1, ini.c_str()) != 0;  // 0.2.48
-        g_thickGlassKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iThickGlassLayerKey", VK_NUMPAD6, ini.c_str()));
+        g_thickGlassKey = ReadKey(L"RT", L"iThickGlassLayerKey", VK_NUMPAD6, ini);
         g_replaceGameSunShadows = static_cast<int>(GetPrivateProfileIntW(L"RT", L"bReplaceGameSunShadows", 2, ini.c_str()));
         const UINT sunMaps = GetPrivateProfileIntW(L"RT", L"bIndoorGameSunMaps", 1, ini.c_str());
         g_indoorSunMaps = sunMaps != 0;  // 0.6.153
@@ -1076,22 +1189,24 @@ namespace
         }
         g_hideGlassProbe = GetPrivateProfileIntW(L"RT", L"bHideGameGlassReflections", 1, ini.c_str()) != 0;  // 0.2.39 (G2)
         g_hideGameCubemaps = GetPrivateProfileIntW(L"RT", L"bHideGameCubemaps", 1, ini.c_str()) != 0;  // 0.5.130
-        g_glassReflKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGlassReflectionKey", VK_NUMPAD8, ini.c_str()));
+        g_glassReflKey = ReadKey(L"RT", L"iGlassReflectionKey", VK_NUMPAD8, ini);
         g_sharpGlass = GetPrivateProfileIntW(L"RT", L"bSharpGlass", 1, ini.c_str()) != 0;  // 0.2.42
-        g_sharpGlassKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iSharpGlassKey", VK_NUMPAD9, ini.c_str()));
+        g_sharpGlassKey = ReadKey(L"RT", L"iSharpGlassKey", VK_NUMPAD9, ini);
         REX::INFO("Starlight: settings bHideGameGlassReflections={} iGlassReflectionKey={:#x} bSharpGlass={} iSharpGlassKey={:#x}",
             g_hideGlassProbe.load(), g_glassReflKey, g_sharpGlass.load(), g_sharpGlassKey);
-        g_litTestKey = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iLitTestKey", 0, ini.c_str()));
-        g_skipCycleKey = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iSkipPassKey", 0, ini.c_str()));
+        g_litTestKey = ReadKey(L"Debug", L"iLitTestKey", 0, ini);
+        g_skipCycleKey = ReadKey(L"Debug", L"iSkipPassKey", 0, ini);
         rt::EnableDred(GetPrivateProfileIntW(L"Debug", L"bDred", 1, ini.c_str()) != 0);
         rt::timer::SetEnabled(GetPrivateProfileIntW(L"Debug", L"bProfiler", 1, ini.c_str()) != 0);
         REX::INFO("Starlight: settings bSoftShadows={} iSunShadowRays={} fSunAngularRadiusDeg={} iSoftShadowMaxBlur={}",
             sun.soft, sun.rays, sun.sunRadiusDeg, sun.maxBlurPx);
         g_baseSun = sun;
-        g_sunToggleKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iSunToggleKey", VK_NUMPAD3, ini.c_str()));
-        g_probeKey = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iProbeKey", VK_DECIMAL, ini.c_str()));
+        g_sunToggleKey = ReadKey(L"RT", L"iSunToggleKey", VK_NUMPAD3, ini);
+        g_probeKey = ReadKey(L"Debug", L"iProbeKey", VK_DECIMAL, ini);
         g_resetOnLoad = GetPrivateProfileIntW(L"RT", L"bResetOnLoad", 1, ini.c_str()) != 0;  // 0.6.65
         g_verboseLog = GetPrivateProfileIntW(L"Debug", L"bVerboseLog", 0, ini.c_str()) != 0;  // 0.5.156
+        g_hitNoGameBuffers = GetPrivateProfileIntW(L"Debug", L"bHitNoGameBuffers", 0, ini.c_str()) != 0;  // 0.48.15
+        if (g_hitNoGameBuffers) REX::WARN("Starlight: bHitNoGameBuffers=1: ray hits read no game textures or vertex buffers (test setting)");
         {
             // 0.5.205: soak monitor ([Soak] section): a second log for long test runs, read by tools\soak_report.py
             rt::soak::Settings soak;
@@ -1121,7 +1236,7 @@ namespace
             // copies don't have it, so no ini setting brings the overlay back for users.
             g_devCopy = GetFileAttributesW((ini.substr(0, ini.find_last_of(L"\\/") + 1) + L"Starlight.dev").c_str()) != INVALID_FILE_ATTRIBUTES;
             o.enabled = g_devCopy && GetPrivateProfileIntW(L"Overlay", L"bOverlay", 1, ini.c_str()) != 0;
-            o.key = static_cast<int>(GetPrivateProfileIntW(L"Overlay", L"iOverlayKey", VK_F7, ini.c_str()));
+            o.key = ReadKey(L"Overlay", L"iOverlayKey", VK_F7, ini);
             o.startVisible = GetPrivateProfileIntW(L"Overlay", L"bOverlayStartVisible", 1, ini.c_str()) != 0;
             o.hideWhenGameInactive = GetPrivateProfileIntW(L"Overlay", L"bOverlayHideWhenGameInactive", 1, ini.c_str()) != 0;
             wchar_t obuf[32]{};
@@ -1135,7 +1250,7 @@ namespace
             REX::INFO("Starlight: settings [Overlay] bOverlay={} iOverlayKey={:#x} bOverlayStartVisible={} fOverlayOpacity={:.2f}",
                 o.enabled, o.key, o.startVisible, o.opacity);
         }
-        g_reflectDebugKey = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iReflectionDebugKey", VK_NUMPAD0, ini.c_str()));
+        g_reflectDebugKey = ReadKey(L"Debug", L"iReflectionDebugKey", VK_NUMPAD0, ini);
         {
             rt::ReflectionSettings refl;
             wchar_t buf[32]{};
@@ -1193,12 +1308,12 @@ namespace
             refl.thinGlassBlurPx = static_cast<float>(_wtof(buf));
             GetPrivateProfileStringW(L"RT", L"fThinGlassStrength", L"1.0", buf, 32, ini.c_str());  // 0.5.81: default 3 -> 1.5; 0.5.114: 1.0 (tester: too strong)
             refl.thinGlassStrength = static_cast<float>(_wtof(buf));
-            g_thinGlassKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iThinGlassKey", VK_NUMPAD4, ini.c_str()));
+            g_thinGlassKey = ReadKey(L"RT", L"iThinGlassKey", VK_NUMPAD4, ini);
             refl.localLights = GetPrivateProfileIntW(L"RT", L"bReflectionLocalLights", 1, ini.c_str()) != 0;  // 0.2.58
             GetPrivateProfileStringW(L"RT", L"fReflectionLocalLightScale", L"0.5", buf, 32, ini.c_str());  // 0.5.194: default 0.5 (0.5.193 had 0.25)
             refl.localLightScale = static_cast<float>(_wtof(buf));
             refl.localShadowRays = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iReflectionLocalShadowRays", 4, ini.c_str()));
-            g_localLightKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iLocalLightKey", VK_NUMPAD5, ini.c_str()));
+            g_localLightKey = ReadKey(L"RT", L"iLocalLightKey", VK_NUMPAD5, ini);
             // 0.3.0: RT diffuse GI
             refl.giMode = (std::clamp)(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGI", 1, ini.c_str())), 0, 2);
             GetPrivateProfileStringW(L"RT", L"fGIStrength", L"0.85", buf, 32, ini.c_str());
@@ -1215,7 +1330,7 @@ namespace
             refl.giRadius = static_cast<float>(_wtof(buf));
             refl.giTraceScale = (std::clamp)(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGITraceScale", 2, ini.c_str())), 1, 4);  // 0.5.92: 4 allowed
             refl.giRays = (std::clamp)(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGIRays", 1, ini.c_str())), 1, 8);  // 0.4.8
-            g_giKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGIKey", VK_NUMPAD1, ini.c_str()));
+            g_giKey = ReadKey(L"RT", L"iGIKey", VK_NUMPAD1, ini);
             refl.giSkyLight = GetPrivateProfileIntW(L"RT", L"bGISkyLight", 1, ini.c_str()) != 0;  // 0.6.1
             rt::SetFillLamps(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGameFillLamps", 0, ini.c_str())));  // 0.6.101; 0.6.130: default 0
             refl.giLightCache = GetPrivateProfileIntW(L"RT", L"bGILightCache", 1, ini.c_str()) != 0;  // 0.6.3
@@ -1270,7 +1385,7 @@ namespace
             refl.fireBrightness = static_cast<float>(_wtof(buf));
             refl.rtLampSpatial = GetPrivateProfileIntW(L"RT", L"bRTLampSpatialReuse", 1, ini.c_str()) != 0;  // 0.5.289
             refl.rtAllLampShadows = GetPrivateProfileIntW(L"RT", L"bRTAllLampShadows", 1, ini.c_str()) != 0;  // 0.6.74
-            g_rtLampKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iRTLampKey", VK_NUMPAD2, ini.c_str()));
+            g_rtLampKey = ReadKey(L"RT", L"iRTLampKey", VK_NUMPAD2, ini);
             REX::INFO("Starlight: settings iReflections={} fade {}..{} probe ambient {} sun {} ray length {}", refl.startOn,
                 refl.fadeStart, refl.fadeEnd, refl.probeAmbient, refl.sunIntensity, refl.maxDistance);
             g_baseRefl = refl;
@@ -1278,8 +1393,8 @@ namespace
         g_iniReflQuality = reflQuality;
         g_iniShadowQuality = shadowQuality;
         g_baselineOff = GetPrivateProfileIntW(L"RT", L"bStartAllOff", 0, ini.c_str()) != 0;  // 0.5.28
-        g_masterKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iMasterToggleKey", VK_F8, ini.c_str()));  // 0.5.77
-        g_benchKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iBenchmarkKey", 122, ini.c_str()));  // 0.6.142
+        g_masterKey = ReadKey(L"RT", L"iMasterToggleKey", VK_F8, ini);  // 0.5.77
+        g_benchKey = ReadKey(L"RT", L"iBenchmarkKey", 122, ini);  // 0.6.142
         g_benchPictures = g_devCopy || GetPrivateProfileIntW(L"RT", L"iBenchmarkPictures", 0, ini.c_str()) != 0;  // 0.44.8
         ApplyQuality(reflQuality, shadowQuality, "ini");
         REX::INFO("Starlight: settings iSunShadows={} iSunRayLength={} bias {} + {}/unit, iTlasMaxInstanceSize={}, bAlphaTest={}",
@@ -2240,6 +2355,14 @@ namespace
                 if (rt::LookupGpuTableAny(h, 3, c3) && c3.cbv && c3.sizeBytes == 65536 && rt::LookupGpuTableAny(h, 0, c0) &&
                     !c0.cbv && c0.resource && c0.stride == 48 && rt::LookupGpuTableAny(h, 15, u) && u.uav && u.texture &&
                     u.texWidth >= 640) {
+                    // 0.49.8: entry 0 can still hold our own emptied lamp ranges (written below) if the game binds the
+                    // table again without filling it. That is not the game's data: keep the copy we already have.
+                    if (rt::IsLightCopySlot(c0.resource)) {
+                        static std::atomic<std::uint64_t> own{ 0 };
+                        const std::uint64_t n = own.fetch_add(1) + 1;
+                        if ((n & (n - 1)) == 0) REX::INFO("Starlight: [lamps] lamp table still holds our own entry: capture skipped ({} so far)", n);
+                        return;
+                    }
                     const bool prev = t_injecting;
                     t_injecting = true;
                     bool switchOff = false;
@@ -2457,6 +2580,8 @@ namespace
         if (list4) list4->Release();
         REX::INFO("Starlight: command list vtable {:p} in {} (List4 on same vtable: {})",
             static_cast<void*>(vtable), ModuleNameOf(vtable[0]), hasList4);
+
+        rt::AuditVtable("command list", vtable, 100);  // 0.50.3
 
         struct Hook { std::size_t index; void* fn; bool needsList4; };
         const std::array<Hook, 20> hooks{ {
@@ -2829,7 +2954,8 @@ namespace
                 return c;
             }
         }
-        const D3D12_GPU_DESCRIPTOR_HANDLE cached{ g_sceneTable.load() };
+        D3D12_GPU_DESCRIPTOR_HANDLE cached{ g_sceneTable.load() };
+        if (cached.ptr && !SceneTableValid(cached)) cached.ptr = 0;  // 0.48.12 (audit S5): the heap slot may hold something else now
         static std::atomic<std::uint64_t> fallbacks{ 0 };
         const auto n = fallbacks.fetch_add(1);
         if (n < 3 || n % 3600 == 0) {
@@ -2919,6 +3045,7 @@ namespace
             bool brief = false;         // 0.46.0: short step (picture + quick fps): nothing is rebuilt, only the look changes
             bool devOnly = false;       // 0.47.0: a performance test, development copy only
             bool farEveryFrame = false; // 0.48.2: far character copies updated every frame (as before 0.48.0)
+            unsigned old = 0;           // 0.50.0: rt::kOld* paths run as before their change
         };
         constexpr Step kSteps[] = {
             { "Ray tracing on", "everything on (Ultra, Default reflections)" },
@@ -2975,6 +3102,11 @@ namespace
         bool          g_rrWas = false, g_probeWas = false, g_sharpWas = false, g_skipWas = false;
         bool          g_effects[kMeCount]{};
         std::vector<std::string> g_rows;
+        std::vector<double>      g_frameMs;  // 0.49.0 (P44): every frame time of the step being measured
+        // 0.49.10: the graphics card's state over the step being measured, sampled twice a second
+        struct CardStats { double core = 0, mem = 0, watts = 0, load = 0; unsigned lowCore = 0, temp = 0, n = 0; };
+        CardStats     g_card;
+        std::uint64_t g_cardAt = 0;
         std::filesystem::path    g_dir;
         std::FILE*    g_csv = nullptr;
         int           g_pictures = 0, g_width = 0, g_height = 0;
@@ -3177,6 +3309,7 @@ namespace
             if (kSteps[g_step].allOff) UndoAllOff();
             g_step = -1;
             rt::SetFarCharacterSkip(true);  // 0.48.2
+            rt::SetTestOld(0);              // 0.50.0
             g_quietMessages = false;
             for (int e = 0; e < kMeCount; ++e) g_menuEffectOn[e] = g_effects[e];
             for (int e = 0; e < kMeCount; ++e)
@@ -3207,6 +3340,7 @@ namespace
             rt::SetGlassRefraction(s.noRefraction ? 0 : (g_refractionIni > 0 ? g_refractionIni : 1));  // 0.44.2: on, except in its own step
             if (s.off >= 0) SetMenuEffect(s.off, false);
             rt::SetFarCharacterSkip(!s.farEveryFrame);  // 0.48.2
+            rt::SetTestOld(s.old);                      // 0.50.0
             if (s.allOff) {
                 g_probeWas = g_hideGlassProbe.load();
                 g_sharpWas = g_sharpGlass.load();
@@ -3264,7 +3398,8 @@ namespace
                 g_csv = _wfopen((g_dir / L"results.csv").c_str(), L"w");
                 if (g_csv)
                     std::fprintf(g_csv, "step,setting,picture,fps,frame ms,worst frame ms,RT ms,bounce ms,reflections ms,lamps ms,sun ms,glass ms,scene ms,"
-                                        "video memory MB,place,position\n");
+                                        "video memory MB,place,position,p50 ms,p95 ms,p99 ms,frames,"
+                                        "core MHz,lowest core MHz,memory MHz,watts,GPU temp C,GPU load %%\n");
             }
             REX::INFO("Starlight: [bench] start: quality was {} / {} at \"{}\" {}, {} steps, results in {}", g_refl, g_shadow, place, where,
                 kCount, rt::report::NoUser(g_dir.string()));
@@ -3298,16 +3433,25 @@ namespace
             rt::VramInfo(GetEngineDevice(), used, budget);
             const std::uint64_t mb = used >> 20;
             std::string label = s.label;
-            g_rows.push_back(std::format("{:<44} fps {:5.1f} frame {:6.2f} worst {:6.1f} | RT {:6.2f} = bounce {:5.2f} refl {:5.2f} lamps {:5.2f} sun {:5.2f} glass {:5.2f} scene {:5.2f} | VRAM {} MB",
-                label, 1000.0 / frameMs, frameMs, g_worstMs, total, bounce, refl, lamps, sun, glass, scene, mb));
+            // 0.49.0 (P44): stutter, which the average hides: the frame time 50, 95 and 99 % of frames stay under
+            std::vector<double> sorted = g_frameMs;
+            std::sort(sorted.begin(), sorted.end());
+            const auto percentile = [&](int pc) { return sorted.empty() ? 0.0 : sorted[(sorted.size() - 1) * pc / 100]; };
+            const double p50 = percentile(50), p95 = percentile(95), p99 = percentile(99);
+            g_rows.push_back(std::format("{:<44} fps {:5.1f} frame {:6.2f} worst {:6.1f} | RT {:6.2f} = bounce {:5.2f} refl {:5.2f} lamps {:5.2f} sun {:5.2f} glass {:5.2f} scene {:5.2f} | VRAM {} MB | p50 {:.2f} p95 {:.2f} p99 {:.2f} over {} frames",
+                label, 1000.0 / frameMs, frameMs, g_worstMs, total, bounce, refl, lamps, sun, glass, scene, mb, p50, p95, p99, sorted.size()));
             REX::INFO("Starlight: [bench] {}", g_rows.back());
+            const double samples = g_card.n ? static_cast<double>(g_card.n) : 1.0;  // zeros: not an NVIDIA card
+            REX::INFO("Starlight: [bench]   card: core {:.0f} MHz (lowest {}), memory {:.0f} MHz, {:.0f} W, {} C, load {:.0f}%",
+                g_card.core / samples, g_card.lowCore, g_card.mem / samples, g_card.watts / samples, g_card.temp, g_card.load / samples);
             if (g_csv) {
                 const std::string place = rt::soak::Enabled() ? rt::soak::GetSummary().place : std::string();
                 float cam[3]{};
                 rt::soak::CameraPosition(cam);
-                const std::string line = std::format("{},\"{}\",{},{:.2f},{:.2f},{:.1f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{},\"{}\",{:.0f} {:.0f} {:.0f}\n",
+                const std::string line = std::format("{},\"{}\",{},{:.2f},{:.2f},{:.1f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{},\"{}\",{:.0f} {:.0f} {:.0f},{:.2f},{:.2f},{:.2f},{},{:.0f},{},{:.0f},{:.1f},{},{:.0f}\n",
                     g_rows.size(), label, s.shot, 1000.0 / frameMs, frameMs, g_worstMs, total, bounce, refl, lamps, sun, glass, scene,
-                    mb, place, cam[0], cam[1], cam[2]);
+                    mb, place, cam[0], cam[1], cam[2], p50, p95, p99, sorted.size(),
+                    g_card.core / samples, g_card.lowCore, g_card.mem / samples, g_card.watts / samples, g_card.temp, g_card.load / samples);
                 std::fputs(line.c_str(), g_csv);
                 std::fflush(g_csv);
             }
@@ -3378,12 +3522,28 @@ namespace
                 g_measureFrame = frame;
                 g_lastTick = tick;
                 g_worstMs = 0.0;
+                g_frameMs.clear();
+                g_card = {};
+                g_cardAt = 0;
                 rt::soak::BenchReset();
                 HideHud();
                 return;
             }
-            g_worstMs = (std::max)(g_worstMs, std::chrono::duration<double, std::milli>(tick - g_lastTick).count());
+            g_frameMs.push_back(std::chrono::duration<double, std::milli>(tick - g_lastTick).count());
+            g_worstMs = (std::max)(g_worstMs, g_frameMs.back());
             g_lastTick = tick;
+            if (now - g_cardAt >= 500) {  // 0.49.10
+                g_cardAt = now;
+                if (rt::gpustats::Sample c; rt::gpustats::Read(c)) {
+                    g_card.core += c.coreMHz;
+                    g_card.mem += c.memMHz;
+                    g_card.watts += c.watts;
+                    g_card.load += c.loadPct;
+                    g_card.lowCore = g_card.n ? (std::min)(g_card.lowCore, c.coreMHz) : c.coreMHz;
+                    g_card.temp = (std::max)(g_card.temp, c.tempC);
+                    ++g_card.n;
+                }
+            }
             if (now - g_measureFrom < (kSteps[g_step].brief ? kBriefMeasureMs : kMeasureMs) || frame == g_measureFrame) return;
             Report(now, frame);
             int next = g_step + 1;
@@ -3623,7 +3783,8 @@ namespace
 
         void Tick()
         {
-            if (!rt::soak::Enabled()) return;
+            // 0.48.10 (audit S8): developers only. The automatic start was armed for every player with the soak monitor on.
+            if (!rt::soak::Enabled() || !g_devCopy) return;
             const std::uint64_t now = GetTickCount64();
             const bool blocked = rt::SceneLoading() || rt::SceneSettling() || bench::g_step >= 0 || hunt::g_start != 0;
             const double recent = RecentTotal();
@@ -3634,8 +3795,8 @@ namespace
                 std::thread([] {
                     bool was = false;
                     for (;;) {
-                        const bool down = g_devCopy && (GetAsyncKeyState(VK_F6) & 0x8000) != 0;  // 0.46.7: developers only
-                        if (down && !was) s_tap = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0 ? 2 : 1;
+                        const bool down = g_devCopy && (KeyState(VK_F6) & 0x8000) != 0;  // 0.46.7: developers only
+                        if (down && !was) s_tap = (KeyState(VK_SHIFT) & 0x8000) != 0 ? 2 : 1;
                         was = down;
                         Sleep(10);
                     }
@@ -4254,7 +4415,12 @@ namespace
                     const bool idleBuild = buildState == 3 && rt::GetTlasAddress() != 0;
                     if (!(sameList && fresh) && !idleBuild) {
                         outcome = "skipped: not the TLAS list this frame";
-                        if (g_rtSkipLogs.fetch_add(1) < 40) {
+                        // 0.48.12: the first ten seconds of a session always skip some passes; one line there, so they don't
+                        // use up the 40 lines meant for skips during play. 0.48.14: the same during a loading screen (41 lines in one load)
+                        static const std::uint64_t firstSkipMs = GetTickCount64();
+                        static std::atomic<bool> startSaid{ false };
+                        const bool starting = GetTickCount64() - firstSkipMs < 10000 || rt::SceneSettling();
+                        if (starting ? !startSaid.exchange(true) : g_rtSkipLogs.fetch_add(1) < 40) {
                             const char* build = !buildNow ? "not started yet"
                                               : buildState == 1 ? "still being recorded"
                                               : buildState == 2 ? "recorded GPU work"
@@ -4297,6 +4463,7 @@ namespace
                                 in.alphaParamsCount = static_cast<std::uint32_t>(rec.sizeBytes / 32);
                             }
                         }
+                        if (g_hitNoGameBuffers) in.materialCount = in.vegMaterialCount = in.alphaParamsCount = 0;  // 0.48.15
                         in.contactData = ContactDataFor(list, now);  // 0.5.160
                         DXGI_FORMAT fmt{};
                         rt::LookupRtv(t_state.rtvs[1].ptr, in.target, fmt);
@@ -4552,7 +4719,7 @@ namespace
                 REX::INFO("Starlight: GPU crash watchdog started");
             });
             static bool toggleWasDown = false;  // live RT sun shadow on/off for same-view comparisons
-            const bool toggleDown = g_sunToggleKey && (GetAsyncKeyState(g_sunToggleKey) & 0x8000) != 0;
+            const bool toggleDown = g_sunToggleKey && (KeyState(g_sunToggleKey) & 0x8000) != 0;
             if (toggleDown && !toggleWasDown) {
                 if (DevMod(VK_CONTROL) && DevMod(VK_MENU)) {  // 0.6.5: Ctrl+Alt+Numpad 3 = shadow terminator fix
                     Announce("Lamp shadow terminator fix", rt::ToggleTerminatorFix() ? "on" : "OFF (debug: jagged edges on curved objects)");
@@ -4603,7 +4770,7 @@ namespace
                 static bool featWasDown[8]{};
                 const bool ctrl = DevMod(VK_CONTROL);
                 for (int i = 0; i < 8 && g_devCopy; ++i) {  // 0.6.116: developers only (testers and users can't hit them)
-                    const bool down = (GetAsyncKeyState(kFeat[i].vk) & 0x8000) != 0 && ctrl == kFeat[i].ctrl;
+                    const bool down = (KeyState(kFeat[i].vk) & 0x8000) != 0 && ctrl == kFeat[i].ctrl;
                     if (down && !featWasDown[i] && kFeat[i].bit == 6) {  // 0.6.100: three settings
                         static constexpr const char* kFill[3] = { "all on", "off, spot lamps stay (default)", "all off (test)" };
                         const char* state = kFill[rt::CycleFillLamps()];
@@ -4623,7 +4790,7 @@ namespace
                 }
             }
             static bool masterWasDown = false;  // 0.5.77: F8 = every RT effect off / back on
-            const bool masterDown = g_masterKey && (GetAsyncKeyState(g_masterKey) & 0x8000) != 0;
+            const bool masterDown = g_masterKey && (KeyState(g_masterKey) & 0x8000) != 0;
             const int menuReq = g_menuRtRequest.exchange(-1);  // 0.5.92: Gameplay Options On/Off
             const bool rtIsOff = g_masterOff.load() || g_baselineOff.load();
             // 0.6.66: Ctrl+F8 = wipe the ray-traced scene (0.6.65 used Ctrl+Alt+Numpad ., which Windows takes as Ctrl+Alt+Del)
@@ -4634,7 +4801,7 @@ namespace
             }
             static bool benchWasDown = false;  // 0.6.142
             // 0.46.7 (owner): Alt + the benchmark key (Alt+F11 by default), so a plain F11 stays free for other mods
-            const bool benchDown = g_benchKey && (GetAsyncKeyState(g_benchKey) & 0x8000) != 0 && (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+            const bool benchDown = g_benchKey && (KeyState(g_benchKey) & 0x8000) != 0 && (KeyState(VK_MENU) & 0x8000) != 0;
             if (benchDown && !benchWasDown) { hunt::Stop("stopped"); bench::Toggle(); }
             benchWasDown = benchDown;
             // F8 during a benchmark would spoil it: it cancels the run instead.
@@ -4683,7 +4850,7 @@ namespace
             }
             masterWasDown = masterDown;
             static bool probeWasDown = false;  // debug probe: what do rays through the screen centre hit?
-            const bool probeDown = g_probeKey && (GetAsyncKeyState(g_probeKey) & 0x8000) != 0;
+            const bool probeDown = g_probeKey && (KeyState(g_probeKey) & 0x8000) != 0;
             if (probeDown && !probeWasDown && DevMod(VK_MENU)) {  // 0.5.185: Alt+Numpad . = mark
                 rt::MarkCharacterEvents();
                 LogWhere();            // 0.6.68
@@ -4720,7 +4887,7 @@ namespace
             hunt::Tick();
             slowtest::Tick();  // 0.33.0
             static bool reflWasDown = false;  // 0.2.25: R2 reflection debug views
-            const bool reflDown = g_reflectDebugKey && (GetAsyncKeyState(g_reflectDebugKey) & 0x8000) != 0;
+            const bool reflDown = g_reflectDebugKey && (KeyState(g_reflectDebugKey) & 0x8000) != 0;
             if (reflDown && !reflWasDown) {
                 if (kCtrl && !kAlt) {  // 0.5.13: Ctrl+Numpad 0 = Ray Reconstruction on/off
                     Announce("DLSS Ray Reconstruction", rt::ToggleRrPaused() ? "off (plain DLSS)" : "on");
@@ -4730,11 +4897,11 @@ namespace
             }
             reflWasDown = reflDown;
             static bool huntWasDown = false;  // 0.26.0: Alt+Numpad 8 = the slow-frame test
-            const bool huntDown = g_glassReflKey && (GetAsyncKeyState(g_glassReflKey) & 0x8000) != 0;
+            const bool huntDown = g_glassReflKey && (KeyState(g_glassReflKey) & 0x8000) != 0;
             if (huntDown && !huntWasDown && kAlt && !kCtrl && g_devCopy) hunt::Toggle();
             huntWasDown = huntDown;
             static bool sharpWasDown = false;  // 0.5.271: Alt+Numpad 9 = diagnostics (0.6.10: the only use of this key)
-            const bool sharpDown = g_sharpGlassKey && (GetAsyncKeyState(g_sharpGlassKey) & 0x8000) != 0;
+            const bool sharpDown = g_sharpGlassKey && (KeyState(g_sharpGlassKey) & 0x8000) != 0;
             if (sharpDown && !sharpWasDown && kAlt && !kCtrl) {
                 Announce("Objects attached to characters (weapons, robot parts, shots) in RT",
                          rt::ToggleSceneLeaveOut(2u) ? "LEFT OUT (debug)" : "in");
@@ -4742,7 +4909,7 @@ namespace
             if (sharpDown && !sharpWasDown && !kCtrl && !kAlt) HotQuality();  // 0.46.7: Numpad 9 = Ray Tracing Quality
             sharpWasDown = sharpDown;
             static bool thickWasDown = false;  // 0.5.271: Alt+Numpad 6 = diagnostics (0.6.10: the only use of this key)
-            const bool thickDown = g_thickGlassKey && (GetAsyncKeyState(g_thickGlassKey) & 0x8000) != 0;
+            const bool thickDown = g_thickGlassKey && (KeyState(g_thickGlassKey) & 0x8000) != 0;
             if (thickDown && !thickWasDown && kAlt && !kCtrl) {
                 Announce("Characters in RT", rt::ToggleSceneLeaveOut(1u) ? "LEFT OUT (debug)" : "in");
             }
@@ -4759,7 +4926,7 @@ namespace
             if (thickDown && !thickWasDown && !kCtrl && !kAlt) HotEffect(kMeWater);  // 0.46.7: Numpad 6 = Water Reflections
             thickWasDown = thickDown;
             static bool lampWasDown = false;  // 0.4.0: RT lamps on / off
-            const bool lampDown = g_rtLampKey && (GetAsyncKeyState(g_rtLampKey) & 0x8000) != 0;
+            const bool lampDown = g_rtLampKey && (KeyState(g_rtLampKey) & 0x8000) != 0;
             if (lampDown && !lampWasDown) {
                 if (kCtrl && kAlt) {  // 0.5.286: Ctrl+Alt+Numpad 2 = sampled lamp shadows
                     Announce("Shadows for the other lamps (sampled)", rt::ToggleLampSampling() ? "on" : "OFF (debug: the old way, more full shadow rays, no sampling)");
@@ -4774,7 +4941,7 @@ namespace
             }
             lampWasDown = lampDown;
             static bool giWasDown = false;  // 0.3.0: RT GI on -> debug -> off
-            const bool giDown = g_giKey && (GetAsyncKeyState(g_giKey) & 0x8000) != 0;
+            const bool giDown = g_giKey && (KeyState(g_giKey) & 0x8000) != 0;
             if (giDown && !giWasDown) {
                 if (kCtrl && !kAlt) {  // 0.6.13: Ctrl+Numpad 1 = ReSTIR GI
                     Announce("GI sample reuse (ReSTIR GI)", rt::ToggleGiRestir() ? "on (short history: GI reacts faster)" : "OFF (debug: each GI cell uses only its own rays, long history)");
@@ -4789,7 +4956,7 @@ namespace
             }
             giWasDown = giDown;
             static bool lightWasDown = false;  // 0.6.43: Numpad 5 = Ray Reconstruction, Ctrl = GI debug view
-            const bool lightDown = g_localLightKey && (GetAsyncKeyState(g_localLightKey) & 0x8000) != 0;
+            const bool lightDown = g_localLightKey && (KeyState(g_localLightKey) & 0x8000) != 0;
             if (lightDown && !lightWasDown && kCtrl && kAlt) {  // 0.6.8: Ctrl+Alt+Numpad 5 = cache learns off screen
                 Announce("GI light cache, off-screen learning", rt::ToggleCacheOffscreen() ? "on" : "OFF (debug: the cache only learns from what is on screen)");
             } else if (lightDown && !lightWasDown && kCtrl) {  // 0.6.43: GI debug view (was the middle step of Numpad 1)
@@ -4805,7 +4972,7 @@ namespace
             }
             lightWasDown = lightDown;
             static bool sepWasDown = false;  // 0.6.11: Numpad 7 is only Ctrl+Alt = screens and signs as lights
-            const bool sepDown = g_glassSeparateKey && (GetAsyncKeyState(g_glassSeparateKey) & 0x8000) != 0;
+            const bool sepDown = g_glassSeparateKey && (KeyState(g_glassSeparateKey) & 0x8000) != 0;
             if (sepDown && !sepWasDown && kCtrl && kAlt) {
                 const int strength = rt::CycleScreenLights();
                 const std::string state = strength ? std::format("strength x{}", strength) : std::string("off (they light things through bounce light)");
@@ -4814,7 +4981,7 @@ namespace
             if (sepDown && !sepWasDown && !kCtrl && !kAlt) HotRefraction();  // 0.46.7: Numpad 7 = Glass Refraction
             sepWasDown = sepDown;
             static bool thinWasDown = false;  // 0.2.51 (G3): thin-glass RT reflections on/off
-            const bool thinDown = g_thinGlassKey && (GetAsyncKeyState(g_thinGlassKey) & 0x8000) != 0;
+            const bool thinDown = g_thinGlassKey && (KeyState(g_thinGlassKey) & 0x8000) != 0;
             if (thinDown && !thinWasDown && kAlt && !kCtrl && g_devCopy) {  // 0.6.120: Alt+Numpad 4 = settings benchmark
                 hunt::Stop("stopped");
                 bench::Toggle();
@@ -4826,7 +4993,7 @@ namespace
             }
             thinWasDown = thinDown;
             static bool glassWasDown = false;  // 0.2.39 (G2): the game's probe reflection on glass on/off (0.6.10: kept for the water check)
-            const bool glassDown = g_glassReflKey && (GetAsyncKeyState(g_glassReflKey) & 0x8000) != 0;
+            const bool glassDown = g_glassReflKey && (KeyState(g_glassReflKey) & 0x8000) != 0;
             if (glassDown && !glassWasDown && !kCtrl && !kAlt) {
                 HotAmount();  // 0.46.7: Numpad 8 = Reflection Amount level 1..5
             }
@@ -4841,7 +5008,7 @@ namespace
             g_waterRtOnlyNow = g_waterRtOnly.load() && g_waterRtPass && rt::ThinGlassMode() != 0;
             glassWasDown = glassDown;
             static bool litWasDown = false;  // 0.2.4: lit test
-            const bool litDown = g_litTestKey && (GetAsyncKeyState(g_litTestKey) & 0x8000) != 0;
+            const bool litDown = g_litTestKey && (KeyState(g_litTestKey) & 0x8000) != 0;
             if (litDown && !litWasDown) {
                 const bool litOn = rt::ToggleLitTest();
                 REX::INFO("Starlight: lit test -> {} (mode {})", litOn ? "ON: RT forced fully lit, game sun shadow maps off" : "off",
@@ -4849,7 +5016,7 @@ namespace
             }
             litWasDown = litDown;
             static bool skipWasDown = false;  // 0.2.5: cycle the shadow-map pass whose draws are dropped
-            const bool skipDown = g_skipCycleKey && (GetAsyncKeyState(g_skipCycleKey) & 0x8000) != 0;
+            const bool skipDown = g_skipCycleKey && (KeyState(g_skipCycleKey) & 0x8000) != 0;
             if (skipDown && !skipWasDown) {
                 const int cur = g_skipPass.load();
                 int next = cur < 0 ? static_cast<int>(kFirstShadowCandidate) : cur + 1;
@@ -4960,6 +5127,7 @@ namespace
                         in.vegMaterials = rec.gpuva;
                         in.vegMaterialCount = static_cast<std::uint32_t>(rec.sizeBytes / 368);
                     }
+                    if (g_hitNoGameBuffers) in.materialCount = in.vegMaterialCount = in.alphaParamsCount = 0;  // 0.48.15
                     in.frame = frame;
                     // 0.6.20: the shadow pass left PerSceneConstants unbound on 116 of 600 frames in New Atlantis (0.6.19 log),
                     // and RT sun shadows were skipped there: the game's own shadows stood in for a frame, about one in five,
@@ -4975,7 +5143,8 @@ namespace
                     }
                     if (std::string_view(sun) == "applied") rt::MarkRecorded(t_state.list, rt::kMarkSun, frame);  // 0.5.203
                 }
-                if (recorded) {
+                // 0.48.10 (audit S3): sun shadows can dispatch on an older TLAS when the build recorded nothing; restore then too.
+                if (recorded || (usable && !rt::SceneLoading())) {
                     RestoreComputeState(t_state.list, t_state);
                 }
                 QueryPerformanceCounter(&cpuEnd);
@@ -5081,6 +5250,7 @@ namespace
     std::string VkName(int vk)
     {
         if (!vk) return "(no key)";
+        if (vk & 0x700) return std::string((vk & 0x200) ? "Ctrl+" : "") + ((vk & 0x400) ? "Alt+" : "") + ((vk & 0x100) ? "Shift+" : "") + VkName(vk & 0xFF);
         if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) return std::format("Numpad {}", vk - VK_NUMPAD0);
         if (vk >= VK_F1 && vk <= VK_F24) return std::format("F{}", vk - VK_F1 + 1);
         switch (vk) {

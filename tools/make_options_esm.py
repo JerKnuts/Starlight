@@ -59,7 +59,7 @@ EFFECTS.append(("WaterReflections", "Water Reflections", "Ray-traced reflections
 IDS["SFRT_GPO_WaterReflections"] = 0x01000822
 IDS["SFRT_WaterReflections"] = 0x01000823
 QUALITY_LEVELS = ["Low", "Medium", "High", "Ultra", "Insane"]
-QUALITY_DEFAULT = 4  # Ultra (0.5.157)
+QUALITY_DEFAULT = 2  # Medium (0.53.4; was Ultra from 0.5.157)
 
 
 def zstr(s):

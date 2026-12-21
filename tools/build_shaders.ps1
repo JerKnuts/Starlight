@@ -1,6 +1,9 @@
 # Compiles every shader in shaders/ into the headers in src/generated/ (0.5.12). Run from the project root.
 # Usage: powershell -File tools\build_shaders.ps1
-$dxc = "C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe"
+# 0.48.11: pinned. The Windows SDK's compiler moved to 1.9 and rebuilt every shader differently. This is DXC 1.8.2502.8
+# (dxc_2025_02_20.zip from the v1.8.2502 release on github.com/microsoft/DirectXShaderCompiler), unpacked next to the project.
+$dxc = if ($env:STARLIGHT_DXC) { $env:STARLIGHT_DXC } else { Join-Path $PSScriptRoot "..\..\dxc-1.8.2502\dxc\bin\x64\dxc.exe" }
+if (-not (Test-Path $dxc)) { Write-Host "DXC 1.8.2502 not found at $dxc (set STARLIGHT_DXC)"; exit 1 }
 $jobs = @(
     @("cs_6_0", "main",         "g_MaskTestPatternCS",   "MaskTestPatternCS",   "MaskTestPattern"),
     @("cs_6_0", "main",         "g_CopyGeometryCS",      "CopyGeometryCS",      "CopyGeometry"),
@@ -27,6 +30,7 @@ $jobs = @(
     @("cs_6_6", "ReflTemporal", "g_RtReflTemporalCS",    "RtReflTemporalCS",    "RtReflectDebug"),
     @("cs_6_6", "DlCull",       "g_RtDlCullCS",          "RtDlCullCS",          "RtReflectDebug"),
     @("cs_6_6", "DlShade",      "g_RtDlShadeCS",         "RtDlShadeCS",         "RtReflectDebug"),
+    @("cs_6_6", "DlShade",      "g_RtDlShade4CS",        "RtDlShade4CS",        "RtReflectDebug", "DL_EXACT=4"),
     @("cs_6_6", "LightCopy",    "g_RtLightCopyCS",       "RtLightCopyCS",       "RtReflectDebug"),
     @("cs_6_6", "ScreenLearnRefl", "g_RtScreenReflCS",   "RtScreenReflCS",      "RtReflectDebug"),
     @("cs_6_6", "CoverCheck",     "g_RtCoverCheckCS",     "RtCoverCheckCS",      "RtReflectDebug"),
@@ -39,7 +43,8 @@ $jobs = @(
 )
 $failed = 0
 foreach ($j in $jobs) {
-    & $dxc -T $j[0] -E $j[1] -O3 -Qstrip_debug -Qstrip_reflect -Vn $j[2] -Fh "src\generated\$($j[3]).h" "shaders\$($j[4]).hlsl"
+    $defines = @(); if ($j.Count -gt 5) { $defines = @("-D", $j[5]) }  # 0.49.11
+    & $dxc @defines -T $j[0] -E $j[1] -O3 -Qstrip_debug -Qstrip_reflect -Vn $j[2] -Fh "src\generated\$($j[3]).h" "shaders\$($j[4]).hlsl"
     if ($LASTEXITCODE -ne 0) { Write-Host "FAILED: $($j[3])"; $failed++ }
 }
 Write-Host "shaders: $($jobs.Count - $failed) ok, $failed failed"

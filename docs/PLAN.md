@@ -53,6 +53,38 @@ Every feature found while researching goes in this list (owner, 2026-12-04), wit
 Already done from earlier research: sky light (0.6.1), the bounce cache (0.6.3, 0.6.8), the lamp shadow terminator fix (0.6.5).
 
 Status by P number: P1 screens and signs as lights = item 2 below, working (0.6.12, owner-confirmed); P2 ReSTIR GI = item 1, in test (0.6.13: temporal + spatial reservoir reuse, `bGIRestir`; 0.6.14: 16-frame GI history while on; 0.6.15: ray cap 16x instead of 4x while on; next: owner check, then tune);
+P39 easier install (Nexus comment, 2026-12-18): optional script for the Streamline files; see OPEN ISSUES.txt.
+P40 shared per-pixel object buffer, P41 sun pass identifies the pixel only after a hit, P42 fixed lamp ray budget (ReSTIR DI),
+P43 repeatable picture test: all from the 2026-12-18 audit, see docs/AUDIT_2026-12-18.md.
+P44 stutter-aware benchmark, P45 resume on observed readiness, P46 upload only live sign lights: from ChatGPT's audit,
+see docs/AUDIT_2026-12-18_COMBINED.md.
+
+New proposals from the [0.48.8 engineering review](Starlight-0.48.8-Engineering-Audit.md), 2026-12-18. All three are unimplemented.
+
+- P44. Record raw frame times, p50/p95/p99, pass activity and sample counts, capture and RR guides. Compare against a matched plugin-disabled baseline. PARTLY DONE 0.49.0 (percentiles and frame count).
+- P45. Log when the new scene generation, complete inputs, completed GPU build and real-time stability interval would permit RT to resume. Keep a timed fallback and bring RR back separately. LOG-ONLY STEP DONE 0.49.0.
+- P46. Stage only the live prefix of sign lights. Preserve the group barrier. If selection still dominates, test conservative tile lists and verify brightness and small emitters. DONE 0.49.0 (first part: only live lights staged; tile lists not tried).
+
+[Ray tracing research](Starlight-0.48.9-Ray-Tracing-Research.md), 2026-12-18. All experiments are outside the plugin. No in-game gains established.
+
+- P47. Leaner lamp culling. (0.49.9: unused scores removed; the other tests are open.) Remove unused scores while both list limits are 512. Test direct tile writes, wave depth reductions and conservative depth masks separately. Compiled three scratch alternatives.
+- P48. (0.49.11: done, about 4.5 ms saved on lamps at Ultra.) Use a smaller lamp shader for effective limits of four or two exact lights. Retain the full eight-slot fallback and the sampled shadow slot. Compiled smaller scratch variants.
+- P49. (0.50.0: built.) Match lamp identity across frames. Reject ambiguous matches and handle reordered lights or changed power without reusing stale corrections. Proposed.
+- P50. (Wider reuse tried in 0.50.0, removed in 0.50.1.) Guide lamp selection with tile history and fresh samples. Keep blocked-light correction separate from visible-light sampling (P42). Proposed.
+- P51. (0.49.13: built, 4-candidate version; to be checked in game.) Sample glowing mesh triangles by area with the matching probability correction. Test solid-angle sampling for verified rectangular signs. Tested a synthetic panel.
+- P52. (0.50.0: built.) Select GI neighbors by geometry compatibility from a larger pool at a fixed reuse budget. Check temporal correlation and thin edges. Proposed.
+- P53. Compare the same light across frames to detect a local lighting change. Shorten affected history and test responsive cache entries (P28). Proposed.
+- P54. (0.50.0: built.) Adapt the rough reflection update rate to reprojection, variance and hit stability. Preserve mirrors and force refresh on disocclusion (P11). Proposed.
+- P55. Guide new bounce directions using successful paths and fresh cosine samples with correct mixture weights. Research for P30. Longer-term research.
+- P56. Track surface correspondence across detail swaps and test a second sparse history layer behind moving occluders (P6 and P35). Longer-term research.
+- P57. Measure pipeline library reuse for repeated launches on the same adapter and driver. Keep ordinary pipeline creation as fallback. Defer pending startup data.
+
+[0.49.5 gameplay and compiler checks](Starlight-0.49.5-Ray-Tracing-Research.md), 2026-12-19. 0.49.7 starts RT immediately with a one-second fade. These diagnostic ideas are parked.
+
+- P58. Isolate lamp capture with a dev-only bypass before any GPU work or descriptor edit. Pair markers around the dispatch and barrier. Trace self-sourced views and slot reuse. Deferred until the menu hang is revisited.
+- P59. Trace RR evaluations, viewport generations, tags and command-list submission before release. Defer frees only if an outstanding evaluation is confirmed. Deferred until the menu hang is revisited.
+
+
 P3 cache quality = item 3, in test (0.6.38: coverage blend, age fade, outlier rejection, faster reaction); P4 GI ray-length jitter (checked 0.6.38: not needed, rays reach 100 m), P5 robust ray offsets (Wachter and Binder 2019, "A Fast and Robust
 Method for Avoiding Self-Intersection"), P6 both detail levels during swaps = the 0.6.5 leftovers in 0.7.0 item 3 above;
 P7 lit fog = item 4; P8 opacity micromaps and SER = item 5; P9 / P31 glass refraction = item 6; P30 path tracing = item 7.

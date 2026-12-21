@@ -175,8 +175,21 @@ namespace rt::timer
         std::lock_guard lock(g_lock);
         if (g_current == UINT32_MAX || !g_heap) return;
         const std::uint32_t s = g_current;
-        list->ResolveQueryData(g_heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, s * kMarkCount, kMarkCount, g_readback.Get(),
-            s * kMarkCount * sizeof(std::uint64_t));
+        // 0.48.9 (audit 2026-12-18): resolve only queries written this frame. Resolving an unwritten one is invalid D3D12 (hangs,
+        // page faults), and loads, interiors, shadows off and early returns all leave some out. One call per run of written marks,
+        // each at its own offset (the mask can have gaps). kStart is always written here.
+        for (std::uint32_t m = 0; m < kMarkCount;) {
+            if (!(g_slots[s].written & (1u << m))) {
+                ++m;
+                continue;
+            }
+            std::uint32_t end = m + 1;
+            while (end < kMarkCount && (g_slots[s].written & (1u << end))) ++end;
+            const std::uint32_t first = s * kMarkCount + m;
+            list->ResolveQueryData(g_heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, first, end - m, g_readback.Get(),
+                first * sizeof(std::uint64_t));
+            m = end;
+        }
         g_slots[s].pending = true;
         g_slots[s].cpuMs = cpuMs;
         g_current = UINT32_MAX;

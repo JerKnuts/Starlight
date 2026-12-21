@@ -13,7 +13,7 @@ Read [HANDOFF.md](HANDOFF.md) first: it has the current state, paths, commands a
 - Versions 0.6.0 to 0.6.154 were recounted as 0.24.12 (mapping in the CHANGELOG). Numbers like 0.6.x in older notes and code comments are the old ones.
 - Bump **C** (`0.B.C`) for **every** other update: fixes, diagnostics, tweaks, refactors. Every rebuild that changes behavior gets a new C.
 - Keep these in sync on every bump: `VERSION`, `set_version` in `xmake.lua`, the version heading in `README.md`, a new `CHANGELOG.md` entry, and the "Current state" in `HANDOFF.md`.
-- Always rebuild after a bump so the DLL's embedded version matches, then copy it to `C:\GTS\mods\Starlight Dev\SFSE\Plugins\`. Copy `dist\Starlight.ini` too when it changed. Only install while Starfield is closed.
+- Always rebuild after a bump so the DLL's embedded version matches, then copy it to `C:\GTS\mods\[NoDelete] Starlight Dev\SFSE\Plugins\`. Copy `dist\Starlight.ini` too when it changed. Only install while Starfield is closed.
 - After every build, also rebuild the tester zip: `py -3 tools/make_tester.py` (writes `build/tester/Starlight <version> Tester.zip`), and delete the older tester zips and folders in `build/tester/`.
 
 ## Changelog

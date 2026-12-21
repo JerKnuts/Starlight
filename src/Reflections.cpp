@@ -32,6 +32,7 @@
 #include "generated/RtReflTemporalCS.h"  // 0.3.4
 #include "generated/RtDlCullCS.h"        // 0.4.0: RT direct lighting
 #include "generated/RtDlShadeCS.h"
+#include "generated/RtDlShade4CS.h"  // 0.49.11 (P48)
 #include "generated/RtLightCopyCS.h"  // 0.4.3
 #include "generated/RtRrGuidesCS.h"   // 0.5.0
 
@@ -101,17 +102,38 @@ namespace rt
         }
 
         // 0.5.104: every pass gets the fade-in in Flags bits 24..31 (RtFade() in the shader).
+        // 0.48.12: the water ripple clock. Real time, so the ripples keep their speed at any frame rate.
+        float WaterSeconds()
+        {
+            static const std::uint64_t start = GetTickCount64();
+            return static_cast<float>(static_cast<double>(GetTickCount64() - start) / 1000.0);
+        }
+
+        // 0.50.0: proof of which "as before" switches the shader is sent (0.49.12 and 0.49.13 never got theirs)
+        void LogTestBits(const char* pass, std::uint32_t flags, int& last)
+        {
+            const int bits = static_cast<int>(flags >> 30);
+            if (bits != last && (last >= 0 || bits)) REX::INFO("Starlight: [test] {} pass: as-before switches sent: bit30 {}, bit31 {}", pass, bits & 1, bits >> 1);
+            last = bits;
+        }
+
         template <class C>
         void PushConstants(ID3D12GraphicsCommandList* list, C& c)
         {
-            const UINT fade = static_cast<UINT>(RtFadeIn() * 255.0f + 0.5f);
-            c.flags = (c.flags & 0x00DFFFFFu) | (RigidLod1() ? (1u << 21) : 0u) | (fade << 24);  // 0.5.184: bit 21 = rigid LOD 1
+            const UINT fade = static_cast<UINT>(RtFadeIn() * 63.0f + 0.5f);
+            c.flags = (c.flags & 0xC0DFFFFFu) | (RigidLod1() ? (1u << 21) : 0u) | (fade << 24);  // 0.5.184: bit 21 = rigid LOD 1
             // 0.6.6: the structs keep 27 DWORDs; the root signature takes 25 (its 64-DWORD limit: 25 + 1 table + 19 x 2).
             // DWORD 16 = vegetation count (16 bits) | alpha-params count (13) << 16 | trace scale (3) << 29;
             // the two counts (DWORDs 19, 20) drop out. Everything before DWORD 16 (Flags = 7 included) keeps its place.
             static_assert(sizeof(C) == 27 * 4);
             UINT src[27];
             std::memcpy(src, &c, sizeof(src));
+            if (src[19] > 0x7FFu || src[20] > 0x1FFFu || src[6] > 0x3FFFu) {  // 0.48.12: these are clamped below; say so once
+                static std::atomic<bool> said{ false };
+                if (!said.exchange(true))
+                    REX::WARN("Starlight: scene counts over the shader's limits (vegetation {} of 2047, alpha {} of 8191, materials {} of 16383); the rest is not read",
+                        src[19], src[20], src[6]);
+            }
             UINT d[25];
             for (int i = 0; i < 16; ++i) d[i] = src[i];
             d[16] = (std::min)(src[19], 0x7FFu) | ((g_featureBits.load() & 0x1Fu) << 11) | ((std::min)(src[20], 0x1FFFu) << 16) | ((std::min)(src[16], 7u) << 29);  // 0.6.97: bits 11-15 = feature switches
@@ -371,7 +393,7 @@ namespace rt
                       "screens and signs lighting the scene: {}{}",
                 d[0], d[0] ? 100.0 * d[1] / d[0] : 0.0, d[2], d[2] ? 100.0 * d[3] / d[2] : 0.0,
                 d[5], d[5] ? 100.0 * d[6] / d[5] : 0.0, d[4],  // 0.6.8: + learning rays (+20 / +24)
-                (std::min)(c[9], g_settings.screenLightRange > 100.0f ? 128u : 64u), emOn ? (c[9] > (g_settings.screenLightRange > 100.0f ? 128u : 64u) ? std::format(" (the best of {} within {:.0f} m)", c[9], g_settings.screenLightRange) : std::string()) +
+                (std::min)(c[9], g_settings.screenLightRange > 100.0f ? 256u : 128u), emOn ? (c[9] > (g_settings.screenLightRange > 100.0f ? 256u : 128u) ? std::format(" (the best of {} within {:.0f} m)", c[9], g_settings.screenLightRange) : std::string()) +
                     (c[9] ? std::format(", strongest {:.2f} at {:.1f} m", std::bit_cast<float>(c[10]), std::bit_cast<float>(c[11])) : std::string())
                     : std::string(" (off)"));  // 0.6.11; 0.6.12: best 64 + the strongest
         }
@@ -781,6 +803,10 @@ namespace rt
         // 0.6.88: the lamp shader alone takes ~56 s to compile cold (every other pipeline under 0.5 s), so it is built on its
         // own thread and the other RT passes no longer wait for it. g_dlShadePso is written before this is set.
         std::atomic<bool>           g_lampsReady{ false };
+        // 0.49.11 (P48): the lamp shader with 4 shadowed slots
+        ComPtr<ID3D12PipelineState> g_dlShade4Pso;
+        std::atomic<bool>           g_lamps4Ready{ false };
+        std::atomic<unsigned>       g_testOld{ 0 };  // benchmark test steps: rt::kOld* paths as before
 
         bool CreatePipeline(ID3D12Device* device);
 
@@ -815,7 +841,7 @@ namespace rt
         void SweepRetired()  // under g_lock
         {
             const std::uint64_t now = GetTickCount64();
-            std::erase_if(g_old, [now](const Retired& r) { return now - r.tick > 3000 && FrameDone(r.frame); });  // 0.5.203 (audit H1)
+            std::erase_if(g_old, [now](const Retired& r) { return now - r.tick > 3000 && SafeToFree(r.frame); });  // 0.5.203 (audit H1)
         }
         // 0.5.157: the glossy buffer and the GI buffer hold caches (glow memory, correction cache) at offsets that depend
         // on the render size. A size change (alt-tab, screenshot tools, menus) left stale data at the new offsets, which
@@ -950,6 +976,15 @@ namespace rt
                         REX::INFO("Starlight: RT lamp pipeline ready after {} ms (built on its own; the other RT passes did not wait)", ms);
                     } else {
                         REX::WARN("Starlight: RT lamp pipeline failed after {} ms (no RT lamps)", ms);
+                    }
+                    d.CS = { g_RtDlShade4CS, sizeof(g_RtDlShade4CS) };  // 0.49.11: after the full one, so lamps are not later
+                    ComPtr<ID3D12PipelineState> fourPso;
+                    if (ok && SUCCEEDED(dev->CreateComputePipelineState(&d, IID_PPV_ARGS(&fourPso)))) {
+                        g_dlShade4Pso = std::move(fourPso);
+                        g_lamps4Ready.store(true, std::memory_order_release);
+                        REX::INFO("Starlight: RT lamp pipeline with 4 shadow slots ready");
+                    } else if (ok) {
+                        REX::WARN("Starlight: RT lamp pipeline with 4 shadow slots failed: the 8-slot one stays in use");
                     }
                 }).detach();
             }
@@ -1429,7 +1464,9 @@ namespace rt
                     1.0 - std::pow(0.875, static_cast<double>(spp)), spp);
             }
             c.flags = (c.flags & ~(3u << 22)) | ((spp - 1u) << 22);
+            if (g_testOld.load() & kOldRate) c.flags |= 1u << 30;  // 0.50.0
             PushConstants(list, c);
+            { static int last = -1; LogTestBits("reflection", c.flags, last); }
             rt::DredMark(list, L"SFRT reflection trace #1");
             list->Dispatch(((width + s - 1) / s + 7) / 8, ((height + s - 1) / s + 7) / 8, 1);
             c.flags &= ~(3u << 22);
@@ -1658,6 +1695,8 @@ namespace rt
         static_assert(sizeof(c) == 108);
         list->SetComputeRootSignature(g_sig.Get());
         c.flags |= BindLocalLights(list, in.perScene, in.tlas);
+        if (g_testOld.load() & kOldBounce) c.flags |= 1u << 30;  // 0.49.12
+        if (g_testOld.load() & kOldShare) c.flags |= 1u << 31;   // 0.50.0
         {
             const int key = g_giBouncesKey.load();
             const int bounces = (std::clamp)(key ? key : g_settings.giBounces, 1, 3);
@@ -1694,6 +1733,7 @@ namespace rt
         ComPtr<ID3D12Device> timerDevice;  // 0.25.8: the trace (rays) and the filters (no rays) are also timed on their own
         list->GetDevice(IID_PPV_ARGS(&timerDevice));
         PassTimerBegin(10, timerDevice.Get(), list);
+        { static int last = -1; LogTestBits("bounce", c.flags, last); }
         list->SetPipelineState(g_giTracePso.Get());
         rt::DredMark(list, L"SFRT Reflections giTracePso #5");
         list->Dispatch((tw + 7) / 8, (th + 7) / 8, 1);
@@ -2030,6 +2070,15 @@ namespace rt
         g_giPrevW = width;
         g_giPrevH = height;
         return "applied";
+    }
+
+    bool IsLightCopySlot(ID3D12Resource* resource)
+    {
+        if (!resource) return false;
+        std::lock_guard lock(g_lightLock);
+        for (const auto& slot : g_lightSlot)
+            if (slot.Get() == resource) return true;
+        return false;
     }
 
     ID3D12Resource* CaptureLocalLights(ID3D12Device* device, ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS lightCb,
@@ -2520,11 +2569,24 @@ namespace rt
             d0.Height != d1.Height || d0.SampleDesc.Count != 1) {
             return "skipped: targets are not matching R11G11B10 textures";
         }
+        // 0.48.12 (audit S5): the lamp shader reads the scene records for alpha tests and sign lights. With one missing, the
+        // acceleration structure's address was bound in their place and read as data. Skip the pass; the game's lamps stay on.
+        if (!in.instances || !in.lods || !in.meshes || !in.tints || !in.indexPool || !in.materials || !in.textureSets) {
+            static std::atomic<std::uint64_t> incomplete{ 0 };
+            const auto n = incomplete.fetch_add(1);
+            if (n < 3 || n % 600 == 0) {
+                REX::WARN("Starlight: RT lamps skipped, scene records incomplete (instances {} lods {} meshes {} tints {} indices {} materials {} textures {}; {} times)",
+                    !!in.instances, !!in.lods, !!in.meshes, !!in.tints, !!in.indexPool, !!in.materials, !!in.textureSets, n + 1);
+            }
+            return "skipped: scene records incomplete";
+        }
         std::lock_guard lock(g_lock);
         std::call_once(g_once, [device] { StartPipelineBuild(device); });
         if (!g_ready || !g_dlCullPso) return "skipped: pipeline unavailable";
         if (!g_lampsReady.load(std::memory_order_acquire) || !g_dlShadePso) return "skipped: lamp pipeline still building";  // 0.6.88
-        if (!g_lightCb.load() || !g_lightCounts.load()) return "skipped: no lamp list captured yet";
+        // 0.48.10 (audit S2): take the lamp list once, before anything is recorded; this pass has no early return after its barriers.
+        const D3D12_GPU_VIRTUAL_ADDRESS lampCb = g_lightCb.load(), lampCounts = g_lightCounts.load();
+        if (!lampCb || !lampCounts) return "skipped: no lamp list captured yet";
         if (!g_lightsZeroable.load()) return "skipped: the game's lamp list isn't CPU-writable here (its lamps can't be switched off)";
 
         const UINT width = static_cast<UINT>(d0.Width), height = d0.Height;
@@ -2610,7 +2672,11 @@ namespace rt
              (std::max)(g_settings.localLightScale, 0.0f), PackLocalShadows() };
         static_assert(sizeof(c) == 108);
         list->SetComputeRootSignature(g_sig.Get());
-        c.flags |= BindLocalLights(list, in.perScene, in.tlas);
+        // not BindLocalLights: the RT lamps do not depend on the switch for lamp light at ray hits (bReflectionLocalLights)
+        list->SetComputeRootConstantBufferView(17, lampCb);
+        list->SetComputeRootShaderResourceView(18, lampCounts);
+        c.flags |= 16u;
+        if (VerboseLog()) c.flags |= 1u;  // 0.48.15: the lamp shader's log counters (character shadows, reservoir reuse)
         if (g_dlSkipFlashlight.load()) c.flags |= 1u << 23;  // 0.5.254: debug: no RT flashlight (Alt+Numpad 2)
         if (!g_settings.terminatorFix || g_dlNoTerminator.load()) c.flags |= 1u << 19;  // 0.6.5: shadow terminator fix off
         if (g_mode.load() == 5) c.flags |= 1u << 22;  // 0.6.57: RT reflections on: fade lamp highlights on mirror-like surfaces
@@ -2634,7 +2700,6 @@ namespace rt
         } else {
             g_dlResFrame = 0xFFFFFFFFu;
         }
-        if (!(c.flags & 16u)) return "skipped: lamp list not usable";
         PushConstants(list, c);
         list->SetComputeRootConstantBufferView(1, in.perScene);
         list->SetComputeRootShaderResourceView(2, in.tlas);
@@ -2657,6 +2722,11 @@ namespace rt
         list->SetComputeRootShaderResourceView(16, records && in.alphaParams ? in.alphaParams : in.tlas);
         list->SetComputeRootShaderResourceView(19, in.tlas);
 
+        if (g_testOld.load() & kOldSigns) c.flags |= 1u << 30;  // 0.49.13
+        if (g_testOld.load() & kOldLamps) c.flags |= 1u << 31;  // 0.50.0
+        PushConstants(list, c);
+        { static int last = -1; LogTestBits("lamp", c.flags, last); }
+
         // Pass 1: lamp lists per tile.
         list->SetComputeRootUnorderedAccessView(4, g_dlTiles->GetGPUVirtualAddress());
         list->SetComputeRootShaderResourceView(13, in.tlas);
@@ -2670,7 +2740,16 @@ namespace rt
         // Pass 2: shade, adding into the RT0 / RT1 copies.
         list->SetComputeRootUnorderedAccessView(4, g_dlDiff->GetGPUVirtualAddress());
         list->SetComputeRootShaderResourceView(13, g_dlTiles->GetGPUVirtualAddress());
-        list->SetPipelineState(g_dlShadePso.Get());
+        // 0.49.11 (P48): the smaller shader while every shadowed lamp fits its 4 slots
+        const bool fourSlots = g_lamps4Ready.load(std::memory_order_acquire) && (c.localShadows & 0xFFu) <= 4u;
+        {
+            static int last = -1;
+            if (last != static_cast<int>(fourSlots)) {
+                last = static_cast<int>(fourSlots);
+                REX::INFO("Starlight: [lamps] shading with {} shadow slots (preset asks for {})", fourSlots ? 4 : 8, c.localShadows & 0xFFu);
+            }
+        }
+        list->SetPipelineState(fourSlots ? g_dlShade4Pso.Get() : g_dlShadePso.Get());
         rt::DredMark(list, L"SFRT Reflections dlShadePso #12");
         list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
         // 0.24.13: the roof check, every 16th frame, only once RT has fully faded in after a load (the scene is built)
@@ -2960,7 +3039,7 @@ namespace rt
             float fadeStart, fadeEnd, probeAmbient, minWeight; UINT frame; float blurPx; UINT traceScale;
             UINT smoothTypes; float glassRoughScale; UINT vegCount, alphaParamsCount;
             UINT glassDepth, glassMoments; float glassStrength, glassMinCoverage; float localScale; UINT localShadows;
-        } c{ width, height, 8u, pitch, g_settings.maxDistance, 1.0f, records ? in.materialCount : 0u,
+        } c{ width, height, 8u, pitch, g_settings.maxDistance, WaterSeconds(), records ? in.materialCount : 0u,
              (in.contactData ? 1u : 0u) | (g_settings.hitShadows ? 0u : 4u) | (g_settings.thinGlass == 2 ? 8u : 0u) |
              (g_settings.thinGlassFallback ? 0u : 512u) | (g_settings.thinGlassScoreGate && g_glassScorePso ? 0u : 1024u) |
                  (g_settings.reflectSmoke ? 4096u : 0u) |  // 0.5.71
@@ -3026,6 +3105,10 @@ namespace rt
         const D3D12_GPU_VIRTUAL_ADDRESS srvs[7] = { in.instances, in.lods, in.meshes, in.tints, in.indexPool, in.materials, in.textureSets };
         for (UINT i = 0; i < 7; ++i) list->SetComputeRootShaderResourceView(5 + i, records ? srvs[i] : in.tlas);
         list->SetComputeRootConstantBufferView(12, in.contactData ? in.contactData : in.perScene);
+        {  // 0.48.12 (audit S12): the reflection pass leaves this buffer in COPY_DEST; a root SRV needs a readable state
+            const D3D12_RESOURCE_BARRIER b = Transition(g_in.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            list->ResourceBarrier(1, &b);
+        }
         list->SetComputeRootShaderResourceView(13, g_in->GetGPUVirtualAddress());
         list->SetComputeRootUnorderedAccessView(14, g_rad->GetGPUVirtualAddress());
         list->SetComputeRootUnorderedAccessView(20, g_rad->GetGPUVirtualAddress());  // 0.6.5: placeholder
@@ -3113,6 +3196,10 @@ namespace rt
             g_glassHaveCam = ps && psOff + 272 <= ps->GetDesc().Width;
             if (g_glassHaveCam) list->CopyBufferRegion(g_glassBuf.Get(), camOff, ps, psOff, 272);  // buffer is in COPY_DEST here
         }
+        {  // 0.48.12: back to the state the next reflection pass expects
+            const D3D12_RESOURCE_BARRIER b = Transition(g_in.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+            list->ResourceBarrier(1, &b);
+        }
         return "applied";
     }
 }
@@ -3132,4 +3219,5 @@ namespace rt
 
     bool PipelinesReady() { return g_ready.load(); }
     bool LampPipelineReady() { return g_lampsReady.load(); }  // 0.6.88
+    void SetTestOld(unsigned paths) { g_testOld = paths; }  // 0.50.0
 }

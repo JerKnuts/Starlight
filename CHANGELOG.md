@@ -2,6 +2,353 @@
 
 Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other update bumps the last number.
 
+## 0.53.4 - 2026-12-20
+
+**Medium is the default Ray Tracing Quality for new users** (was Ultra). It runs much faster on most cards, and Ultra is one menu choice away. The OSF Settings page, the Gameplay
+Options (Starlight.esm), the plugin's built-in defaults and the Nexus ini all start at Medium. Anyone who has already picked a quality keeps it; an OSF Settings install that was never
+changed will now show Medium. The Tester zip starts at Medium too (the benchmark sets its own levels, so its numbers are unaffected).
+
+Check: with a fresh `Starlight.ini` and no saved OSF choice, the page shows Quality: Medium and the log says "Ray Tracing Quality 2".
+
+## 0.53.3 - 2026-12-20
+
+**Off-screen surfaces keep their bounce light three times longer (black squares in reflections).** In the reflection of the back of a desk, cell-shaped black squares showed while
+the back was not on screen and disappeared when the owner walked round and looked at it (standing still did not help, so it was not a cold cache). The light cache that shades
+what reflections and bounce rays hit off screen let each learned cell expire after 600 frames (about 10 s at 60 fps) and faded it over the last 200. Cells now live 1800 frames and fade over the
+last 300. A cell is rewritten whenever a ray lights it again, so a longer life only keeps unseen surfaces lit; light that changes meanwhile is corrected as soon as the surface is seen.
+Memory and speed are unchanged (no new buffers; only the age test changed in the GI and reflection shaders).
+
+Check: look at the same desk back from the same spot for a minute; the squares should be gone or much rarer. Watch for stale light after a lamp is switched off off screen (it should fade out
+within about half a minute) and the `[gicache]` "cache answered" figure in the log (before: 4 to 33% in that spot).
+
+## 0.53.2 - 2026-12-20
+
+**No Debug keys group in the Nexus build.** The release zip's OSF Settings page no longer has the Debug keys group (GPU capture, fully lit test, skip pass).
+`tools/make_release.py` removes it when it builds the zip; the dev copy and the Tester zip keep it. No change to the plugin's behavior.
+
+## 0.53.1 - 2026-12-20
+
+**No info window key in the Nexus build.** The release zip's OSF Settings page no longer lists the "Info window key" (the window is a development tool and is off in
+the release). `tools/make_release.py` removes it from the schema when it builds the zip; the dev copy and the Tester zip keep it. No change to the plugin's behavior.
+
+## 0.53.0 - 2026-12-20
+
+**Every key can be remapped in the OSF Settings menu, and the Nexus zip gets a short ini.**
+- Starlight's OSF page now has three key groups: Keys (RT on/off, info window, benchmark), Effect keys (Numpad 0 to 9 and the probe key) and Debug keys
+  (GPU capture, lit test, skip pass). Each can be changed or cleared in the menu. A key left at its default keeps the ini value; a key changed in the menu wins.
+  The log line `[keys] from OSF Settings, changed from the ini:` lists what was changed.
+- The Nexus release zip now ships a short `Starlight.ini` (about 100 lines, `dist/Starlight.release.ini`) with only what a player needs: keys, quality,
+  effect switches, look and speed settings, each with a one-line explanation. The full ini with every developer setting stays in the Tester zip and `dist/Starlight.ini`.
+  Settings left out keep their built-in defaults, which are the same as in the full ini (checked line by line).
+
+Check: in OSF Settings > Starlight, change a few Effect keys and see the new keys work and the old ones do not; read the `[keys]` log line. Unpack the release zip: the ini is short and
+the game behaves as before (Ultra, F8 toggles, Alt+F11 benchmark).
+
+## 0.52.0 - 2026-12-20
+
+**Change the keys in the OSF Settings menu.** Starlight's page now has a Keys group with three key settings: RT on/off (F8), info window
+(F7) and benchmark (Alt + F11). Pick a key there (or clear it) and it takes effect within about half a second, no restart. F8 is a common quickload key, which is
+why this was asked for. A key left at its menu default keeps whatever `Starlight.ini` says, so ini edits still work; a key changed in the
+menu wins over the ini. The log line `[keys] from OSF Settings` shows what is in use. The other keys (debug and Numpad keys) stay ini-only.
+
+In `Starlight.ini` a key can also carry modifiers: `iMasterToggleKey=Shift+F8` or `Ctrl+Alt+F9` (works only while those are held; the menu's key
+picker takes single keys). The ini now has a KEY BINDINGS section explaining names, modifiers and the menu.
+
+Check: in OSF Settings > Starlight > Keys set the RT on/off key to something else; the new key toggles RT and F8 does not. Clear it: no key toggles RT. Check the log line.
+
+## 0.51.0 - 2026-12-20
+
+**Key bindings can be changed by name.** Every key setting in `Starlight.ini` (the RT on/off key, benchmark, overlay and the debug keys) now
+accepts a key name such as `F9`, `Numpad3`, `Insert` or `A`, or `None` for no key, as well as the old Windows number. Old numbers still work. A value
+the plugin cannot read keeps the default and writes a `[keys]` warning to the log. Asked for on Nexus because F8 is a common quickload key;
+set `iMasterToggleKey=F9` (or `None`). There is no in-game rebind menu yet.
+
+Check: change `iMasterToggleKey` to another key (for example `F9`) and see that the key works and F8 does not; the log line
+"RT on/off key" shows the key; a typo in a key name gives a `[keys]` warning and the default stays.
+
+## 0.50.3 - 2026-12-20
+
+**Diagnostic for the Overland problem.** With 0.50.2 Starlight and Overland both load and RT works, but Overland's ground/snow deformation is
+not visible (the vehicle itself drives and feels the snow), also with RT switched off with F8. Overland builds its own DX12 texture, so
+something in how our hooks sit on the device or command lists is probably in its way. This build changes no behavior. It logs which
+module owns each entry of the device and command-list function tables when we hook them, and again 20 s and 90 s later (`[audit]` lines),
+so we can see what Overland patches and whether anything changes after we hook.
+
+Check: play with Overland for over 90 s, then send the log (look for `[audit]` lines).
+
+## 0.50.2 - 2026-12-20
+
+**Works with mods that hook the graphics device first (Overland).** With Overland - Starfield Offroad installed, RT never came on: Overland's
+plugin had already redirected the game's `D3D12CreateDevice` import, Starlight saw it did not point at Streamline, logged "import mismatch" and
+skipped all its device hooks. Without them it cannot track descriptor heaps, so it never found the scene and built no TLAS (every RT pass was
+skipped, plugin GPU time 0.00 ms). Starlight now hooks on top of the other plugin's hook (theirs still runs and reaches Streamline) and logs
+which module owns the slot. Untested with Overland until the owner runs it.
+
+Check: with Overland on, the log should say "import already redirected ... chaining on top of it", then "D3D12CreateDevice import hooked", and RT
+should come on. Also check RT still works without Overland (that line should not appear).
+
+## 0.50.1 - 2026-12-19
+
+**Took out the wider lamp reuse (P50).** In Neon 0.50.0 ran the lamp pass at 9.3 to 9.7 ms against 8.0 ms before, with no visible
+difference. The two farther neighbours and their larger history are gone; the steadier lamp tracking (P49) stays. Speed not yet
+measured. The five finished `TEST: old ...` benchmark steps are removed.
+
+Check: compare the lamp time with 8.0 ms at the same spot.
+
+Measured: Ultra lamps 8.3 to 8.6 ms, about 21 fps. High stayed at 9.5 ms in this one launch.
+
+## 0.50.0 - 2026-12-19
+
+**Fixed: the 0.49.12 bounce light fix and the 0.49.13 sign light fix never ran.** Their benchmark switch used a flag bit that the
+load fade-in overwrites, so both shaders always took the old code. The "no visible difference" result for them was old against
+old. The fade now uses 6 bits and the switches survive. Both fixes are active for the first time.
+
+- **Lamp history (P49, P50):** lamps are matched by position and type on a grid shifted off round numbers, the lamp at the same list
+  place wins, two look-alikes are rejected, and two farther neighbours are reused as well as two close ones.
+- **Bounce sharing (P52):** looks at up to 8 nearby spots to find 4 usable ones.
+- **Rough reflections (P54):** with the view still, very rough surfaces trace one frame in four, fairly rough ones every other frame.
+- **Not done: P53** (faster reaction when a light changes). It needs each lamp's previous state, which the plugin does not keep.
+
+Benchmark (development copy): five `TEST: old ...` steps, one per change. The log says `[test] ... switches sent` as each runs.
+
+Check: flicker or trails around lamps when moving, shimmer on rough floors and walls when standing still, corners.
+
+## 0.49.13 - 2026-12-19
+
+**Glowing signs: brightness no longer depends on how the model is cut up (R3, P51).** Each pixel picked one triangle of a
+sign evenly and capped the result, so a model with a few large and many small triangles gave too little light. It now looks at 4
+triangles and picks one by area. Some signs will light their surroundings more strongly; evenly built ones should look the same.
+Very close to a sign the cap still takes some light. Cost not measured (a few more vertex reads in the lamp pass).
+
+Benchmark (development copy): new step `TEST: old sign and screen light`.
+
+Check: walls and floors near neon signs and screens; no new white dots or flicker.
+
+Benchmarked in Neon, but see 0.50.0: the fix was not running.
+
+## 0.49.12 - 2026-12-19
+
+**Bounce light: a reuse weight was upside down (R2).** When a cell borrowed a neighbour's bounce sample, the correction for the
+different viewing distance and angle was inverted, so borrowed light was made stronger where it should be weaker and the other
+way round. Indirect light will look somewhat different, mostly near walls, corners and bright doorways.
+
+The `TEST: 8-slot lamp shader` step is gone, P48 being measured; the 8-slot shader stays for presets that ask for more than 4.
+
+Benchmark (development copy): new step `TEST: old bounce light weight` to compare both in one launch. The last column title in
+`results.csv` is fixed (`GPU load %`).
+
+Check: indirect light near lit walls and doorways, corners, and whether anything flickers or gets much darker or brighter.
+
+## 0.49.11 - 2026-12-19
+
+**Smaller lamp shader for Ultra and below (P48).** A second build of the lamp shading pass holds 4 lamps with their own shadow
+rays instead of 8, and is used while the preset asks for 4 or fewer (every preset but Insane). The picture should be the same.
+Measured: lamps 15.8 -> 11.2 ms at Ultra, 2560x1440 (RTX 5080). The benchmark (development copy) has a new step, `TEST: 8-slot lamp shader`, so both are measured in one launch.
+
+Check: lamps and lamp shadows unchanged; the log says `[lamps] shading with 4 shadow slots`; after a benchmark, compare that
+step's lamp time with the first and last steps.
+
+## 0.49.10 - 2026-12-19
+
+**The benchmark records the graphics card's state.** The same build at the same spot gave 19 and 21.5 fps in different
+launches, and nothing recorded explains it. `results.csv` now ends with, per step: core clock (average and lowest), memory
+clock, power, temperature and load, read twice a second from NVIDIA's driver library. The log gets a `card:` line under each step.
+Zeros on a card without that library.
+
+Check: after a benchmark, the new columns have numbers. Run it in two or three launches to compare.
+
+## 0.49.9 - 2026-12-19
+
+**Leaner lamp culling (P47).** The pass that sorts lamps into screen tiles scored every lamp for a ranking that could never run
+(512 candidates, 512 places). The scoring is gone, with half of that shader's group memory. The lists it writes are the same,
+so lamps should look exactly as before. Speed not measured.
+
+Check: lamps and lamp shadows look as before, with no dark squares; the lamp time in the log in a crowded place.
+
+## 0.49.8 - 2026-12-19
+
+Two fixes from the research report `docs/Starlight-0.49.5-Ray-Tracing-Research.md`.
+
+- The lamp copy could take the plugin's own edited lamp entry for the game's data, if the game bound that table again without
+  refilling it. It now recognises its own copies and skips. Not shown to have happened, or to be behind the menu hangs.
+- The mirror ray for the Ray Reconstruction guide asked for two ray options Direct3D does not allow together. It now traces
+  solid surfaces only, so cut-outs (leaves, fences) are left out of that guide's distance.
+
+Check: RT lamps look as before; foliage, fences and moving characters in polished metal with Ray Reconstruction on; loads and menus.
+In `Starlight.log`, any "[lamps] lamp table still holds our own entry" line means the first fix acted.
+
+## 0.49.7 - 2026-12-19
+
+After a load, ray tracing now fades in over 1 second (`fRtFadeSeconds=1`, ini and built in; owner). It still starts as soon as
+the loading screen closes.
+
+## 0.49.6 - 2026-12-19
+
+**Ray tracing returns at once after a load again (owner), in every build.** No wait, no fade, and full-speed mesh building.
+Defaults, in the ini and built in: `fRtSettleSeconds=0`, `fRtFadeSeconds=0`, `bRtFastReturn=1`, `iBlasBuildsAfterLoad=0`.
+This turns off the 0.48.7 workaround (and the 0.49.2 test) for the graphics card hang after loads, which is not fixed, so
+more hangs are possible. The owner ran a few loads this way without one. To get the old timing back, set 3, 3 and 0
+(and `iBlasBuildsAfterLoad=32`).
+
+**For the next public release notes:** ignore the 0.48.8 note about waiting and fading after a load.
+
+Check: loads; report any freeze or driver reset.
+
+## 0.49.5 - 2026-12-19
+
+**Black dashes in the off-screen part of a reflected wall (to be checked in game).** Two probes showed our shading of the
+spot cut to the brightness limit for off-screen hits (twice the game's probe + 0.05 HDR), which was about a tenth of our
+value there. An object whose colour we have seen on screen may now reach 1.5x that average. Never-seen objects are
+limited as before.
+
+Check: the reflected white wall in Ryujin, and glossy places that were too bright before (Neon floors, the Cydonia hangar).
+
+## 0.49.4 - 2026-12-19
+
+**Less grain in reflections while moving (to be checked in game).** 0.49.3 removed the ghosting but left floors noisy
+on the move. Each reflection sample now also stores how far its ray travelled, and on smooth surfaces the history is
+taken from where the reflected image was last frame instead of where the floor was. With that, about 80% of the old
+frame is kept while moving (rough surfaces too, which still follow the floor).
+
+Check: walk and turn on the polished floor. Expect less grain and no return of the trailing copies; watch for smearing
+on curved shiny things and on rough floors.
+
+## 0.49.3 - 2026-12-19
+
+**Ghost copies in floor reflections while moving (to be checked in game).** The reflection ray pass kept 67% of last
+frame's value at the same screen spot, however the view had moved; on a floor, turning does not change the distance, so
+the old reflection stayed stuck to the screen. That blend now fades out from 0.5 to 2 pixels of movement (it is
+unchanged with a still view), and the every-other-frame reuse on rough surfaces stops while moving. The second history
+step keeps at most 65% of the old frame while moving (was up to 92%).
+
+Check: the polished floor while walking and turning. Expect no trailing copies; possibly more grain while moving,
+especially on rough surfaces and in places with many lamps. Standing still should look as before.
+
+## 0.49.2 - 2026-12-19
+
+**Load hang, a test.** The graphics card hung 2.3 s after a loading screen (0.49.1, 19:29): ray tracing was still waiting,
+but 20527 object meshes were being built and the scene was rebuilt every frame. Now, from the screen closing until the
+wait ends, at most 32 meshes are built a frame (was 128) and no scene is built. `[RT] iBlasBuildsAfterLoad` (0 = off).
+The cause is not known, so this may not help. Ray tracing can take several seconds longer to return after a load.
+
+Check: load several times. The log should show `[load] until the wait ends` and then `[load] wait over`.
+
+## 0.49.1 - 2026-12-19
+
+- **Dead bodies lost their shadows as you got close** (owner recording and probes, 19:20). The rule that leaves your own first-person body out of shadows also matched any tilted body within 2.5 m of the camera, and a body on the floor is tilted. It now also requires no sideways roll and 1.5 m; the "standing under the camera" tests now require an upright body.
+- Check: bodies keep their shadows up close and from above; your own arms and weapon still cast none and don't show in reflections, looking down, up and while running; third person looks as before.
+
+## 0.49.0 - 2026-12-19
+
+Batch 3 of the audit. Not yet run in game.
+
+- **GPU memory (S6):** buffers are no longer freed just because a completion marker is 300 frames late. A later piece of our GPU work must also have finished first.
+- **Test setting for crashes (S11):** `[Debug] bHitNoGameBuffers=1` makes ray hits read none of the game's textures or vertex data (cutouts turn solid, reflections of surfaces go flat grey). Character skinning and mesh building still read game buffers.
+- **Lamp speed:** only the sign lights in use are copied for each screen tile (P46). The lamp shader's log counters run only with `bVerboseLog=1`. Not measured.
+- **CPU speed:** finding which character holds which shadow slot, and the descriptor copy hook, search far less. Not measured.
+- **Benchmark (P44):** `results.csv` and the log also give the p50, p95 and p99 frame times and the number of frames.
+- **Picture comparison (P43):** `tools/compare_pictures.py` compares the pictures of two benchmark runs.
+- **Load resume, log only (P45):** a `[resume]` line says when the scene looked ready before the fixed wait ended. Nothing else changes.
+- Check: loads; character shadows with many people around; lamps and sign lights look as before; video memory over a long session; a benchmark run.
+- Not done: P40 (shared per-pixel object buffer), P41 (sun identifies the pixel after a hit), P42 (lamp reservoirs for all lamps).
+
+## 0.48.14 - 2026-12-19
+
+From the 0.48.12 run of 2026-12-19 01:46 (13 minutes, Gate To Stars modpack).
+
+- The F7 overlay (development copy only) used about a third of a processor core, because it laid out all 300 notifications on every repaint. It now lays out only what is on screen. Check: the newest notifications and scrolling look as before.
+- "RT passes skipped" warnings during a loading screen are reduced to one (41 in one load).
+
+## 0.48.13 - 2026-12-19
+
+- The F7 overlay window now opens in the middle of the screen vertically (still at the right edge, same size). A position you have dragged it to is still remembered.
+
+## 0.48.12 - 2026-12-19
+
+The rest of the audit's moderate fixes.
+
+- RT lamps are skipped (the game's lamps stay on) when the scene records are incomplete, and a remembered scene table is checked again before use (S5). The log says which record was missing.
+- A failed buffer allocation when the scene grows now leaves the old buffers in place (S7).
+- The glass pass no longer reads a buffer while it is in the wrong state (S12).
+- Water ripples move by real time, not frame count. At frame rates under 60 they are now faster than before, over 60 slower.
+- Ray Reconstruction memory is no longer forgotten when the viewport list is trimmed.
+- One log line if a scene count exceeds the shader's limit. Start-up "RT passes skipped" lines are reduced to one.
+- Check: any "RT lamps skipped, scene records incomplete" lines, or lamps flickering between the game's and ours; water ripple speed; windows and water look as before; loads.
+
+## 0.48.11 - 2026-12-19
+
+Lamp shadow rays no longer read triangle data when they hit nothing, and the shader compiler is pinned.
+
+- A lamp shadow ray that missed still read the hit triangle's details, which Direct3D leaves undefined there (audit S4). It now stops first.
+- `tools/build_shaders.ps1` uses DXC 1.8.2502.8 from a folder next to the project (`..\dxc-1.8.2502`, or set `STARLIGHT_DXC`). The Windows SDK had moved to 1.9. Its output matched all 34 shipped shaders instruction for instruction before the fix.
+- Only two shaders changed (lamp shading and reflection resolve); the other 32 are byte-for-byte as before.
+- Check: lamp shadows at grates, plants, characters and against the sky look as before. Load several times and report any hang or driver reset.
+
+## 0.48.10 - 2026-12-18
+
+The quick fixes from the audit (`docs/AUDIT_2026-12-18_COMBINED.md`). No shader changes.
+
+- The automatic slowdown test now runs only on the development copy. Before, any player with the soak monitor on could get it (S8).
+- Hotkeys count only while the game is in front.
+- RT lamps with `bReflectionLocalLights=0` no longer leave the game's lighting buffers in the wrong state (S2).
+- The game's compute state is restored when sun shadows run after an empty scene build (S3).
+- A mesh still waiting to be built is no longer queued again on every scan (S9).
+- A mesh too large for the copy buffer is left out instead of blocking the queue.
+- CPU timings no longer count the monitor's own time twice; the glass figure will drop.
+- A failed OSF Settings read keeps the last value and is logged.
+- The sign-light count in the log is no longer capped too low.
+- The tester zip now contains the log collector (`collect_logs.ps1`).
+- Check: load several times and watch for hangs; RT lamps and sun shadows look as before; hotkeys work in game; far fewer repeats removed in the log after a load.
+- Not included: the lamp ray miss check (S4). The shader compiler on this PC is now 1.9, not the 1.8 that built the shipped shaders, so a rebuild changes all 34.
+
+## 0.48.9 - 2026-12-18
+
+Fixed a Direct3D error in the timing profiler that could be connected to the hang while loading.
+
+- The profiler asked the graphics card for timing results it had not written (during loads, indoors, with sun shadows off, or when a frame was skipped). Direct3D does not allow that, and it can hang or fault. It now asks only for the ones written.
+- Found by ChatGPT's audit (`docs/Starlight-0.48.8-Engineering-Audit.md`, A1; S1 in `docs/AUDIT_2026-12-18_COMBINED.md`).
+- Not shown to be the cause of the load hang. Check: load about 15 times with `bProfiler=1` and the Aftermath monitor off; report any hang. The PERF lines in `Starlight.log` should read as before.
+
+## 0.48.8 - 2026-12-18
+
+**For the next public release notes (since 0.48.3):** after a load, ray tracing now waits a few seconds and fades in, instead of starting at once. Why: the graphics card could hang while a save loads. It is a workaround, not a confirmed fix. Anyone keeping an old `Starlight.ini` keeps the old instant start and should replace it.
+
+Ray tracing now fades in slowly after a load.
+
+- `fRtFadeSeconds` default is 3 (was 0.5). The wait before it starts is unchanged, so full ray tracing arrives about 2.5 s later than in 0.48.7.
+- If you keep an older `Starlight.ini`, change that line to get the slow fade (0 to 10 seconds).
+- Check: after a load, lighting should change gradually. Note anything that still snaps, especially as the fade ends.
+
+## 0.48.7 - 2026-12-18
+
+After a load, ray tracing now waits a few seconds before it starts. A workaround for the graphics-card hang while loading a save; the underlying fault has not been found.
+
+- The defaults change to `fRtSettleSeconds=3` (was 1) and `bRtFastReturn=0` (was 1). Each load shows the game's own look for about 4 seconds longer.
+- If you keep an older `Starlight.ini`, you keep the old timing: replace it, or change those two lines.
+- With these values (in 0.48.6, set by hand), at least 12 loads in a row had no hang. That was with NVIDIA's crash monitor on, which changes timing.
+- Check: load the same save many times with the monitor off.
+
+## 0.48.6 - 2026-12-18
+
+Fixes a bug in 0.48.5.
+
+- With no building during the loading screen, the list of meshes waiting to be built filled with repeats (204,794 entries in one load), and the card hung as the work resumed. The repeats are now removed when the screen closes.
+- Check: load the same save many times. In `Starlight.log`, "[load] loading screen closed" shows the queue size (a few thousand at most) and how many repeats were removed.
+
+## 0.48.5 - 2026-12-18
+
+A second try at the graphics-card hang while a save loads. 0.48.4 did not stop it. Not yet shown to work.
+
+- While the loading screen is open, Starlight now gives the graphics card no work at all. Before, the effects were paused but the ray-tracing copy of the scene was still built from the game's model data, which the game is replacing during a load.
+- Check: load the same save many times. After each load, watch for shadows or reflections filling in late. `Starlight.log` has "[load] loading screen open" and "[load] loading screen closed" lines.
+
+## 0.48.4 - 2026-12-18
+
+A try at the graphics-card hang while a save loads. Not yet shown to fix it.
+
+- Ray tracing now stays paused until the loading screen closes. Before, a short quiet spell during a load switched it back on under the loading screen; in the 21:44 hang today the card hung 0.55 s after that happened.
+- Check: load the same save many times. `Starlight.log` says "loading screen still open: ray tracing stays paused" when the new rule acts. After a load, ray tracing should come back as quickly as before.
+
 ## 0.48.3 - 2026-12-17
 
 The performance figures in the menu are brought up to date. No change to rendering.

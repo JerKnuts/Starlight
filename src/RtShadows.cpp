@@ -973,7 +973,7 @@ namespace rt
         // fresh phantom and history buffers stayed for the whole session (~1 GB after 35 loads).
         if (!g_oldVisBuffers.empty()) {
             const std::uint64_t now = GetTickCount64();
-            std::erase_if(g_oldVisBuffers, [now](const auto& o) { return now - o.tick > 3000 && FrameDone(o.frame); });
+            std::erase_if(g_oldVisBuffers, [now](const auto& o) { return now - o.tick > 3000 && SafeToFree(o.frame); });
         }
         const int mode = g_liveMode.load() < 0 ? g_settings.mode : g_liveMode.load();
         if (!in.tlas) return "skipped: no TLAS yet";
@@ -1003,7 +1003,7 @@ namespace rt
             const std::uint64_t need = std::uint64_t(in.width) * in.height * 8;
             if (need > g_visBytes) {
                 const std::uint64_t now = GetTickCount64();  // 0.5.157: free the ones replaced more than 3 s ago
-                std::erase_if(g_oldVisBuffers, [now](const auto& o) { return now - o.tick > 3000 && FrameDone(o.frame); });
+                std::erase_if(g_oldVisBuffers, [now](const auto& o) { return now - o.tick > 3000 && SafeToFree(o.frame); });
                 if (g_visBuffer) g_oldVisBuffers.push_back(OldVis{ std::move(g_visBuffer), now, LatestRecordedFrame() });
                 D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_DEFAULT };
                 D3D12_RESOURCE_DESC desc{};
