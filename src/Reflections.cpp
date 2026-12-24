@@ -37,6 +37,7 @@
 #include "generated/RtDlShadeCS.h"
 #include "generated/RtDlShade4CS.h"  // 0.49.11 (P48)
 #include "generated/RtLightCopyCS.h"  // 0.4.3
+#include "generated/RtLampGridCS.h"  // 0.76.0
 #include "generated/RtRrGuidesCS.h"   // 0.5.0
 
 #include <algorithm>
@@ -179,6 +180,8 @@ namespace rt
         std::atomic<bool>           g_aoFlip{ false }, g_aoView{ false }, g_aoMenuOff{ false };
         std::atomic<float>          g_aoStrengthKey{ 0.0f }, g_aoRadiusKey{ 0.0f };  // 0 = the ini value
         ComPtr<ID3D12PipelineState> g_lightCopyPso;  // 0.4.3: GPU copy of the game's lamp list
+        ComPtr<ID3D12PipelineState> g_lampGridPso;   // 0.76.0 (P75): sorts the copy into a grid
+        ComPtr<ID3D12Resource>      g_lampGridReadback;  // its header, read now and then to show the grid ran
         std::atomic<std::uint64_t> g_loadSkips{ 0 };  // 0.45.2: thumbnail / light-copy passes skipped while a save loads (logged when the scene is ready)
         // 0.5.0: DLSS Ray Reconstruction guide images (diffuse albedo, specular albedo, normal+roughness, hit distance)
         ComPtr<ID3D12PipelineState> g_rrPso;
@@ -784,7 +787,8 @@ namespace rt
         }
 
         constexpr UINT              kLightSlots = 6;  // 0.5.37: 4 -> 6 (a copy every frame now)
-        constexpr UINT64            kLightSlotBytes = 65536 + 512;  // 0.4.3: + emptied ranges at 65760
+        // 0.4.3: + emptied ranges at 65760; 0.76.0: + the lamp grid at 131072 (16 B header, 24^3 cells of 64 B)
+        constexpr UINT64            kLightSlotBytes = 131072 + 16 + 24 * 24 * 24 * 64;
         std::mutex                  g_lightLock;
         ComPtr<ID3D12Resource>      g_lightSlot[kLightSlots];
         bool                        g_lightSlotReadable[kLightSlots]{};  // false = still in its initial COPY_DEST state
@@ -1029,6 +1033,7 @@ namespace rt
                 { "reflection temporal", g_RtReflTemporalCS, sizeof(g_RtReflTemporalCS), &g_reflTemporalPso },
                 { "lamp cull", g_RtDlCullCS, sizeof(g_RtDlCullCS), &g_dlCullPso },
                 { "light copy", g_RtLightCopyCS, sizeof(g_RtLightCopyCS), &g_lightCopyPso },
+                { "lamp grid", g_RtLampGridCS, sizeof(g_RtLampGridCS), &g_lampGridPso },
                 { "RR guides", g_RtRrGuidesCS, sizeof(g_RtRrGuidesCS), &g_rrPso },
             };
             {
@@ -1340,7 +1345,8 @@ namespace rt
              g_settings.replaceAll ? g_settings.glossRoughScale : g_settings.fadeStart, g_settings.replaceAll ? g_settings.glossStrength : g_settings.fadeEnd,
              g_settings.probeAmbient, g_settings.replaceAll ? g_settings.replaceMinWeight : g_settings.minWeight,
              static_cast<UINT>(index), raw ? 0.0f : g_settings.blurPx, rts,
-             g_settings.smoothGlassTypes, (std::clamp)(g_settings.glassRoughScale, 0.0f, 1.0f),
+             (g_settings.smoothGlassTypes & 0xFFFFu) | (rts == 2u && !g_settings.halfRateMoving ? 0x80000000u : 0u),  // 0.74.1: bit 31
+             (std::clamp)(g_settings.glassRoughScale, 0.0f, 1.0f),
              records && in.vegMaterials ? in.vegMaterialCount : 0u, records && in.alphaParams ? in.alphaParamsCount : 0u,
              0u, 0u, 0.0f, 0.0f, (std::max)(g_settings.localLightScale, 0.0f), PackLocalShadows() };
         static_assert(sizeof(c) == 108);
@@ -2127,7 +2133,8 @@ namespace rt
                 g_lightSlotReadable[i] = false;
             }
             ID3D12Resource* slot = g_lightSlot[i].Get();
-            constexpr auto kRead = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            constexpr auto kRead = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+                                   D3D12_RESOURCE_STATE_COPY_SOURCE;  // 0.76.0: the grid header readback
             if (g_lightSlotReadable[i]) {
                 const D3D12_RESOURCE_BARRIER b = Transition(slot, kRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 list->ResourceBarrier(1, &b);
@@ -2151,11 +2158,56 @@ namespace rt
             list->SetComputeRootShaderResourceView(19, counts);
             rt::DredMark(list, L"SFRT Reflections lightCopyPso #9");
             list->Dispatch(16, 1, 1);
+            if (g_lampGridPso) {  // 0.76.0 (P75)
+                D3D12_RESOURCE_BARRIER uav{};
+                uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                uav.UAV.pResource = slot;
+                list->ResourceBarrier(1, &uav);
+                list->SetPipelineState(g_lampGridPso.Get());
+                const bool grid = g_settings.lampGrid;
+                list->SetComputeRoot32BitConstant(0, grid ? 1u : 0u, 2);  // Mode
+                rt::DredMark(list, L"SFRT lamp grid");
+                list->Dispatch(1, 1, 1);
+                if (grid) {
+                    list->ResourceBarrier(1, &uav);
+                    list->SetComputeRoot32BitConstant(0, 2u, 2);
+                    list->Dispatch(6, 6, 6);
+                }
+            }
             {
                 const D3D12_RESOURCE_BARRIER b = Transition(slot, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead);
                 list->ResourceBarrier(1, &b);
             }
             g_lightSlotReadable[i] = true;
+            {  // 0.76.0: every ~1200 captures, what the grid holds (proof it ran), read 300 captures after the copy
+                static unsigned captures = 0;
+                const unsigned at = captures++ % 1200;
+                if (at == 300 && g_lampGridPso && g_settings.lampGrid) {
+                    if (!g_lampGridReadback) {
+                        D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
+                        D3D12_RESOURCE_DESC bd{};
+                        bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+                        bd.Width = 16;
+                        bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+                        bd.SampleDesc.Count = 1;
+                        bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                        device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                            IID_PPV_ARGS(&g_lampGridReadback));
+                    }
+                    if (g_lampGridReadback) list->CopyBufferRegion(g_lampGridReadback.Get(), 0, slot, 131072, 16);
+                } else if (at == 600 && g_lampGridReadback) {
+                    const D3D12_RANGE range{ 0, 16 };
+                    const UINT* h = nullptr;
+                    if (SUCCEEDED(g_lampGridReadback->Map(0, &range, reinterpret_cast<void**>(const_cast<UINT**>(&h))))) {
+                        if (h[0] == 0x4452474Cu)
+                            REX::INFO("Starlight: [lamps] lamp grid: {} lamps, {:.1f} per 4 m cell on average", h[2], h[1] / 13824.0);
+                        else
+                            REX::INFO("Starlight: [lamps] lamp grid: not built");
+                        const D3D12_RANGE none{ 0, 0 };
+                        g_lampGridReadback->Unmap(0, &none);
+                    }
+                }
+            }
             g_lightNext = (i + 1) % kLightSlots;
             g_lightLastSrc = lightCb;
             const D3D12_GPU_VIRTUAL_ADDRESS va = slot->GetGPUVirtualAddress();
@@ -2624,7 +2676,8 @@ namespace rt
         g_dlH = height;
         const UINT pitch = (width * 4 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
         const UINT tilesX = (width + 15) / 16, tilesY = (height + 15) / 16;
-        const std::uint64_t need = std::uint64_t(pitch) * height, tilesNeed = std::uint64_t(tilesX) * tilesY * kDlTileStride;  // 0.5.18: near + far lists per tile
+        const std::uint64_t need = std::uint64_t(pitch) * height, tilesNeed = std::uint64_t(tilesX) * tilesY * kDlTileStride + 16;  // 0.5.18: near + far lists per tile
+        const std::uint64_t tileStats = tilesNeed - 16;  // 0.77.0: two running totals after the tiles (see DlCull)
         // 0.5.287: + two reservoir planes after the image in the RT1 copy (256 B camera rows + 8 B per pixel each; 0.5.289: 128 -> 256)
         const std::uint64_t resPlane = 256 + std::uint64_t(width) * height * 8, specNeed = need + 2 * resPlane;
         if (need + 1024 > g_dlBufBytes || specNeed > g_dlSpecBytes) {  // 0.5.278: 1 KB debug tail (+ character-shadow counters)
@@ -2757,6 +2810,7 @@ namespace rt
         if (g_testOld.load() & kOldSigns) c.flags |= 1u << 30;  // 0.49.13
         if (g_testOld.load() & kOldLamps) c.flags |= 1u << 31;  // 0.50.0
         c.fadeStart = static_cast<float>(g_dlCharCasters.load());  // 0.62.3: unused by the lamp shader otherwise
+        c.blurPx = static_cast<float>(g_settings.lampCut);        // 0.74.0: likewise
         PushConstants(list, c);
         { static int last = -1; LogTestBits("lamp", c.flags, last); }
 
@@ -2764,8 +2818,49 @@ namespace rt
         list->SetComputeRootUnorderedAccessView(4, g_dlTiles->GetGPUVirtualAddress());
         list->SetComputeRootShaderResourceView(13, in.tlas);
         list->SetPipelineState(g_dlCullPso.Get());
+        list->SetComputeRoot32BitConstant(0, g_settings.lampShapeCull ? 1u : 0u, 2);  // 0.77.0: Mode, this pass only
         rt::DredMark(list, L"SFRT Reflections dlCullPso #11");
         list->Dispatch(tilesX, tilesY, 1);
+        list->SetComputeRoot32BitConstant(0, c.mode, 2);
+        {   // 0.77.0: every 600 frames, what the shape test left out since the last read (proof it runs, and how much)
+            static ComPtr<ID3D12Resource> rb;
+            static unsigned frames = 0;
+            static UINT last[2]{};
+            const unsigned at = frames++ % 600;
+            if (at == 100) {
+                if (!rb) {
+                    D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
+                    D3D12_RESOURCE_DESC bd{};
+                    bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+                    bd.Width = 8;
+                    bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+                    bd.SampleDesc.Count = 1;
+                    bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                    device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&rb));
+                }
+                if (rb) {
+                    D3D12_RESOURCE_BARRIER b = Transition(g_dlTiles.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                    list->ResourceBarrier(1, &b);
+                    list->CopyBufferRegion(rb.Get(), 0, g_dlTiles.Get(), tileStats, 8);
+                    std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+                    list->ResourceBarrier(1, &b);
+                }
+            } else if (at == 400 && rb) {
+                const D3D12_RANGE range{ 0, 8 };
+                void* p = nullptr;
+                if (SUCCEEDED(rb->Map(0, &range, &p))) {
+                    const UINT* h = static_cast<const UINT*>(p);
+                    const UINT listed = h[0] - last[0], culled = h[1] - last[1];
+                    last[0] = h[0];
+                    last[1] = h[1];
+                    if (listed + culled > 0)
+                        REX::INFO("Starlight: [lamps] tile lists: shape test {}, {:.0f}% of in-reach lamps left out",
+                            g_settings.lampShapeCull ? "on" : "off", 100.0 * culled / (double(listed) + culled));
+                    const D3D12_RANGE none{ 0, 0 };
+                    rb->Unmap(0, &none);
+                }
+            }
+        }
         {
             const D3D12_RESOURCE_BARRIER b = Transition(g_dlTiles.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             list->ResourceBarrier(1, &b);

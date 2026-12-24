@@ -1,0 +1,30 @@
+[size=4][b]READ FIRST: what Starlight is, what can go wrong, and how to help[/b][/size]
+
+[b]What it is:[/b] real-time ray tracing for Starfield: sun, lamp and flashlight shadows, reflections on floors, metal, glass and water, and bounce lighting. F8 switches it all off and on to compare with vanilla.
+
+[b]Experimental beta, NVIDIA tested only.[/b] I made it on one RTX 5080 and have never run it on AMD.
+[list]
+[*]Heavy: about 106 fps off, about 40 at Ultra (RTX 5080, 2560x1440). Low and Medium are lighter.
+[*]It can crash or freeze, most often around a loading screen. Back up your saves.
+[*]Lights and shadows can flicker or pop, some places look wrong, and long sessions get finicky.
+[/list]
+[b]Who it is for:[/b] people with a strong NVIDIA RTX card (40 or 50 series recommended) who like trying things early and will press F8 when it misbehaves. AMD owners are welcome to try; your log would be very valuable. Not for you if you want a rock-solid long session right now.
+
+[b]I would love your logs and benchmarks.[/b] Everyone who sends one gets a shout out on the main page. Tell me the name to list.
+
+[b]1. Log[/b] (a minute, most useful): quit the game, copy [b]Documents\My Games\Starfield\SFSE\Logs\Starlight.log[/b] right away (it is rewritten each start), put it on [url=https://pastebin.com/]pastebin.com[/url] (about 300 KB) or Google Drive, and reply with the link, your graphics card and driver. Send it even if nothing went wrong.
+
+[b]2. Benchmark[/b] (5 minutes): load a save, stand still, press [b]Alt+F11[/b], touch nothing for about 4.5 minutes (Alt+F11 again cancels). Then send [b]results.csv[/b] from the newest [b]Bench <date time>[/b] folder in [b]Documents\My Games\Starfield\SFSE\Logs\Starlight Logs[/b], plus your Starlight.log. Best for comparing: 2560x1440, DLSS Quality, Frame Generation off, but tell me what you used.
+
+[b]3. Something wrong:[/b] press F8 (if it goes away, it is Starlight). Aim at it, press [b]Numpad .[/b] (NumLock on), take a screenshot with RT on and off, then send your log, screenshots, where you were, your card and quality setting. After a crash add the newest file in Documents\My Games\Starfield\SFSE\Crashlogs.
+
+[size=4][b]DLSS Ray Reconstruction (NVIDIA only, optional)[/b][/size]
+NVIDIA's AI cleanup makes the picture much smoother. It needs Streamline files that are [b]not[/b] in Starlight's download. Everything else works without them.
+[list=1]
+[*]Download [url=https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip]streamline-sdk-v2.14.16.zip[/url] (must be 2.14.16). Open its [b]bin\x64[/b] folder, not "development".
+[*]Take these 11 files: sl.interposer.dll, sl.common.dll, sl.dlss.dll, sl.dlss_d.dll, sl.dlss_g.dll, sl.nis.dll, sl.pcl.dll, sl.reflex.dll, nvngx_dlss.dll, nvngx_dlssd.dll, nvngx_dlssg.dll.
+[*]They go in the [b]game folder[/b] (next to Starfield.exe), not Data. MO2: install Kezyma's Root Builder, make a mod folder with a [b]Root[/b] folder inside holding the files, tick it, and build. By hand: back up any sl.*.dll and nvngx_*.dll already there, then copy over them.
+[/list]
+[b]Every sl.*.dll must be the same version or the game crashes at start-up.[/b] Disable other mods that bring Streamline or DLSS files. Starlight shows an on-screen warning if the files are missing.
+
+Thank you for trying it. Every log helps.

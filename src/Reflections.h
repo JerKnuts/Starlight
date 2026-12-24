@@ -29,6 +29,9 @@ namespace rt
         bool  replaceAll = true;      // 0.2.31: RT at every roughness; the game's cubemap reflection is never shown
         float replaceMinWeight = 0.0f;  // 0.2.31: in replace-all mode, fainter pixels fade out (0.2.34 smooth 0.01; 0.2.37: 0 = trace every pixel)
         int   traceScale = 2;         // 0.2.34: 1 = a ray per pixel, 2 = a ray per 2x2 block
+        bool  lampShapeCull = true;   // 0.77.0: tile lamp lists also leave out lamps whose beam misses the tile
+        bool  lampGrid = false;       // 0.76.0 (P75): ray hits read a grid of nearby lamps; 0.76.1: off, no gain
+        bool  halfRateMoving = false;  // 0.74.1: half rate takes the 4 pixels of a block in turn (as 0.70.0), to compare
         int   samples = 1;            // 0.45.8: glossy rays per cell a frame (trace passes, averaged); the quality level sets it (less noise, more GPU time)
         bool  hitShadows = true;      // 0.2.34: sun shadow ray at each reflection hit
         unsigned smoothGlassTypes = 4;  // 0.2.46: bit n = G-buffer material type n is glass (0.2.47: default type 2 = glass)
@@ -54,6 +57,7 @@ namespace rt
         float fireBrightness = 1.6f;    // 0.6.61: [RT] fFireBrightness: firelight brightness against the game's (1 = the same)
         bool  rtLampSpatial = true;     // 0.5.289: [RT] bRTLampSpatialReuse: and from neighbouring pixels (spatial reuse)
         bool  rtAllLampShadows = true;  // 0.6.74: [RT] bRTAllLampShadows: the game's unshadowed (fill) lamps get shadows too
+        int   lampCut = 0;            // 0.74.0: benchmark only: 1 no second soft ray, 2 no grate ray, 4 no lamp shadow rays
         int   lampShadowsSampled = -1;  // 0.5.290: full lamp shadow rays while sampling is on (quality preset; -1 = localShadowRays)
         // 0.3.0: RT diffuse GI (replaces the game's indirect diffuse, GatherIndirect SV_Target0)
         int   giMode = 1;               // 0 off, 1 on, 2 debug: GI light alone on grey surfaces

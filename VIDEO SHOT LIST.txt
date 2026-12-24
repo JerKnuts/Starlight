@@ -1,0 +1,67 @@
+STARLIGHT - VIDEO SHOT LIST (about 75 seconds)
+
+SETUP (once)
+- Quality: Ultra if it records smoothly, otherwise High. Not Insane. DLSS + Ray Reconstruction on, Frame Generation on.
+- Record at your native resolution, 60 fps, high bitrate. Keep game audio on its own track if your recorder can.
+- Hide the HUD: open the console, type  tm  , press Enter. Type the same again to bring it back (you type it blind).
+  It should also hide Starlight's on-screen key messages; record a 10 s test to make sure.
+- For smooth camera moves, try the free camera (console: tfc). Test once that ray tracing looks right with it.
+- Before recording a spot, stand there 10 seconds so lighting and signs settle.
+
+MOVING SHOTS WITH CAMERA TRACKS (same path, RT off then on)
+  1. Stand at the start. Press Alt+Page Up, walk the shot, press Alt+Page Up again.
+  2. Walk out of the shot (your character stays where you leave them).
+  3. Start your screen recorder and press Alt+Page Down. Hands off keyboard and mouse.
+     It hides the HUD, keeps people moving, plays with ray tracing off then on, and puts everything back.
+  Trim the console opening and closing from the start and end of the recording.
+
+HOW TO RECORD EVERY "BEFORE / AFTER" CLIP
+  1. Press F8 (ray tracing off). Frame the shot.
+  2. Start recording. Hold 3 seconds.
+  3. Press F8. Hold 5 seconds, without moving the camera.
+  4. Then, if the clip says "move", pan or walk slowly for 4 seconds.
+Record each clip twice.
+
+CLIPS (in video order)
+
+1. OPENER - 5 s - Neon, a street with big signs and a wet floor or glass.
+   Your most dramatic shot. Start on RT off for 1 s only, then on.
+   Watch for: coloured light from the signs, reflections in the floor.
+
+2. REFLECTIONS, WATER - 10 s - New Atlantis, one of the pools.
+   Low camera angle so buildings show in the water. Then move.
+
+3. REFLECTIONS, INDOORS - 10 s - Astral Lounge or Ryujin (Neon).
+   Shiny floor or glass wall with people behind it. Then move.
+
+4. LAMP SHADOWS - 10 s - The Lodge, sitting area.
+   Have a companion or NPC walk between a lamp and a wall.
+   Watch for: a moving shadow that is missing with RT off.
+
+5. SCREENS AND SIGNS - 8 s - Neon Core, or a ship cockpit with the room lights low.
+   Look at the screen or sign first, then turn to the surface it lights.
+
+6. SUN SHADOWS - 10 s - outdoors in low sun: New Atlantis plaza, or a planet with plants and fences.
+   Thin shapes (leaves, railings) show it best. Then move.
+
+7. BOUNCE LIGHT AND CORNERS - 10 s - a small room with one strong lamp and a coloured wall, or clutter on shelves.
+   Watch for: coloured spill, darker creases and undersides.
+
+8. PEOPLE - 6 s - a close walk-past of an NPC under a lamp.
+   Skip this clip if faces, eyes or edges look wrong in your test.
+
+9. END CARD - 6 s - your best RT-on still, with this text:
+   STARLIGHT - Starfield Ray Tracing
+   Free beta on Nexus Mods
+   Tested on NVIDIA RTX. AMD untested.
+
+CHECK EACH CLIP BEFORE KEEPING IT
+- No sparkling dots, flickering lamps or blotchy walls.
+- The difference is visible on a phone screen. If you have to point at it, pick another angle.
+- No HUD or key message.
+
+TITLE IDEA
+  Starfield Ray Tracing - Before and After (Free Beta, Out Now)
+
+WHEN YOU HAVE THE CLIPS
+  Put them in one folder inside this project and name them by clip number (1a, 1b, 2a, ...).

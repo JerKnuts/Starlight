@@ -1,0 +1,39 @@
+[size=4][b]Starlight 0.64.2 is up: ray traced ambient occlusion and better characters[/b][/size]
+
+Soft shadows now sit in corners, creases and under objects, and people look much better lit.
+
+[b]Please read before updating:[/b] replace your old Starlight.ini with the new one. It has safer loading settings.
+
+[b]New[/b]
+
+[list]
+[*]Ray Traced Ambient Occlusion. It has its own On / Off switch, preview pictures in the settings menu, and a key (Numpad / by default).
+[*]Bounce light on characters.
+[*]Better skin shading from ray traced lamps.
+[*]Helmets and collars now cast lamp shadows on faces and suits.
+[/list]
+
+[b]Fixed[/b]
+
+[list]
+[*]Black eyes with Bounce Lighting on.
+[*]Dim eyes and reddish skin with RT Lamps on.
+[*]Characters now cast lamp shadows from lamps placed close to them, in third person and photo mode.
+[*]Your hidden first person arms no longer cast shadows in third person.
+[*]Less ghosting on characters in reflections.
+[*]Bright dots on and behind people with Bounce Lighting.
+[*]Smoother bounce light on Low and Medium.
+[*]Endless loading on a new game.
+[*]More protection against crashes and freezes around menus and loading screens.
+[/list]
+
+[b]Changes[/b]
+
+[list]
+[*]Ray tracing no longer comes back the instant a loading screen ends. It waits a few seconds, builds what is near you first, then fades in. Instant return could hang the graphics card.
+[*]Fire light no longer flickers, for now.
+[*]Insane uses fewer bounce light rays, so it should run faster.
+[*]AMD cards start with Bounce Lighting and RT Lamps off, and the benchmark leaves them off. Those two are very slow on AMD and froze a tester's PC.
+[/list]
+
+[b]Known issue:[/b] the game can still crash or freeze, mostly around loading screens and menus. If it does, please send your Starlight.log.

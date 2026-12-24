@@ -1,0 +1,28 @@
+TITLE:
+Starlight: a ray tracing mod for Starfield (NVIDIA RTX only so far, early beta) - looking for testers and logs
+
+BODY:
+I've released the first public beta of **Starlight**, a free, open-source SFSE plugin that adds real-time ray tracing to Starfield: sun shadows, lamp and flashlight shadows, reflections on floors, metal, glass and water, and bounce lighting that carries colour around a room. Objects cast shadows and show reflections where they really are, even off screen, instead of using the game's pre-made tricks. F8 switches it all off and on, so you can compare with vanilla at the same spot.
+
+**Nexus page:** <PASTE NEXUS LINK HERE>
+**Source (GPL-3.0):** https://github.com/JerKnuts/Starlight
+
+**What you should know before trying it**
+
+- It has only been tested on NVIDIA. I made it on one RTX 5080 and have never run it on an AMD card, so I don't know how it behaves there.
+- It's heavy. On my 5080 at 2560x1440 with DLSS Quality, I get about 99 fps with it off, about 52 at Low, 40 at Medium, 36 at High and 33 at Ultra. A 40 or 50 series card is recommended.
+- It can crash or freeze the game, most often around loading screens. Back up your saves.
+- Lights and shadows can flicker or pop, some places look wrong, and long play sessions get finicky.
+- Needs Starfield 1.16.244, SFSE and Address Library. DLSS Ray Reconstruction is optional (NVIDIA's Streamline files, which aren't included; the steps are in the sticky post on the Nexus page).
+
+**What I'd love help with**
+
+I'm one person with one PC, so every log from someone else shows me something I can't see myself.
+
+1. **Send me your log.** Quit the game, then copy `Documents\My Games\Starfield\SFSE\Logs\Starlight.log` right away (it's rewritten each time you start the game). It's about 300 KB, so you can paste it on pastebin.com or use Google Drive. Please include your graphics card and driver version, even if nothing went wrong.
+2. **Run the benchmark (about 5 minutes).** Load a save, stand still, press Alt+F11 and don't touch anything. It tries every setting and records your frame rates. Then send the `results.csv` from the newest "Bench" folder in `Starlight Logs` (next to the log), plus your Starlight.log. For numbers I can compare: 2560x1440, DLSS Quality, Frame Generation off.
+3. **Tell me what looks wrong.** Press F8 to check it's Starlight and not the game or another mod. Aim at the problem and press Numpad . (NumLock on), take a screenshot with ray tracing on and one with it off, and send me the log.
+
+Everyone who sends a log or a benchmark gets a shout out on the Nexus page. Reply here, comment on the Nexus page, or open an issue on GitHub.
+
+(If I add screenshots, I'll list the other mods in the comments.)

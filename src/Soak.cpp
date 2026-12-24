@@ -91,6 +91,8 @@ namespace rt::soak
         // ---- GPU and CPU time ----
         double g_gpuSum[kGpuChannels]{};
         std::uint32_t g_gpuN[kGpuChannels]{};
+        double g_partSum[kSceneParts]{};  // 0.69.0
+        std::uint32_t g_partN[kSceneParts]{};
         const char* const kGpuNames[kGpuChannels] = { "blas", "tlas", "sun", "soft", "refl", "gi", "lamps", "glass", "capture", "guides", "ao" };
         double g_cpuSum[kCpuSections]{};
         double g_cpuFrameMax = 0;
@@ -821,6 +823,12 @@ namespace rt::soak
                 g_gpuSum[c] = 0;
                 g_gpuN[c] = 0;
             }
+            static const char* const kPartNames[kSceneParts] = { "skin", "chblas", "list", "tlasbuild" };  // 0.69.0
+            for (std::uint32_t i = 0; i < kSceneParts; ++i) {
+                gpu += std::format(" s_{}={:.2f}", kPartNames[i], g_partN[i] ? g_partSum[i] / g_partN[i] : 0.0);
+                g_partSum[i] = 0;
+                g_partN[i] = 0;
+            }
             std::string cpu;
             double cpuTotal = 0;
             for (std::uint32_t c = 0; c < kCpuSections; ++c) {
@@ -1086,6 +1094,7 @@ namespace rt::soak
                 return io.ReadTransferCount;
             };
             std::uint64_t stuckSince = 0, lastSaid = 0, cpuWas = cpuMs(), readWas = readBytes(), at = GetTickCount64();
+            const char* stuckKind = "FREEZE";  // 0.64.5: the closing line has the tag of the lines before it
             while (Enabled()) {
                 Sleep(500);
                 const std::uint64_t now = GetTickCount64(), tick = g_lastTickMs.load();
@@ -1101,16 +1110,22 @@ namespace rt::soak
                             menus = g_menus.empty() ? "none" : g_menus;
                             g_lock.unlock();
                         }
-                        Write("FREEZE", std::format("no game frames for {:.1f} s; processor {:.1f} cores busy, {:.0f} MB read from disk, menus: {}, game in front before: {}",
-                            (now - stuckSince) / 1000.0, (cpu - cpuWas) / 1000.0 / secs, (read - readWas) / 1048576.0, menus, g_tickFocus.load() ? "yes" : "no"));
+                        // 0.64.3: no frames are counted while a full-screen menu is open, so every pause read as a freeze in
+                        // testers' logs. Still written (a menu can hang too), but as MENU and saying so.
+                        const bool inMenu = rt::MenuPaused();
+                        const char* kind = inMenu ? "MENU" : "FREEZE";
+                        stuckKind = kind;
+                        Write(kind, std::format("no game frames for {:.1f} s; processor {:.1f} cores busy, {:.0f} MB read from disk, menus: {}, game in front before: {}",
+                            (now - stuckSince) / 1000.0, (cpu - cpuWas) / 1000.0 / secs, (read - readWas) / 1048576.0, menus, g_tickFocus.load() ? "yes" : "no") +
+                            (inMenu ? " (a full-screen menu is open: normal unless the screen is stuck)" : ""));
                         cpuWas = cpu;
                         readWas = read;
                         const std::string where = SampleThreads();
-                        Write("FREEZE", "  busiest threads: " + where);
+                        Write(kind, "  busiest threads: " + where);
                         at = GetTickCount64();
                     }
                 } else {
-                    if (stuckSince) Write("FREEZE", std::format("frames again after {:.1f} s", (tick - stuckSince) / 1000.0));
+                    if (stuckSince) Write(stuckKind, std::format("frames again after {:.1f} s", (tick - stuckSince) / 1000.0));
                     stuckSince = 0;
                     cpuWas = cpuMs();
                     readWas = readBytes();
@@ -1392,6 +1407,8 @@ namespace rt::soak
         std::mutex    g_benchLock;
         double        g_benchSum[kGpuChannels]{};
         std::uint32_t g_benchN[kGpuChannels]{};
+        double        g_benchPart[kSceneParts]{};
+        std::uint32_t g_benchPartN[kSceneParts]{};
     }
 
     bool BenchEvents(std::uint64_t (&totals)[4])
@@ -1422,12 +1439,33 @@ namespace rt::soak
     {
         std::lock_guard lock(g_benchLock);
         for (std::uint32_t i = 0; i < kGpuChannels; ++i) { g_benchSum[i] = 0.0; g_benchN[i] = 0; }
+        for (std::uint32_t i = 0; i < kSceneParts; ++i) { g_benchPart[i] = 0.0; g_benchPartN[i] = 0; }
     }
 
     void BenchRead(double (&ms)[kGpuChannels])
     {
         std::lock_guard lock(g_benchLock);
         for (std::uint32_t i = 0; i < kGpuChannels; ++i) ms[i] = g_benchN[i] ? g_benchSum[i] / g_benchN[i] : 0.0;
+    }
+
+    void ScenePartMs(ScenePart part, double ms)
+    {
+        if (part >= kSceneParts || !(ms >= 0.0) || ms > 1000.0) return;
+        {
+            std::lock_guard bench(g_benchLock);
+            g_benchPart[part] += ms;
+            ++g_benchPartN[part];
+        }
+        if (!Enabled()) return;
+        std::lock_guard lock(g_lock);
+        g_partSum[part] += ms;
+        ++g_partN[part];
+    }
+
+    void BenchReadScene(double (&ms)[kSceneParts])
+    {
+        std::lock_guard bench(g_benchLock);
+        for (std::uint32_t i = 0; i < kSceneParts; ++i) ms[i] = g_benchPartN[i] ? g_benchPart[i] / g_benchPartN[i] : 0.0;
     }
 
     void GpuMs(GpuChannel ch, double ms)
@@ -1512,12 +1550,14 @@ namespace rt::soak
     }
 
     void NoteCharacterBounds(std::uint64_t frame, std::uint32_t instance, std::uint32_t mesh, std::uint32_t slot, float dist, const float ext[3],
-        std::uint32_t nonFinite, bool leftOut, float restSize)
+        std::uint32_t nonFinite, bool leftOut, float restSize, std::uint32_t shape)
     {
         if (!Enabled()) return;
         const auto now = Clock::now();
         std::lock_guard lock(g_lock);
-        const std::uint64_t key = (std::uint64_t(instance) << 32) | mesh;
+        // 0.79.1: by the copy's geometry, not its mesh number (as the guard since 0.34.6). The game reuses the numbers, so a
+        // 0.3 m part inherited a 1.0 m part's usual size and was counted as collapsed every frame (104 in one run).
+        const std::uint64_t key = (std::uint64_t(instance) << 32) | shape;
         CharSize& cs = g_charSizes[key];
         const float size = (std::max)({ ext[0], ext[1], ext[2] });
         std::string what;

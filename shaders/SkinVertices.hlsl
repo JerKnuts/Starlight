@@ -88,6 +88,7 @@ void ResolveMesh()
 }
 float3 SkinVertex(uint v);
 float3 BindPosition(uint v, out bool preSkinned);
+bool EmptySource();
 
 [numthreads(64, 1, 1)]
 void main(uint3 tid : SV_DispatchThreadID)
@@ -110,7 +111,9 @@ void main(uint3 tid : SV_DispatchThreadID)
     // 0.2.35: copy this slot's indices out of the shared pool, clamped to the vertex count. An index past the
     // vertices is undefined behaviour for a BLAS build and hung the GPU (the pool range can change under a
     // character whose mesh streams while it holds a slot).
-    if (v < IndexCount)
+    // 0.81.0 (P72): Dump 64 = this copy's structure is refitted this frame. A refit needs the same indices as the full
+    // build it starts from (the pool can change while a mesh streams), so they are left as they are.
+    if (v < IndexCount && (Dump & 64u) == 0u)
         OutIndices.Store(v * 4, min(LoadU16(IndexPool, (FirstIndex + v) * 2), VertexCount - 1));
     // 0.5.50: frozen-pose check. 0.5.200: double-buffered by frame parity (audit H2): every thread reads last frame's copy
     // and thread 0 writes the next one into the other copy. Before, thread 0 updated the state other thread groups were
@@ -201,9 +204,23 @@ void main(uint3 tid : SV_DispatchThreadID)
         const float3 rel = PerSceneRows[0].xyz - t;
         held = abs(bq.x) + abs(bq.y) <= 0.03f && length(rel.xy) < 1.2f && rel.z > -0.6f && rel.z < 2.5f;
     }
+    // 0.76.2: sometimes a mesh's source positions read as all zero for a moment (soak: "COLLAPSED ... bind-pose size 0.0 m"),
+    // which squashed the copy to a point: the character dropped out of shadows and reflections. Then nothing is written and
+    // the buffer keeps the last good pose (Dump 32: it holds this copy's pose).
+    bool empty = false;
+    if (!frozen)
+    {
+        bool preE;
+        if (all(BindPosition(v, preE) == 0.0f) && !preE)
+            empty = EmptySource();
+        if (empty && v == 0u)  // 4 = kept the last pose, 8 = nothing to keep (the CPU counts both)
+            SlotState.Store(kBindOff + (Frame & 1u) * kBank + Slot * 32u + 28u, (Dump & 32u) != 0u ? 4u : 8u);
+        if (empty && (Dump & 32u) != 0u)
+            return;
+    }
     if (!held)
         Out.Store3(v * 12, asuint(o));
-    if (!frozen && GuardOn != 0u)  // 0.5.272: bind-pose bounds (for the exploded-copy check in CullStretched)
+    if (!frozen && GuardOn != 0u && !empty)  // 0.5.272: bind-pose bounds (for the exploded-copy check in CullStretched)
     {
         bool pre;
         const float3 bp = BindPosition(v, pre);
@@ -323,6 +340,14 @@ float3 BindPosition(uint v, out bool preSkinned)
     return float3(int(LoadU16(vb, a) << 16) >> 16, int(LoadU16(vb, a + 2) << 16) >> 16, int(LoadU16(vb, a + 4) << 16) >> 16) * scale;
 }
 
+// 0.76.2: three vertices spread over the mesh all at the origin = no data, not a vertex that happens to sit there.
+bool EmptySource()
+{
+    bool pre;
+    const float3 a = BindPosition(0u, pre), b = BindPosition(VertexCount / 2u, pre), c = BindPosition(VertexCount - 1u, pre);
+    return !pre && all(a == 0.0f) && all(b == 0.0f) && all(c == 0.0f);
+}
+
 // 0.5.270: stretched-triangle guard, one thread per triangle, run after main() for the same slot. In a firefight with robots
 // the copies of their broken-off parts "exploded" (soak 2026-12-03 20.24: parts usually 0.2-0.7 m across spanning 4-24 m):
 // some vertices followed bones the game no longer updates, so thousands of long thin triangles crossed the room. Every ray
@@ -333,6 +358,22 @@ float3 BindPosition(uint v, out bool preSkinned)
 static const float kMaxJump = 0.6f;  // 0.5.282: m a part's box centre may move per frame
 static const float kMaxDisplace = 2.5f;  // 0.5.281: m a vertex may move from its bind-pose position
 static const float kAwayMargin = 1.0f;  // 0.5.280: m a copy may reach outside its learned box before it's left out
+// 0.81.1 (P72): take a triangle out of the structure. Normally by collapsing its indices. While copies are refitted
+// (Dump 128) the triangle list must not change, so its vertices go to one point instead (a whole copy left out: all of
+// them end up on the origin).
+void Drop(uint tri)
+{
+    if ((Dump & 128u) == 0u)
+    {
+        OutIndices.Store3(tri * 12u, uint3(0u, 0u, 0u));
+        return;
+    }
+    const uint3 i = OutIndices.Load3(tri * 12u);
+    Out.Store3(i.x * 12u, uint3(0u, 0u, 0u));
+    Out.Store3(i.y * 12u, uint3(0u, 0u, 0u));
+    Out.Store3(i.z * 12u, uint3(0u, 0u, 0u));
+}
+
 [numthreads(64, 1, 1)]
 void CullStretched(uint3 tid : SV_DispatchThreadID)
 {
@@ -350,7 +391,7 @@ void CullStretched(uint3 tid : SV_DispatchThreadID)
         const float3 q0 = asfloat(Out.Load3(s.x * 12u)), q1 = asfloat(Out.Load3(s.y * 12u)), q2 = asfloat(Out.Load3(s.z * 12u));
         if (max(length(q1 - q0), max(length(q2 - q1), length(q0 - q2))) > 2.0f)
         {
-            OutIndices.Store3(tri * 12u, uint3(0u, 0u, 0u));
+            Drop(tri);
             return;
         }
     }
@@ -388,9 +429,9 @@ void CullStretched(uint3 tid : SV_DispatchThreadID)
                                all(abs(mid) <= 0.3f * ext);
             if (cloud)
             {
-                OutIndices.Store3(tri * 12u, uint3(0u, 0u, 0u));
+                Drop(tri);
                 if (tri == 0u)
-                    SlotState.Store(kBindOff + (Frame & 1u) * kBank + Slot * 32u + 28u, 1u);
+                    SlotState.Store(kBindOff + (Frame & 1u) * kBank + Slot * 32u + 28u, 1u | (2u << 8));
                 return;
             }
         }
@@ -426,18 +467,20 @@ void CullStretched(uint3 tid : SV_DispatchThreadID)
     const float3 b0 = BindPosition(idx.x, preSkinned);
     if (preSkinned)
         return;
+    if ((Dump & 32u) != 0u && all(b0 == 0.0f) && EmptySource())
+        return;  // 0.76.2: main() kept the last pose; its triangles stay
     if (jumped)
     {
-        OutIndices.Store3(tri * 12u, uint3(0u, 0u, 0u));
+        Drop(tri);
         if (tri == 0u)
-            SlotState.Store(kBindOff + (Frame & 1u) * kBank + Slot * 32u + 28u, 1u);  // caught: the CPU holds it out ~0.5 s
+            SlotState.Store(kBindOff + (Frame & 1u) * kBank + Slot * 32u + 28u, 1u | (4u << 8));  // caught: the CPU holds it out
         return;
     }
     // 0.5.276: a copy caught in the last ~0.5 s stays out (GuardMinY = 1, set on the CPU): the owner's recording (one robot,
     // shot at) showed the broken shadow lasting several frames, and frames between catches that passed the tests showed it.
     if (GuardMinY > 0.5f)
     {
-        OutIndices.Store3(tri * 12u, uint3(0u, 0u, 0u));
+        Drop(tri);
         if (tri == 0u)  // 2 = held out: the CPU doesn't learn from it, and (unlike 1 = caught) it doesn't renew the hold
             SlotState.Store(kBindOff + (Frame & 1u) * kBank + Slot * 32u + 28u, 2u);
         return;
@@ -507,9 +550,11 @@ void CullStretched(uint3 tid : SV_DispatchThreadID)
             const bool below = pmn.z < -2.5f;
             if (garbage || overNormal || away || below || posed > rest * 1.5f + 0.75f)
             {
-                OutIndices.Store3(tri * 12u, uint3(0u, 0u, 0u));
+                Drop(tri);
                 if (tri == 0u)
-                    SlotState.Store(bb + 28u, 1u);  // "copy left out this frame" for the soak monitor
+                    // "copy left out this frame", and which tests said so (0.80.2; named in Blas.cpp's [guard] line)
+                    SlotState.Store(bb + 28u, 1u | (((garbage ? 8u : 0u) | (overNormal ? 16u : 0u) | (away ? 32u : 0u) |
+                                                     (below ? 64u : 0u) | (posed > rest * 1.5f + 0.75f ? 128u : 0u)) << 8));
                 return;
             }
         }
@@ -525,7 +570,14 @@ void CullStretched(uint3 tid : SV_DispatchThreadID)
     const float disp = max(length(p0 - b0), max(length(p1 - b1), length(p2 - b2)));
     if (all(now <= rest * 2.0f + 0.5f) && !(disp > kMaxDisplace))
         return;
-    OutIndices.Store2(tri * 12u + 4u, uint2(idx.x, idx.x));
+    if ((Dump & 128u) == 0u)
+        OutIndices.Store2(tri * 12u + 4u, uint2(idx.x, idx.x));
+    else
+    {   // 0.81.1: a stretched or thrown vertex goes back to its bind pose (on the body) instead
+        Out.Store3(idx.x * 12u, asuint(all(isfinite(b0)) ? b0 : 0.0f.xxx));
+        Out.Store3(idx.y * 12u, asuint(all(isfinite(b1)) ? b1 : 0.0f.xxx));
+        Out.Store3(idx.z * 12u, asuint(all(isfinite(b2)) ? b2 : 0.0f.xxx));
+    }
     // counted with the vertex guard's (high half of the bounds entry's last dword): the soak monitor's "the guard acted"
     SlotState.InterlockedAdd(kBoundsOff + (Frame & 1u) * kBank + Slot * 32u + 28u, 0x10000u);
 }

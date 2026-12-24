@@ -15,6 +15,7 @@
 #include "Reflections.h"  // 0.2.63: ForgetReflectionInputs
 #include "RtShadows.h"    // 0.5.134: PhantomBits
 #include "Soak.h"         // 0.5.205: soak monitor
+#include "Terrain.h"      // 0.65.0: the drawn ground
 #include "StreamlineHooks.h"  // 0.6.76: RequestDlssHistoryReset
 
 #include <wrl/client.h>
@@ -108,7 +109,7 @@ namespace rt
         // ray tracing returns once they are done; the far ones follow at the same after-load rate while it runs.
         // Wanted: screen closed. Reading: the distance pass is on the GPU. Ordered: queue sorted, far meshes marked.
         enum class Near { Off, Wanted, Reading, Ordered };
-        std::atomic<bool>      g_nearFirst{ true };
+        std::atomic<bool>      g_nearFirst{ false };
         Near                   g_near = Near::Off;
         std::uint64_t          g_nearRecorded = 0;
         std::uint32_t          g_nearMeshes = 0;   // entries in the recorded pass
@@ -117,6 +118,10 @@ namespace rt
         std::vector<bool>      g_isFar;            // by mesh index, only while Ordered
         bool                   g_nearDone = false; // 0.64.1: the near-done line was written
         constexpr float        kNearMetres = 40.0f;
+        // 0.64.4: two GPU hangs as ray tracing returned with far meshes still building (owner, 2026-12-24, one save, 2 of 3
+        // loads). Far meshes now wait until it has been back for this long.
+        constexpr std::uint64_t kFarHoldMs = 10000;
+        std::uint64_t           g_farHoldUntil = 0;  // GetTickCount64; 0 = the hold's end has been logged
         constexpr std::uint64_t kNearDelayFrames = 10;  // let the camera and the record table settle after the screen
 
         // Queued meshes that still hold ray tracing back.
@@ -462,6 +467,7 @@ namespace rt
                 if (!LookupHeapIndex(table, kBindlessFirst + (pos & 0x3FFF), vb) || !vb.resource) continue;
                 e.buildKey = key;
                 e.queued = true;
+                if (i < g_isFar.size()) g_isFar[i] = false;  // 0.64.4: the camera came near it: no hold
                 g_queue.push_front(i);
                 ++g_wantedQueued;
             }
@@ -535,8 +541,10 @@ namespace rt
                     if (!g_compact[i].frame) { batch = &g_compact[i]; batchSlot = i; }
             }
             const auto perFrame = (g_afterLoad || (g_near == Near::Ordered && g_settings.buildsAfterLoad > 0)) ? (std::min)(g_settings.buildsAfterLoad, g_settings.buildsPerFrame) : g_settings.buildsPerFrame;
+            const bool holdFar = g_near == Near::Ordered && (g_afterLoad || GetTickCount64() < g_farHoldUntil);  // 0.64.4
             while (!g_queue.empty() && builds < perFrame) {
                 const std::uint32_t mi = g_queue.front();
+                if (holdFar && mi < g_isFar.size() && g_isFar[mi]) break;  // near ones are in front (NearStep)
                 g_queue.pop_front();
                 auto& e = g_entries[mi];
                 e.queued = false;
@@ -909,6 +917,9 @@ namespace rt
             std::uint32_t          builtInstance = ~0u, builtMesh = 0, builtVcount = 0, builtIcount = 0, builtFirst = 0;
             std::uint64_t          builtFrame = 0;
             D3D12_GPU_VIRTUAL_ADDRESS builtVa = 0;
+            // 0.81.0 (P72): refit. refittable = the structure was built with ALLOW_UPDATE and the index buffer is untouched since
+            bool                   refittable = false, refitNow = false;
+            std::uint32_t          refits = 0;
         };
 
         // 0.48.0: copies farther than this are re-posed every kFarEvery-th frame (their slots staggered). They still move with
@@ -938,6 +949,10 @@ namespace rt
             std::uint64_t               built = 0, lastLog = 0;
         } g_skin;
         std::atomic<bool> g_skinDumpRequested{ false };  // 0.5.52
+        std::atomic<std::uint64_t> g_refitCount{ 0 }, g_fullCharBuilds{ 0 };  // 0.81.0
+        // 0.81.1: the first condition that forced a full build while refit was on; the last two are counted whatever happened
+        enum RefitWhy { kWhyFirst, kWhySchedule, kWhyOther, kWhyShape, kWhyBuffer, kWhyGap, kWhyGuard, kWhyMeshNo, kWhyIndexStart, kWhyCount };
+        std::atomic<std::uint64_t> g_refitWhy[kWhyCount]{};
         // 0.5.66: near-camera instance dump (Numpad .): BuildInstances writes it into the counter buffer after +64.
         constexpr std::uint64_t kCounterBytes = 64 + 48 * 64;            // near-camera dump (read back on request)
         constexpr std::uint64_t kDumpOff = 4096 + 2 * (1u << 19) * 4 + 8192 + 16384;  // 0.37.18
@@ -1251,7 +1266,29 @@ namespace rt
                             std::int32_t bnd[8];
                             std::memcpy(bnd, bank + 2 * kSkinBank + s * 32, 32);
                             const bool leftOut = static_cast<std::uint32_t>(bnd[0]) == stamp && bnd[7] != 0;  // 1 caught, 2 held
-                            if (leftOut && bnd[7] == 1) { gb.lastDrop = f; if (++gb.catches == kCatchesOut) ++g_copiesBanned; }
+                            if (leftOut && (bnd[7] & 0xFF) == 1) {
+                                // 0.80.2: count episodes, not frames. This answer is kRing (5) frames old, so one bad moment was
+                                // caught 5 times before the hold started, past kCatchesOut: 22 copies out until the next load in a
+                                // peaceful crowd (Astral Lounge, 2026-12-26). A new episode = the last hold had run out.
+                                if (!gb.lastDrop || f > gb.lastDrop + kDropHold) {
+                                    const bool out = ++gb.catches == kCatchesOut;
+                                    if (out) ++g_copiesBanned;
+                                    static std::uint32_t s_lines = 0;
+                                    if (s_lines < 80) {
+                                        ++s_lines;
+                                        static constexpr const char* kWhy[] = { "cloud", "jumped", "random positions", "over its normal size",
+                                            "away from where it sits", "below the feet", "over its bind-pose size" };
+                                        std::string why;
+                                        for (int i = 0; i < 7; ++i)
+                                            if (bnd[7] & (0x200 << i)) why += (why.empty() ? "" : ", ") + std::string(kWhy[i]);
+                                        REX::INFO("Starlight: [guard] frame {}: instance {} mesh {} ({:.1f} m away) caught: {}; box {:.1f} x {:.1f} x {:.1f} m, "
+                                                  "lowest point {:.1f} m, episode {}{}", f, g_skinBounds.inst[ring][s], g_skinBounds.mesh[ring][s],
+                                            g_skinBounds.dist[ring][s], why, ext[0], ext[1], ext[2], e[3] / 100.0f, gb.catches,
+                                            out ? ": out until the next load" : "");
+                                    }
+                                }
+                                gb.lastDrop = f;
+                            }
                             if (!leftOut && nonFinite == 0 && e[1] <= e[4] && size > 0.0f) {
                                 if (gb.nHi < kGuardLearn) { gb.hi = (std::max)(gb.hi, size); ++gb.nHi; }
                                 else if (size <= gb.hi * 1.5f + 0.5f) gb.hi = (std::max)(gb.hi * 0.998f, size);
@@ -1291,8 +1328,17 @@ namespace rt
                         const bool bindOk = static_cast<std::uint32_t>(bnd[0]) == stamp && bnd[1] <= bnd[4];
                         const float rest = bindOk ? (std::max)({ bnd[4] - bnd[1], bnd[5] - bnd[2], bnd[6] - bnd[3] }) / 100.0f : -1.0f;
                         if (bindOk && bnd[7] != 0) ++g_copiesDropped;
+                        if (static_cast<std::uint32_t>(bnd[0]) == stamp && (bnd[7] == 4 || bnd[7] == 8)) {  // 0.76.2
+                            static std::uint64_t held = 0, lost = 0, last = 0;
+                            ++(bnd[7] == 4 ? held : lost);
+                            if (const auto now = GetTickCount64(); now - last > 5000) {
+                                last = now;
+                                REX::INFO("Starlight: [charshadow] empty source mesh: last pose kept {} time(s), nothing to keep {} "
+                                          "(copy-frames since start)", held, lost);
+                            }
+                        }
                         soak::NoteCharacterBounds(f, g_skinBounds.inst[ring][s], g_skinBounds.mesh[ring][s], s, g_skinBounds.dist[ring][s],
-                            ext, static_cast<std::uint32_t>(e[7]), bindOk && bnd[7] != 0, rest);
+                            ext, static_cast<std::uint32_t>(e[7]), bindOk && bnd[7] != 0, rest, g_skinBounds.gkey[ring][s]);
                     }
                     if (feetLog && e[1] <= e[4]) {
                         auto [it, added] = feet.try_emplace(g_skinBounds.inst[ring][s], e[3] / 100.0f, g_skinBounds.dist[ring][s]);
@@ -1449,6 +1495,7 @@ namespace rt
                     }
                 }
                 if (!hit) {  // all slots busy with instances not much farther
+                    if (c.dist >= 1.0e5f) continue;  // 0.64.6: a copy no ray meets (BuildInstances) is not missed
                     if (!over) overNearest = c.dist;
                     ++over;
                     continue;
@@ -1457,8 +1504,8 @@ namespace rt
                 const std::uint32_t slotIdx = static_cast<std::uint32_t>(hit - g_skin.slots);
                 if (!geometry(c, *hit)) {
                     ++g_charStats.badMesh;
-                    soak::CharEvent(soak::kCharBad, c.dist);  // 0.5.205; 0.5.207: + distance
-                    NoteChar(frame, std::format("instance {} (mesh {}, {:.1f} m): unusable mesh record, no shadow copy{}", c.instance, c.mesh, c.dist,
+                    soak::CharEvent(soak::kCharBad, c.real);  // 0.5.205; 0.5.207: + distance
+                    NoteChar(frame, std::format("instance {} (mesh {}, {:.1f} m): unusable mesh record, no shadow copy{}", c.instance, c.mesh, c.real,
                         fresh ? "" : std::format(" (slot {} lost it)", slotIdx)));
                     hit->instance = ~0u;
                     continue;
@@ -1466,20 +1513,20 @@ namespace rt
                 if (fresh) {
                     if (prevInst != ~0u) {
                         ++g_charStats.handovers;
-                        soak::CharEvent(soak::kCharHandover, c.dist, c.instance, 0, hit->mesh);  // 0.5.205; 0.5.207: + distance; 0.5.210: + who
+                        soak::CharEvent(soak::kCharHandover, c.real, c.instance, 0, hit->mesh);  // 0.5.205; 0.5.207: + distance; 0.5.210: + who
                         NoteChar(frame, std::format("slot {}: instance {} (mesh {}, {} verts, {:.1f} m) takes over from instance {} (gone for {} frames, or much farther: 0.6.30)",
-                            slotIdx, c.instance, hit->mesh, hit->vcount, c.dist, prevInst, kSkinStaleFrames));
+                            slotIdx, c.instance, hit->mesh, hit->vcount, c.real, prevInst, kSkinStaleFrames));
                     } else {
                         ++g_charStats.gains;
-                        soak::CharEvent(soak::kCharGain, c.dist, c.instance, 0, hit->mesh);  // 0.5.205; 0.5.207: + distance; 0.5.210: + who
+                        soak::CharEvent(soak::kCharGain, c.real, c.instance, 0, hit->mesh);  // 0.5.205; 0.5.207: + distance; 0.5.210: + who
                         NoteChar(frame, std::format("slot {}: instance {} (mesh {}, {} verts, {:.1f} m) gets a shadow copy", slotIdx, c.instance,
-                            hit->mesh, hit->vcount, c.dist));
+                            hit->mesh, hit->vcount, c.real));
                     }
                 } else if (oldMesh != hit->mesh && (oldVerts != hit->vcount || oldIndices != hit->icount)) {  // 0.62.6: a new number for the same shape is not a change
                     ++g_charStats.meshChanges;
-                    soak::CharEvent(soak::kCharMesh, c.dist, c.instance, oldMesh, hit->mesh);  // 0.5.205; 0.5.207: + distance; 0.5.210: + who
+                    soak::CharEvent(soak::kCharMesh, c.real, c.instance, oldMesh, hit->mesh);  // 0.5.205; 0.5.207: + distance; 0.5.210: + who
                     NoteChar(frame, std::format("slot {}: instance {} mesh {} -> {} ({} verts, {:.1f} m)", slotIdx, c.instance, oldMesh, hit->mesh,
-                        hit->vcount, c.dist));
+                        hit->vcount, c.real));
                 }
                 hit->instance = c.instance;
                 slotOf[c.instance] = slotIdx;
@@ -1545,6 +1592,13 @@ namespace rt
                 in.pGeometryDescs = &geom;
                 D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
                 device5->GetRaytracingAccelerationStructurePrebuildInfo(&in, &info);
+                {   // 0.81.0 (P72): room for a build that allows updates and for the update, whether or not refit is on now
+                    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO up{};
+                    in.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE;
+                    device5->GetRaytracingAccelerationStructurePrebuildInfo(&in, &up);
+                    info.ResultDataMaxSizeInBytes = (std::max)(info.ResultDataMaxSizeInBytes, up.ResultDataMaxSizeInBytes);
+                    info.ScratchDataSizeInBytes = (std::max)({ info.ScratchDataSizeInBytes, up.ScratchDataSizeInBytes, up.UpdateScratchDataSizeInBytes });
+                }
                 if (info.ResultDataMaxSizeInBytes > s.blasBytes) {
                     if (s.blas) g_graveyard.emplace_back(frame, std::move(s.blas));
                     const std::uint64_t sz = (info.ResultDataMaxSizeInBytes + 65535) & ~65535ull;
@@ -1581,6 +1635,12 @@ namespace rt
                     REX::INFO("Starlight: [chars] far copies (over {:.0f} m), last 600 frames: {} updated, {} left as they were", kFarCharDist,
                         g_farUpdated, g_farSkipped);
                 g_farSkipped = g_farUpdated = 0;
+                static std::uint64_t s_refits = 0;  // 0.81.2: proof that refit runs in play, not only in the benchmark
+                if (const std::uint64_t r = g_refitCount.load(); r != s_refits) {
+                    s_refits = r;
+                    REX::INFO("Starlight: [refit] since start: {} refits, {} full builds; full while on because: first {}, schedule {}, guard {}",
+                        r, g_fullCharBuilds.load(), g_refitWhy[kWhyFirst].load(), g_refitWhy[kWhySchedule].load(), g_refitWhy[kWhyGuard].load());
+                }
             }
             if (g_charMarkRequested.exchange(false)) {  // 0.5.185: Alt+Numpad . (mark)
                 const auto now = std::chrono::steady_clock::now();
@@ -1663,6 +1723,32 @@ namespace rt
                 ub.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
                 list4->ResourceBarrier(1, &ub);
             }
+            // 0.81.0 (P72): refit this copy, or build it in full? Only the same mesh in the same buffers can be refitted.
+            const std::uint32_t refitEvery = static_cast<std::uint32_t>((std::max)(g_settings.refitEvery, 0));
+            for (auto* s : active) {
+                s->refitNow = false;
+                if (!refitEvery) continue;
+                // 0.81.1: a copy the guard caught is built in full until a while after its hold: a tree built from collapsed
+                // vertices would be useless to refit.
+                const auto gb = g_guardBoxes.find((std::uint64_t(s->instance) << 32) | GuardKey(s->vcount, s->icount));
+                const bool caught = gb != g_guardBoxes.end() && gb->second.lastDrop &&
+                                    (frame <= gb->second.lastDrop + kDropHold + 16 || gb->second.catches >= kCatchesOut);
+                // 0.81.1: the game gives the same shape new mesh numbers, so those no longer force a build (the indices are
+                // kept from the full build, and the same vertex and index counts mean the same shape).
+                if (s->builtInstance == s->instance && s->refittable) {
+                    if (s->builtMesh != s->mesh) ++g_refitWhy[kWhyMeshNo];
+                    if (s->builtFirst != s->firstIndex) ++g_refitWhy[kWhyIndexStart];
+                }
+                const int why = !s->refittable ? kWhyFirst
+                    : s->builtInstance != s->instance ? kWhyOther
+                    : s->builtVcount != s->vcount || s->builtIcount != s->icount ? kWhyShape
+                    : s->builtVa != s->blas->GetGPUVirtualAddress() ? kWhyBuffer
+                    : frame - s->builtFrame > 8 ? kWhyGap
+                    : caught ? kWhyGuard
+                    : s->refits + 1 >= refitEvery ? kWhySchedule : -1;
+                if (why < 0) s->refitNow = true;
+                else ++g_refitWhy[why];
+            }
             for (auto* s : active) {
                 const UINT slot = static_cast<UINT>(s - g_skin.slots);
                 const bool isFar = farSkip && s->dist > kFarCharDist;
@@ -1670,6 +1756,10 @@ namespace rt
                                static_cast<UINT>(frame + 1), (dumpNow ? 1u : 0u) | (isFar ? 4u : 0u) | (rt::PlayerReflectRaw() >= 2 ? 8u : 0u) |  // 0.62.9: 8 = never collapse an unmoving body
                     (rt::PlayerReflectRaw() == 3 && s->builtInstance == s->instance && s->builtVcount == s->vcount ? 16u : 0u) |  // 0.62.10: 16 = may hold its pose
                     (meshCount << 8) };  // 0.5.51: frame never 0; 0.5.53: dump; 0.48.0: far
+                // 0.76.2: 32 = the buffer holds this copy's pose (kept if the source mesh reads empty)
+                const bool holdsPose = s->builtInstance == s->instance && s->builtVcount == s->vcount && s->builtMesh == s->mesh;
+                if (holdsPose) c[8] |= 32u;
+                if (s->refitNow) c[8] |= 64u;  // 0.81.0: keep the indices
                 if (g_settings.skinGuard) c[9] = 1u;  // 0.5.215; 0.5.217: the shader takes the box from the mesh's bind-pose size
                 if (g_settings.skinGuard) GuardConstants(s->instance, GuardKey(s->vcount, s->icount), frame, c);  // 0.5.275/0.5.276
                 list4->SetComputeRoot32BitConstants(0, 16, c, 0);
@@ -1689,7 +1779,9 @@ namespace rt
                     const UINT slot = static_cast<UINT>(s - g_skin.slots);
                     UINT c[16] = { s->instance, s->mesh, s->vcount, transformCount, s->icount, s->firstIndex, slot,
                                    static_cast<UINT>(frame + 1), meshCount << 8, 1u };
+                    if (s->builtInstance == s->instance && s->builtVcount == s->vcount && s->builtMesh == s->mesh) c[8] |= 32u;  // 0.76.2
                     GuardConstants(s->instance, GuardKey(s->vcount, s->icount), frame, c);  // 0.5.275/0.5.276: learned normal size, hold
+                    if (refitEvery) c[8] |= 128u;  // 0.81.1: move vertices, leave the indices alone
                     list4->SetComputeRoot32BitConstants(0, 16, c, 0);
                     list4->SetComputeRootUnorderedAccessView(6, s->vb->GetGPUVirtualAddress());
                     list4->SetComputeRootUnorderedAccessView(7, s->ib->GetGPUVirtualAddress());
@@ -1716,6 +1808,7 @@ namespace rt
                     D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE };
             }
             list4->ResourceBarrier(static_cast<UINT>(bar.size()), bar.data());
+            timer::Stamp(list4, timer::kSceneSkinned);  // 0.69.0
             for (auto* s : active) {
                 D3D12_RAYTRACING_GEOMETRY_DESC geom{};
                 geom.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
@@ -1734,6 +1827,22 @@ namespace rt
                 b.Inputs.pGeometryDescs = &geom;
                 b.DestAccelerationStructureData = s->blas->GetGPUVirtualAddress();
                 b.ScratchAccelerationStructureData = g_skin.scratch->GetGPUVirtualAddress() + s->scratchOffset;
+                if (refitEvery) {  // 0.81.0 (P72)
+                    b.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE;
+                    if (s->refitNow) {
+                        b.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+                        b.SourceAccelerationStructureData = b.DestAccelerationStructureData;  // in place
+                    }
+                }
+                if (s->refitNow) {
+                    ++s->refits;
+                    ++g_refitCount;
+                } else {
+                    // a copy's first build starts its count at its slot number, so the full rebuilds don't all land on one frame
+                    s->refits = refitEvery && !s->refittable ? static_cast<std::uint32_t>(s - g_skin.slots) % refitEvery : 0u;
+                    ++g_fullCharBuilds;
+                }
+                s->refittable = refitEvery != 0;
                 rt::DredMark(list4, L"SFRT Blas AS build #4");
                 list4->BuildRaytracingAccelerationStructure(&b, 0, nullptr);
                 s->builtThisFrame = true;
@@ -1901,6 +2010,8 @@ namespace rt
             return true;
         }
 
+        std::atomic<bool> g_fastTlas{ false }, g_benchFastTlas{ false };  // 0.71.0 (P71)
+
         bool EnsureTlasBuffers(ID3D12Device5* device5, std::uint32_t instances, std::uint64_t frame)
         {
             if (instances <= g_tlas.capacity && g_tlas.result) return true;
@@ -1930,6 +2041,13 @@ namespace rt
             inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
             device5->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
+            {   // 0.71.0: the buffers must fit either build flag, so the switch never needs new ones
+                inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
+                D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO fast{};
+                device5->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &fast);
+                info.ResultDataMaxSizeInBytes = (std::max)(info.ResultDataMaxSizeInBytes, fast.ResultDataMaxSizeInBytes);
+                info.ScratchDataSizeInBytes = (std::max)(info.ScratchDataSizeInBytes, fast.ScratchDataSizeInBytes);
+            }
             // 0.3.7: a reallocation soon after a load means the scene is still filling in: keep the effects paused a bit longer.
             if (frame < g_quietUntil.load() + 300) {
                 const std::uint64_t until = frame + WaitFrames(90, 1.0f, 30);  // 0.5.103: was 90 frames
@@ -1973,6 +2091,10 @@ namespace rt
                     g_nearDone = true;
                     REX::INFO("Starlight: [load] near first: near meshes built {} frames after the screen ({} far builds left, {} records "
                               "settling)", frame - g_afterLoadFrom, g_queue.size() - Backlog(), g_scanStats.settling);
+                }
+                if (!g_afterLoad && g_farHoldUntil && GetTickCount64() >= g_farHoldUntil) {  // 0.64.4
+                    g_farHoldUntil = 0;
+                    REX::INFO("Starlight: [load] near first: building the far meshes now ({} left)", g_queue.size() - Backlog());
                 }
                 if (!g_afterLoad && Backlog() == g_queue.size()) {  // no far mesh left in the queue
                     REX::INFO("Starlight: [load] near first: far meshes built, {} frames after the screen", frame - g_afterLoadFrom);
@@ -2298,7 +2420,7 @@ namespace rt
             if (testing) s_testedAt = frame;
             if (testing || frame < s_testedAt + 2 * kRing) limit = (std::min)(instances, (std::max)(limit, s_normalLimit));
             else s_normalLimit = limit;
-            if (!EnsureAddressRing(device5, meshCount, frame) || !EnsureTlasBuffers(device5, limit, frame)) {
+            if (!EnsureAddressRing(device5, meshCount, frame) || !EnsureTlasBuffers(device5, limit + 1, frame)) {  // +1: the terrain
                 return false;
             }
 
@@ -2308,7 +2430,9 @@ namespace rt
                 g_skin.failed = !g_skin.ready;
             }
             const bool skinOn = g_skin.ready && perScene != 0;
+            timer::Stamp(list4, timer::kSceneStart);  // 0.69.0: the parts of the scene time
             if (skinOn) UpdateSkinned(device5, list4, table, meshes, perScene, frame);
+            timer::StampIfMissing(list4, timer::kSceneSkinned);
 
             // BLAS address per mesh index for this frame.
             std::uint64_t* addr = g_tlas.addrMapped[frame % kRing];
@@ -2319,6 +2443,7 @@ namespace rt
             D3D12_RESOURCE_BARRIER all{};
             all.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;  // null = every UAV write, including this frame's BLAS builds
             list4->ResourceBarrier(1, &all);
+            timer::Stamp(list4, timer::kSceneCharBlas);
 
             // 0.1.23: materials decide which instances are alpha tested.
             BufferView materials{};
@@ -2552,16 +2677,35 @@ namespace rt
                 ++g_skin.frames;
             }
 
+            // 0.65.0 (P65): the terrain goes in one slot past the compacted range.
+            ID3D12Resource* terrainDesc = nullptr;
+            const bool terrain = limit < g_tlas.capacity && UpdateTerrain(device5, list4, perScene, frame, terrainDesc);
             D3D12_RESOURCE_BARRIER toRead{};
             toRead.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
             toRead.Transition = { g_tlas.descs.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE };
+            if (terrain) {
+                D3D12_RESOURCE_BARRIER toCopy = toRead;
+                toCopy.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+                list4->ResourceBarrier(1, &toCopy);
+                list4->CopyBufferRegion(g_tlas.descs.Get(), std::uint64_t(limit) * sizeof(D3D12_RAYTRACING_INSTANCE_DESC), terrainDesc, 0,
+                    sizeof(D3D12_RAYTRACING_INSTANCE_DESC));
+                toRead.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+            }
             list4->ResourceBarrier(1, &toRead);
+            timer::Stamp(list4, timer::kSceneList);
 
             D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
             build.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-            build.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
-            build.Inputs.NumDescs = limit;  // 0.2.2: only the compacted range
+            const bool fastBuild = g_fastTlas.load() || g_benchFastTlas.load();  // 0.71.0 (P71)
+            static bool s_fastSaid = false;
+            if (fastBuild != s_fastSaid) {
+                s_fastSaid = fastBuild;
+                REX::INFO("Starlight: TLAS build flag -> {}", fastBuild ? "PREFER_FAST_BUILD" : "PREFER_FAST_TRACE");
+            }
+            build.Inputs.Flags = fastBuild ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
+                                           : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+            build.Inputs.NumDescs = limit + (terrain ? 1u : 0u);  // 0.2.2: only the compacted range; 0.65.0: + the terrain
             build.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
             build.Inputs.InstanceDescs = g_tlas.descs->GetGPUVirtualAddress();
             build.DestAccelerationStructureData = g_tlas.result->GetGPUVirtualAddress();
@@ -2576,6 +2720,7 @@ namespace rt
             after[1].Transition = { g_tlas.descs.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
             list4->ResourceBarrier(2, after);
+            timer::Stamp(list4, timer::kSceneTlas);
 
             g_tlasAddress = g_tlas.result->GetGPUVirtualAddress();
             g_tlas.lastInstances = limit;
@@ -2584,6 +2729,9 @@ namespace rt
         }
     }
 
+    void SetFastTlasBuild(bool on) { g_fastTlas = on; }  // 0.71.0
+    bool FastTlasBuild() { return g_fastTlas.load(); }
+    void SetBenchFastTlas(bool on) { g_benchFastTlas = on; }
     void SetFarCharacterSkip(bool on) { g_farCharSkip = on; }
     D3D12_GPU_VIRTUAL_ADDRESS GetTlasAddress() { return g_tlasAddress.load(); }
 
@@ -2799,6 +2947,19 @@ namespace rt
     }
 
     bool AlphaTestOn() { return g_settings.alphaTest; }
+    void RefitCounts(std::uint64_t& refits, std::uint64_t& fullBuilds)
+    {
+        refits = g_refitCount.load();
+        fullBuilds = g_fullCharBuilds.load();
+    }
+    std::string RefitReasons()
+    {
+        const auto n = [](int i) { return g_refitWhy[i].load(); };
+        return std::format("full because: first build {}, schedule {}, another character {}, other shape {}, new buffer {}, not updated lately {}, "
+                           "caught by the guard {}; mesh number changed {}, index start changed {}",
+            n(kWhyFirst), n(kWhySchedule), n(kWhyOther), n(kWhyShape), n(kWhyBuffer), n(kWhyGap), n(kWhyGuard), n(kWhyMeshNo), n(kWhyIndexStart));
+    }
+    std::uint32_t AlphaTestedInstances() { return g_tlas.breakdown[8]; }  // 0.79.0: instances the last TLAS forced non-opaque
 
     void RequestTableDump(std::uint32_t family, std::uint32_t material)
     {
@@ -3185,6 +3346,7 @@ namespace rt
         timer::Stamp(list4.Get(), timer::kAfterBlas);
         if (g_afterLoad && !hold && !SceneSettling()) {  // 0.49.2
             g_afterLoad = false;
+            g_farHoldUntil = GetTickCount64() + kFarHoldMs;  // 0.64.4
             REX::INFO("Starlight: [load] wait over after {} frames: building the scene ({} BLAS builds still queued)", frame - g_afterLoadFrom, g_queue.size());
         }
         if (g_afterLoad) g_tlasAddress = 0;

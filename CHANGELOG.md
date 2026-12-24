@@ -2,6 +2,206 @@
 
 Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other update bumps the last number.
 
+## 0.81.2 - 2026-12-26
+
+**A [refit] log line during play**, about every 600 frames while refitting is on, so a fight test shows the refit path
+really ran. Refitting is now switched on (every 8) in the owner's installed settings for that test; the default stays off.
+
+## 0.81.1 - 2026-12-26
+
+**Refit test: fewer full rebuilds, and the exploded-triangle guard stays on (owner: "find why copies rebuild, then make
+the guard work alongside refitting").** Only 55 to 61% of updates were refits. The likely cause is that the game gives
+the same shape new mesh numbers; those no longer force a rebuild, and the [bench] log now counts every reason for one.
+While refitting, the guard moves vertices (to the origin, or back to the bind pose) instead of rewriting the triangle
+list, and a copy it caught is rebuilt in full until a while after. To check: run Alt+F11 among people for the counts
+and pictures; look for wrongly shaped characters; then, with `iRefitCharacters=8`, a fight with robots. Not run.
+
+## 0.81.0 - 2026-12-26
+
+**Test: refit character shadow copies instead of rebuilding them (owner: "build the refit test", P72).** Every copy is
+rebuilt from scratch today (about 2.1 ms in the benchmarks). `iRefitCharacters=N` (off by default) refits a copy to its
+new pose and rebuilds it in full every N updates. While on, the guard against exploded triangles is off, because it
+rewrites the triangle list, which a refit cannot take. Two benchmark rows (development copy only) measure it at N = 8
+and 32, with a picture each; the short benchmark now runs those. To check: run Alt+F11 among people, look at the
+pictures for broken character shadows, and watch for a crash or GPU hang (a new GPU path). Not run.
+
+## 0.80.2 - 2026-12-26
+
+**Characters no longer lose parts from ray tracing after one bad moment (owner: "look into it").** The guard against
+"exploded" character copies removes a copy until the next load after 4 catches. It counted frames, and its answer
+arrives 5 frames late, so one bad moment was enough: in the Astral Lounge 22 copies were removed for good with nobody
+fighting, 13 of them just after the load. It now counts separate episodes (caught again after the 5 s hold ran out).
+A really broken robot part can now come back a few times before it is removed. New [guard] log lines name the test
+that caught each copy. To check: stand in the Astral Lounge for a minute, look for missing or exploding character
+shadows, then the same in a fight with robots. Not run.
+
+## 0.80.1 - 2026-12-26
+
+**Short benchmark for test rounds (owner).** On the development copy, Alt+F11 now runs only the first and last
+"everything on" steps and the rows under test (now: alpha test off, 2 exact lamp rays). Such a run is left out of
+docs/BENCHMARKS.md. Testers still get the whole list. The "about N minutes" message now counts the steps that run.
+Not run.
+
+## 0.80.0 - 2026-12-26
+
+**Benchmark row: lamp shadows with 2 exact rays (owner: "add the row").** At Ultra the lamp pass traces 4 exact lamp
+shadow rays a pixel plus its sampled one. The new row, "lamp shadows: 2 exact rays", measures the same view with 2 and
+saves a picture of it. It changes nothing in normal play. To check: run Alt+F11 somewhere with several lamps close by
+(not run yet), then compare its picture with the first step's: softer or missing lamp shadows, more grain.
+
+## 0.79.1 - 2026-12-25
+
+**Soak monitor: false "character copy problems" (owner: "look into them").** The 23:35 run counted 104. One part of one character, 9 m away, measured 0.28 m against a "usual" 1.0 m, while its own model at rest is 0.3 m: it was the right size. The monitor kept the usual size by mesh number, which the game reuses, so it compared this part with another one for about 3 seconds. It now keeps it by the shape of the copy. Picture and speed unchanged. Not run.
+
+## 0.79.0 - 2026-12-25
+
+**Benchmark: what the alpha test costs (P8, owner).** New row "alpha test off" on every card: leaves, grass and fences are treated as solid to all rays, so no ray stops to read an opacity texture. The gap to "everything on" in the pass times is about the most that opacity micromaps could save. It is an estimate: solid leaves also end some rays sooner and change what they hit. The log gets "[bench] ...: N alpha-tested instances in the ray scene" after every row; the new row should read 0. Run it somewhere with many plants or fences, and once indoors. Not run.
+
+## 0.78.0 - 2026-12-25
+
+**Benchmark: what the lamp pass is made of (owner).** Three rows on NVIDIA cards at Ultra: the lamp pass with no shadow rays, with no screen and sign light, and with neither. Compare "lamps ms" with the first row. Not run.
+
+## 0.77.1 - 2026-12-25
+
+**Benchmark: fewer pictures and rows (owner: the pictures were only for the settings page).** Pictures are now taken for the first and last rows and for the rows whose change should look identical (lamp beam test off, lamp grid on, fast scene build). The five Reflection Amount rows are gone: every level cost the same. `tools/make_previews.py` can no longer get new pictures from a benchmark run. Not run.
+
+## 0.77.0 - 2026-12-25
+
+**RT lamps: lamps whose beam misses are skipped (owner: "the next best idea to save frames").** The per-tile lamp lists only tested a lamp's reach. Spotlights and box lamps are now also left out of tiles behind them or outside their beam, where the game's falloff is exactly zero, so the picture should not change. `bLampShapeCull=0` under [RT] turns it off. The log says what share of lamps it leaves out. Not run in game: check for dark squares near spotlights.
+
+**Benchmark list.** New row "lamp beam test off". Removed "reflected lamp light without its shadows" (answered: about nothing). "Lamp grid on" and "reflections without lamp light" now only on non-NVIDIA cards. Reflection Amount levels 1 to 4 (all cost the same) only run with Ctrl held on the development copy, for the settings pictures.
+
+## 0.76.2 - 2026-12-25
+
+**Characters no longer collapse to a point when their model data reads empty (owner: "lets solve it").** In the Astral Lounge a few characters dropped out of shadows and reflections for a moment: their source mesh read as all zero. Their ray-traced copy now keeps its last good pose for those frames. The log says "[charshadow] empty source mesh: last pose kept N time(s)" when it happens. Why the data is empty is still unknown. Not run in game.
+
+## 0.76.1 - 2026-12-25
+
+**Lamp grid off by default (owner).** The first run (RTX 5080, Astral Lounge, 73 lamps) showed no gain: reflections 3.37 ms with it against 3.24 without, bounce 4.47 against 4.18. `bLampGrid=1` turns it on. The benchmark row is now "lamp grid on (off by default)", so testers' cards still measure it.
+
+## 0.76.0 - 2026-12-25
+
+**Lamp grid for reflections and bounce light (P75, owner).** Every ray hit walked the whole lamp list to find the lamps in reach. After each lamp copy a small compute pass now sorts the lamps into 4 m cubes (a 96 m box around the camera), and a hit reads only its cube's lamps. The test for "in reach" is the same, so the picture should be identical. On by default; `bLampGrid=0` under [RT] turns it off. New benchmark row "lamp grid off (as before 0.76.0)". The log says "[lamps] lamp grid: N lamps, X per 4 m cell" when it runs. The grid's own cost is in the fps, not in the pass timers. Not run in game. Check reflections and bounce light near lamps for anything missing.
+
+## 0.75.0 - 2026-12-25
+
+**Benchmark: what reflected lamp light costs (P75).** Two steps on every card: "reflected lamp light without its shadows" and "reflections without lamp light in them" (was non-NVIDIA only). Against "everything on": the first difference is the shadow rays, the difference between the two is going through the lamp list. Look at "reflections ms". Not run.
+
+## 0.74.2 - 2026-12-25
+
+**Half-rate reflections, calmer (owner on 0.74.1: "a little better but still too active").** With steady half rate on, reflections now average over twice as many frames, the check that pulls old frames toward the new one is looser, and polished surfaces get our smoothing instead of going to Ray Reconstruction raw. No more rays. Check for smearing or lag behind moving things. Not run in game.
+
+## 0.74.1 - 2026-12-25
+
+**Half-rate reflections: the movement (owner: "definitely makes things move").** It traced a different pixel of each 2x2 block every frame and kept only a few frames of history, so reflections shifted in a 4-frame cycle. It now traces the same pixel every frame and blends the four nearest rays by distance. Same number of rays, so the same cost. Expect it softer than full rate, and thin lines may step while the camera moves. Ctrl+Alt+Numpad 0 now cycles off, steady, old moving pattern. Not run in game.
+
+## 0.74.0 - 2026-12-25
+
+**Lamp tests in the AMD benchmark (owner).** Five steps at the end of the non-NVIDIA list: RT Lamps at Low with Bounce Lighting off, with nothing removed, then without the second soft-edge ray, without the grate ray, without the extra sampled lamp, and with no lamp shadow rays. They show what makes the lamp pass slow there (7700 XT: 402 ms). This switches RT Lamps on on cards where the benchmark kept them off since a hang (0.62.11, at Ultra with Bounce Lighting on as well); tell testers to save first. They run last, so a hang keeps the earlier rows. Not run in game. The lamp shader changed, so the first start compiles it again.
+
+## 0.73.0 - 2026-12-25
+
+**A benchmark test list per graphics card, and a smaller results screen.** Other cards than NVIDIA drop tests that measured nothing there (Bounce Lighting, RT Lamps, AO, Ray Reconstruction, refraction, amount levels 1-4, Insane) and get six that show where their time goes: reflections without sun shadows, without lamp light, with short rays; sun with 2 rays; 32 characters; fewer small objects; plus the fast scene build. NVIDIA drops the fast scene build (no gain) and the far-characters test (answered). The first and last rows say which effects are off on those cards. The results screen has smaller text, fits its window to it and says how to close it at the top and bottom. Development copy: Shift+Alt+F11 rehearses the non-NVIDIA list. Not run in game.
+
+## 0.72.0 - 2026-12-25
+
+**Benchmark readout and results screen (owner).** The banner now shows what is being tested, the current fps and the time left. When a run finishes, a table of every test (fps, change against the first, RT time) stays on screen until Alt+F11 is pressed again. The banner is left out of captures; the results screen can be screenshotted. Not run in game.
+
+From the 20:51 run on 0.71.0 (RTX 5080, 3440x1440): half-rate reflections cut reflection time from 3.05 to 1.16 ms (Ultra 37.0 to 39.9 fps, Low 48.2 to 52.4); the fast scene build saved 0.06 ms and gave no frames.
+
+## 0.71.0 - 2026-12-25
+
+**Fast scene build, as an option to measure (P71).** The ray-traced scene is rebuilt every frame; it can now be built for build speed instead of ray speed: `bFastSceneBuild=1` under [RT], or Ctrl+Alt+Numpad 9 (dev copy). Off by default. The benchmark has two new steps (Ultra and Low): `scene ms` shows the build saved, and the reflection and sun times show what slower rays cost. Not run in game.
+
+## 0.70.0 - 2026-12-25
+
+**Half-rate reflections, as an option to measure.** One reflection ray per 2x2 pixels instead of one per pixel: `bHalfRateReflections=1` under [RT], or Ctrl+Alt+Numpad 0 (dev copy) to compare live. Off by default. The benchmark has two new steps for it (Ultra and Low), so `results.csv` shows what it saves. The saving is not measured, and it may look noisier, most on AMD without Ray Reconstruction. Not run in game.
+
+Check: flip it on ice, water, metal and polished floors, moving and still; then run the benchmark.
+
+## 0.69.0 - 2026-12-25
+
+**Timers for the four parts of scene preparation:** character skinning, the characters' BLAS builds, the instance list and the TLAS build. They are in Starlight.log (`PERF scene parts`), the soak log's heartbeats (`s_skin`, `s_chblas`, `s_list`, `s_tlasbuild`) and the benchmark (`results.csv`, four columns at the end). Nothing else changes. Not run in game.
+
+Check: run the benchmark on an AMD card and send the newest Bench folder.
+
+## 0.68.0 - 2026-12-25
+
+**A notice while the benchmark runs** (suggested by tester Nikita): a banner at the top of the screen says not to touch the mouse, keyboard or controller, with the step number. It takes no input and is left out of the benchmark's pictures. It needs borderless or windowed mode, and may shift the frame rate slightly against runs without it. Not run in game.
+
+Check: the banner shows for the whole run, goes away at the end or on cancel, and is not in the pictures.
+
+## 0.67.0 - 2026-12-24
+
+**Test view: where reflections get their light (Alt+Numpad 0, dev copy).** First step of P66. Reflections are painted by source: green = last frame's image, yellow = remembered from the screen, blue = nothing hit (all the game's probe), red = our own lighting, orange = ambient from the probe, white = brightness raised by the probe, cyan = dimmed by the probe's limit, grey = not traced (the game's reflection). Nothing changes with the view off. Not run in game.
+
+Check: at a few places, note which colours cover the shiny surfaces (ice, water, metal, floors). Blue, orange, white and cyan are what P66 can improve.
+
+## 0.66.1 - 2026-12-24
+
+**Fixed: GPU hang on a planet with the ground in ray tracing (0.65.0 / 0.66.0).** After about 5 minutes on Mars the graphics card hung (device removed). The GPU stopped in the soak monitor's sun watch, which looks up the object record behind every ray hit; the terrain has none, so it read far past the buffer whenever a ray hit the ground. That read is the likely cause, not proven. Now guarded there and in the probe. Also: terrain points more than 10 km above or below the camera are dropped, and the Ctrl+Numpad 9 message is logged once, not twice. One clean run of about 5 minutes (2026-12-24, 21:53-21:58, no hang).
+
+Check: play on a planet for more than 5 minutes.
+
+## 0.66.0 - 2026-12-24
+
+**Ctrl+Numpad 9 turns the ground in RT shadows on and off in game** (developer copy only), so the same view can be compared. It shows a message and is listed in the overlay. It starts from `[RT] bTerrain` and is not saved. Not run in game.
+
+## 0.65.0 - 2026-12-24
+
+**The planet ground casts ray-traced sun shadows (P65, new).** Until now only coarse 16 / 32 m tiles stood in for the ground, so banks and hills shaded it only roughly. Starlight now builds the ground itself from the game's own terrain height map: five nested grids around the camera (about 0.8 m between points out to 100 m, then twice as coarse per step, to about 1.6 km), rebuilt every 8 frames. Only sun rays see it; reflections, bounce light and lamps are as before. Off with `[RT] bTerrain=0`. Costs frame time and about 30 MB of video memory or less; not measured. Not run in game.
+
+Check on a planet surface: shadows from banks, rocks and hills; dark patches or speckles on flat ground; inside a mine, cave or anything dug into the ground (a shadow where there should be none); flicker while walking. In the log: "[terrain] the game's terrain draw found" and "[terrain] mesh built".
+
+## 0.64.9 - 2026-12-24
+
+**Sun shadows on Low, Medium and High are traced at every pixel.** They were still choppy on 0.64.8 (owner): all three traced one sample per 2x2 pixels, and only Ultra traced every pixel. Low to High now trace every pixel with 2 rays (were 4 rays per 2x2 block). About 1.3 to 4 times as many sun rays as 0.64.8, so it costs frame time; not measured. Ultra and Insane unchanged. Not run in game.
+
+Check: the same spot on Low, Medium and High; then the frame rate (Alt+F11 benchmark).
+
+## 0.64.8 - 2026-12-24
+
+**Cleaner sun shadows on Low and Medium.** Low traced one sun ray per 2x2 pixels, so every soft edge and fence shadow was a fixed pattern of dots (owner screenshot). Low and Medium now use 4 rays, as High does: where the first two agree (most of the screen) only two are traced. Shadow ray length is unchanged (Low 1000, Medium 1500). Costs frame time on both levels; not measured. Not run in game.
+
+Check: the same spot on Low and Medium (fence and beam shadows); frame rate on Low.
+
+## 0.64.7 - 2026-12-24
+
+**More shadow copies on Low and Medium: Low 16 -> 32, Medium 32 -> 48.** These are the copies of animated objects (people, and things like a ship's ramp) that RT shadows and reflections can hit. On 0.64.6 the New Atlantis ramp was still not fully shadowed on Low (owner). The log showed all 16 slots full, with the ramp's main piece in the last one; what the crosshair was on was not in the RT scene, likely another piece with no slot (not proven). The distances are unchanged. Costs some frame time in crowds on those two levels.
+
+Check: the ramp on Low; frame rate in a crowded place on Low and Medium.
+
+## 0.64.6 - 2026-12-24
+
+**Your own body no longer takes the shadow slots of other animated objects.** A ship's loading ramp let lamp light through to the ground on Low and Medium (owner, New Atlantis): the ramp is an animated object, and the copies of your own body and hidden first-person arms, which no ray hits, ranked first and filled all 32 slots on Medium. They now take a slot only when one is spare, so the ramp, props and nearby people get those slots, on every quality level. Slot logs now show true distances. Not run in game.
+
+Check, on Low and Medium: the patch under the ramp is shadowed, in first and third person; no new shadows of your own arms or a T-posed body; nearby people still cast shadows; frame rate (more copies may now be of large objects).
+
+## 0.64.5 - 2026-12-24
+
+**Near-first mesh building after loads is off by default, and meshes are built four times as fast after a load** (`bRtNearFirst=0`, `iBlasBuildsAfterLoad=128`; were 1 and 32; code and `dist/Starlight.ini`). Ray tracing again waits until every mesh is built. With near-first on, the owner's graphics card hung three times at one spot, the third with no far builds running. With these values the owner had 10 loading screens with no hang and ray tracing back 0.7-2.4 s after the screen closed (read from the 0.64.4 logs; not known whether any was the hang spot). A player who keeps an older `Starlight.ini` with `bRtNearFirst=1` keeps the old behaviour.
+
+The soak log's closing "frames again after" line now has the same tag (MENU or FREEZE) as the lines before it. Not run in game.
+
+Check: loads as usual, especially crowded places; in the log no `[load] near first` lines.
+
+## 0.64.4 - 2026-12-24
+
+GPU hangs seen by the owner on 0.64.3 (RTX 5080): two as ray tracing came back after loading one save, with 7000-9000 far meshes still building (2 hangs in 3 loads of it). Not run in game.
+- Near-first stays on. Meshes within 40 m are still built first and ray tracing still returns early; the far ones now wait until it has been back for 10 s. A far mesh the camera gets close to is built at once.
+- Cause not proven: far meshes are missing from shadows and reflections for those 10 s, and fill in after.
+
+Check: load the save that hung five or six times; the log should say "building the far meshes now" about 10 s after "wait over". Look for distant shadows filling in, and for a stutter when they do.
+
+## 0.64.3 - 2026-12-24
+
+From Boscorodac's 0.64.2 run on an RX 7700 XT. Not run in game.
+- When safe start or the slow-frame guard switches Bounce Lighting or RT Lamps off, the OSF Settings page now shows Off, so one click turns it back on. OSF saves that value, so it stays Off next launch until switched on. Gameplay Options can't be set from the plugin and still needs Off, then On.
+- The soak log no longer calls time in a full-screen menu a freeze: those lines are now MENU and say a menu was open.
+- Looked at, not changed: the slow-frame guard does not count menu time (it had looked that way because the soak log notices a closed menu late at low frame rates).
+
+Check: with `bNonNvidiaSafeStart` acting (AMD) or after the guard fires, the menu shows Off; on NVIDIA, the settings page behaves as before; pausing for a few seconds writes MENU, not FREEZE.
+
 ## 0.64.2 - 2026-12-23
 
 **RT Ambient Occlusion has preview pictures on the settings page**: off and on in three places (New Atlantis benches, a ship engineering bay, storage boxes), from the owner's screenshots. Check them in the OSF menu, including Split View.

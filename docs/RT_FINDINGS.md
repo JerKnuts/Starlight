@@ -607,3 +607,39 @@ The glass camera ray first traces tagged glass (mask 0x02) and only ran the unta
 - Placeholder texture indices: 20 = white, 19 = black (used as masks / metal). Sampling them is avoided.
 - Texture set: +0 colour, +4 normal (xy, SNORM), +8 metal, +12 roughness, +16 AO, +28 flags (bit 0: colour lerped by the
   layer colour's alpha, else multiplied), +32 normal strength.
+
+## Terrain draws (P65, from analysis/frame_map.txt, 2026-12-24)
+
+Read from the old capture's pass list only; no shader or resource was inspected (the cpp export is gone).
+
+- Main view: PSOs `TerrainDraw#2` (12136, 12138) and `TerrainDraw#10` (12219-12223) use `DrawInstanced(2, N)` with N = 167 to
+  3748, no index buffer. Read as tessellated or generated patches: there is no ground mesh in memory to copy (not proven).
+- `TerrainDraw#20` (12134): `DrawIndexedInstanced(49656 / 35376)` into a 2048x2048x5 R16 depth array + R8 (#11026, #11027):
+  five layers, not the main view. Probably the terrain shadow maps.
+- Heightfield passes: `CopySectorIntoHeightfield` (12143), `DownsampleHeightfield` (12338), `FilterHeightfield` (12340),
+  `BlurTerrainClipmap` (11902, 1024x1024 R16 targets).
+- Route to try: sample the game's heightfield in a compute shader into a vertex grid around the camera and build a BLAS from
+  it. Needs: which texture holds the height, its world mapping (constants), how often it changes. A new capture on a planet
+  surface answers these.
+
+### Terrain geometry (capture Starfield_2026-12-24_21-26-50, shaders read 2026-12-24)
+
+Export: `analysis/cpp_export_terrain` (needed `export-to-cpp --force`), `analysis/terrain_frame_map.txt`, `terrain_pso_names.tsv`.
+
+- G-buffer draw `TerrainDraw#10` (PSO 7891: VS, HS, DS, PS, patches), depth prepass `TerrainDraw#2` (7792).
+  `DrawInstanced(2, N)`: each instance is one patch, two control points (its min and max uv). No other draw in the capture
+  list was seen using 2 vertices.
+- DS inputs: `t0,space4` height (Texture2DArray; 1/1024 texel steps, so 1024x1024; the only 5-slice R16 1024 textures
+  have two copies), `t6,space4` patch records (36 bytes: int tileX, int tileY, uint level L), `cb2,space3` (176 B: row L =
+  level origin xy (x16) and texture offset zw; row 5 xy = height min / max; row 7 w = morph distance), `cb0,space3`
+  = PerSceneConstants (row 0 camera).
+- Position: tile size = 16 * 2^L; terrain xy = row[L].xy * 16 + tile * size + lerp(uv) * size; near a level's edge the
+  vertex morphs to the coarser grid. World xy (metres) = terrain xy * 0.78125; world z = lerp(row5.x, row5.y, h).
+- Height lookup: uv = (xy - origin_L) * 2^-L / 1024 + (0.5 + 0.5/1024) + row[L].zw / 1024 (wraps), slice L; bilinear by hand
+  from a gather. So level 0 is about 0.78 m per texel over 800 m, each level twice as coarse.
+- Not yet checked: the texture's exact format and level count, values against the capture, how the levels scroll.
+- Bindings at the draw (graphics root): table 3 (+0 PerScene 53248 B, +4 the 176 B terrain constants, CBV size 256); table 4
+  (+0 cb0,space4; +1 height `R16_UNORM` 1024x1024x5; +2 R8G8_SNORM; +3 R16; +7 patch records, stride 36). Height resource
+  stays in NON_PIXEL | PIXEL between its UAV updates. Root 1 = scene table, root 2 = samplers, root 5 = 2 constants.
+- Plugin route (0.65.0 does this without the patch records): in the DeferredGBuffer pass take the bindings at the DrawInstanced with 2 vertices, copy `cb2`, keep the
+  height SRV; a compute pass makes vertex grids around the camera (one per level, ring shaped), one BLAS each.

@@ -183,7 +183,8 @@ void SunWatch(uint sample)
         }
         if (flags & 14u)
             flags |= 1u;
-        if (inst != 0xFFFFFFFFu)
+        // 0.66.1: only real records. The terrain (0.65.0, 0xFFFFFF) read 1.3 GB past the buffer here: GPU hang.
+        if (inst < 0x80000u)
         {
             bucket = Lods.Load(inst * 80u);
             mesh = RecordMesh(inst);
@@ -198,6 +199,13 @@ void SunWatch(uint sample)
 
 void DumpInstance(uint instance, uint base, out uint mesh)  // base includes the sample offset
 {
+    if (instance >= 0x80000u)  // 0.65.0: the terrain has no instance record
+    {
+        for (uint z = 0; z < 228; z += 4)
+            Out.Store(base + z, 0u);  // 0.66.1: not the last probe's record
+        mesh = 0u;
+        return;
+    }
     for (uint i = 0; i < 96; i += 4)
         Out.Store(base + i, Instances.Load(instance * 96 + i));
     for (uint j = 0; j < 80; j += 4)
@@ -209,6 +217,8 @@ void DumpInstance(uint instance, uint base, out uint mesh)  // base includes the
 
 void DumpMaterial(uint instance, uint base)
 {
+    if (instance >= 0x80000u)
+        return;
     const uint bucket = Lods.Load(instance * 80);  // 0.5.218: entry 0 again, the material the cutout test uses
     const uint material = (bucket >> 13) & 0x7FFFu, type = bucket & 0x1Fu;
     if (type == 0 && material < MaterialCount)
@@ -322,7 +332,7 @@ void main(uint3 tid : SV_DispatchThreadID)
             if (n < 8u)
             {
                 const uint ci = aq.CandidateInstanceID();
-                Out.Store3(o + 1556 + n * 12u, uint3(ci, asuint(aq.CandidateTriangleRayT()), Lods.Load(ci * 80u)));
+                Out.Store3(o + 1556 + n * 12u, uint3(ci, asuint(aq.CandidateTriangleRayT()), ci < 0x80000u ? Lods.Load(ci * 80u) : 0u));
             }
             ++n;  // never committed: every candidate along the ray is listed
         }

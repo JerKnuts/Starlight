@@ -34,6 +34,7 @@
 #include "generated/MaskTestPatternCS.h"  // compiled from shaders/MaskTestPattern.hlsl with dxc
 #include "DeviceHooks.h"
 #include "Blas.h"
+#include "Terrain.h"
 #include "RtShadows.h"
 #include "Reflections.h"
 #include "GpuTimer.h"
@@ -753,6 +754,9 @@ namespace
     std::atomic<RE::TESGlobal*> g_optEffect[kMeCount]{};
     std::atomic<bool> g_menuEffectOn[kMeCount]{ true, true, true, true, true, true, true, true };
     struct { bool hide = true, sharp = true, skip = true, saved = false; } g_glassTweaks;  // the glass tweaks before Glass Off
+    // 0.64.3: effects the plugin switched off itself (safe start, slow-frame guard), one bit each. Pending = the OSF page
+    // still says On; forced = it was set to Off, so a key that turns the effect on again sets it back.
+    std::atomic<std::uint32_t> g_menuOffPending{ 0 }, g_menuForcedOff{ 0 };
 
     void SetMenuEffect(int e, bool on)
     {
@@ -804,6 +808,12 @@ namespace
     // 0.6.120: the settings benchmark changes one thing on top of the quality level.
     std::function<void(rt::BlasSettings&, rt::SunShadowSettings&, rt::ReflectionSettings&)> g_benchTweak;
 
+    // 0.70.0: reflections traced once per 2x2 pixels instead of once per pixel, on any level: the ini's
+    // bHalfRateReflections, or the benchmark's own steps for it.
+    std::atomic<bool> g_halfRateRefl{ false };
+    std::atomic<bool> g_halfRateMoving{ false };  // 0.74.1: the 0.70.0 sample pattern, to compare
+    std::atomic<bool> g_benchHalfRate{ false };
+
     void ApplyQuality(int reflQuality, int shadowQuality, const char* source)
     {
         rt::BlasSettings blas = g_baseBlas;
@@ -820,7 +830,7 @@ namespace
             // 100 m (the New Atlantis plaza had 305 nearby and Ultra's 128 slots were full every frame), reflection and
             // scene reach 10 km, every object down to about a pixel on screen, full-resolution GI with 4 rays.
             constexpr float kSkinRadius[6] = { 20.0f, 10.0f, 20.0f, 40.0f, 60.0f, 100.0f };   // ultra 100 -> 60 again
-            constexpr int   kSkinSlots[6] = { 32, 16, 32, 64, 256, 256 };  // 0.44.10: Ultra 128 -> 256 (the table's maximum): the Astral Lounge crowd had 333 candidates and only 128 in the RT scene, so about half the people had no RT shadows or reflections
+            constexpr int   kSkinSlots[6] = { 32, 32, 48, 64, 256, 256 };  /* 0.64.7: Low 16 -> 32, Medium 32 -> 48 (ship ramp unshadowed on Low) */  // 0.44.10: Ultra 128 -> 256 (the table's maximum): the Astral Lounge crowd had 333 candidates and only 128 in the RT scene, so about half the people had no RT shadows or reflections
             constexpr int   kScale[6] = { 2, 1, 1, 1, 1, 1 };   /* 0.44.4: a ray per pixel on every level (owner: Low / Medium / High reflections were very noisy, Ultra fine); 0.6.121: high 2x2 (benchmark: 4.1 ms) */                               // 0.5.89: ultra back to 1 ray per pixel (noise; 2.0 ms at 2x2 with DLSS Quality); 0.5.107: high too (soak test: High too noisy, Numpad 0 removed it)
             constexpr float kLength[6] = { 1000.0f, 1000.0f, 1500.0f, 3000.0f, 5000.0f, 10000.0f };  // ultra 10000 -> 5000; 0.5.92: medium 2000 -> 1500
             constexpr int kCull[6] = { 1500, 1000, 1200, 2500, 4000, 10000 };            // ultra 10000 -> 4000, high 3000 -> 2500; 0.5.92: medium 1500 -> 1200
@@ -832,7 +842,8 @@ namespace
             blas.skinRadius = kSkinRadius[reflQuality];
             blas.skinSlots = kSkinSlots[reflQuality];
             refl.startOn = reflQuality > 0;
-            refl.traceScale = kScale[reflQuality];
+            refl.traceScale = reflQuality > 0 && (g_halfRateRefl.load() || g_benchHalfRate.load()) ? 2 : kScale[reflQuality];  // 0.70.0
+            refl.halfRateMoving = g_halfRateMoving.load() && !g_benchHalfRate.load();  // 0.74.1
             // 0.45.8 (owner: "all quality levels as little noise as possible, even if it costs frametime"): glossy rays a pixel a frame,
             // averaged. Off, Low, Medium, High, Ultra, Insane.
             constexpr int kSamples[6] = { 1, 2, 3, 3, 3, 4 };  // 0.45.9: Ultra 4 -> 3 (owner)
@@ -861,8 +872,8 @@ namespace
             refl.giBounces = reflQuality >= 5 ? 3 : g_baseRefl.giBounces;  // 0.27.1: Insane = 3 real bounces (owner, told the cost)
         }
         if (shadowQuality >= 0) {  // High = the 0.2.x defaults
-            constexpr int kRays[6] = { 0, 1, 2, 4, 8, 8 };
-            constexpr int kScale[6] = { 2, 2, 2, 2, 1, 1 };
+            constexpr int kRays[6] = { 0, 2, 2, 2, 8, 8 };  /* 0.64.9: Low to High 2 rays at every pixel (was 4 per 2x2: choppy) */
+            constexpr int kScale[6] = { 2, 1, 1, 1, 1, 1 };
             constexpr int kLength[6] = { 0, 1000, 1500, 2000, 4000, 10000 };  // 0.5.88: ultra 10000 -> 4000; 0.6.87: insane 10000
             if (shadowQuality == 0) {
                 sun.mode = 0;
@@ -1086,7 +1097,18 @@ namespace
         static int lastEffect[kMeCount]{ 1, 1, 1, 1, 1, 1, 1, 1 };
         for (int e = 0; e < kMeCount; ++e) {
             const int eon = effectValue[e];
-            if (eon < 0 || eon == lastEffect[e]) continue;
+            if (eon < 0) continue;
+            if (const std::uint32_t bit = 1u << e; (g_menuOffPending.fetch_and(~bit) & bit) != 0) {
+                // 0.64.3: AMD players saw Bounce Lighting and RT Lamps as On and had to switch them Off, then On.
+                // Gameplay Options can't be set from here (its globals are copies of the menu).
+                if (std::string_view(source) == "OSF Settings") {
+                    rt::osf::SetEffect(e, false);
+                    g_menuForcedOff |= bit;
+                    lastEffect[e] = 0;
+                    continue;
+                }
+            }
+            if (eon == lastEffect[e]) continue;
             lastEffect[e] = eon;
             g_menuEffectOn[e] = eon != 0;
             const bool allOff = g_masterOff.load() || g_baselineOff.load();
@@ -1205,8 +1227,9 @@ namespace
         rt::BlasSettings blas;
         blas.enabled = GetPrivateProfileIntW(L"RT", L"bEnableBLAS", 1, ini.c_str()) != 0;
         blas.buildsPerFrame = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iBlasBuildsPerFrame", 128, ini.c_str()));
-        blas.buildsAfterLoad = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iBlasBuildsAfterLoad", 32, ini.c_str()));  // 0.49.2; 0.63.1: 32
+        blas.buildsAfterLoad = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iBlasBuildsAfterLoad", 128, ini.c_str()));  // 0.49.2; 0.63.1: 32; 0.64.5: 128
         blas.skinGuard = GetPrivateProfileIntW(L"RT", L"bCharacterShadowGuard", 1, ini.c_str()) != 0;  // 0.5.215
+        blas.refitEvery = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iRefitCharacters", 0, ini.c_str()));  // 0.81.0 (P72, test)
         blas.holdScene = GetPrivateProfileIntW(L"RT", L"bHoldSceneChanges", 1, ini.c_str()) != 0;  // 0.5.216
         g_dropLeftovers = GetPrivateProfileIntW(L"RT", L"bDropLeftoversIndoors", 1, ini.c_str()) != 0;  // 0.37.20
         blas.budgetMB = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iBlasBudgetMB", 2048, ini.c_str()));
@@ -1236,8 +1259,10 @@ namespace
             rt::SetFastReturn(GetPrivateProfileIntW(L"RT", L"bRtFastReturn", 0, ini.c_str()) != 0);  // 0.42.0; 0.48.7: off (load hangs); 0.49.6: on; 0.63.1: off again (load hangs)
             const bool staged = GetPrivateProfileIntW(L"RT", L"bRtStagedReturn", 1, ini.c_str()) != 0;  // 0.62.14
             rt::SetStagedReturn(staged);
-            const bool nearFirst = GetPrivateProfileIntW(L"RT", L"bRtNearFirst", 1, ini.c_str()) != 0;  // 0.64.0
+            const bool nearFirst = GetPrivateProfileIntW(L"RT", L"bRtNearFirst", 0, ini.c_str()) != 0;  // 0.64.0; 0.64.5: off (load hangs)
             rt::SetNearFirst(nearFirst);
+            rt::SetTerrain(GetPrivateProfileIntW(L"RT", L"bTerrain", 1, ini.c_str()) != 0);  // 0.65.0
+            rt::SetFastTlasBuild(GetPrivateProfileIntW(L"RT", L"bFastSceneBuild", 0, ini.c_str()) != 0);  // 0.71.0
             REX::INFO("Starlight: after a load: near meshes first {} (only used without fast return)", nearFirst ? "on" : "off");
             REX::INFO("Starlight: after a load: staged return {} (only used without fast return)", staged ? "on" : "off");
             REX::INFO("Starlight: after a load: wait {} s once the scene is ready, then fade in over {} s", static_cast<float>(_wtof(a)), static_cast<float>(_wtof(b)));
@@ -1383,6 +1408,7 @@ namespace
             GetPrivateProfileStringW(L"RT", L"fReflectionMinWeight", L"0.045", buf, 32, ini.c_str());
             refl.minWeight = static_cast<float>(_wtof(buf));
             refl.traceScale = (std::clamp)(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iReflectionTraceScale", 2, ini.c_str())), 1, 2);
+            g_halfRateRefl = GetPrivateProfileIntW(L"RT", L"bHalfRateReflections", 0, ini.c_str()) != 0;  // 0.70.0
             refl.hitShadows = GetPrivateProfileIntW(L"RT", L"bReflectionHitShadows", 1, ini.c_str()) != 0;
             refl.smoothGlassTypes = static_cast<unsigned>(GetPrivateProfileIntW(L"RT", L"iSmoothGlassTypes", 4, ini.c_str()));  // 0.2.46
             GetPrivateProfileStringW(L"RT", L"fGlassRoughnessScale", L"0.0", buf, 32, ini.c_str());
@@ -1460,6 +1486,8 @@ namespace
             g_slowFrameGuard = GetPrivateProfileIntW(L"RT", L"bSlowFrameGuard", 1, ini.c_str()) != 0;  // 0.53.6
             g_safeStartNonNvidia = GetPrivateProfileIntW(L"RT", L"bNonNvidiaSafeStart", 1, ini.c_str()) != 0;  // 0.53.5; 0.62.11: default 1
             refl.rtLamps = GetPrivateProfileIntW(L"RT", L"bRTLamps", 1, ini.c_str()) != 0;  // 0.4.0
+            refl.lampShapeCull = GetPrivateProfileIntW(L"RT", L"bLampShapeCull", 1, ini.c_str()) != 0;  // 0.77.0
+            refl.lampGrid = GetPrivateProfileIntW(L"RT", L"bLampGrid", 0, ini.c_str()) != 0;  // 0.76.0 (P75); 0.76.1: off
             refl.hitLampShadowRays = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iHitLampShadowRays", 2, ini.c_str()));  // 0.4.5; 0.5.191: default 2
             refl.giLampShadowRays = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGILampShadowRays", 2, ini.c_str()));  // 0.5.136
             GetPrivateProfileStringW(L"RT", L"fRTLampScale", L"1.0", buf, 32, ini.c_str());
@@ -2179,6 +2207,7 @@ namespace
         }
     }
 
+    std::uint64_t CurrentFrame();
     void STDMETHODCALLTYPE H_DrawInstanced(L* l, UINT a, UINT b, UINT c, UINT d)
     {
         if (t_inGatherIndirect && t_surveyDraws > 0) {
@@ -2190,6 +2219,10 @@ namespace
             SurveyDraw(l, "DrawInstanced", a, b, t_glassPassName);
         }
         if (t_suppressDraws) return;  // 0.2.5 skip test
+        if (a == 2 && b != 0 && !t_injecting) {  // 0.65.0: terrain patches are instances of 2 control points
+            const auto& s = StateFor(l);
+            rt::NoteTerrainDraw(s.graphicsTables[3], s.graphicsTables[4], CurrentFrame());
+        }
         if (auto* o = Obs(l); o && o->draws++ == 0) {
             o->indexed = false; o->drawCount = a; o->drawInstances = b;
         }
@@ -2350,6 +2383,8 @@ namespace
         if (HotRtIsOff()) { Announce(kMeName[e], "ray tracing is off (F8 turns it back on)"); return; }
         const bool on = !g_menuEffectOn[e].load();
         g_menuEffectOn[e] = on;
+        if (on && (g_menuForcedOff.fetch_and(~(1u << e)) & (1u << e)) != 0) rt::osf::SetEffect(e, true);  // 0.64.3
+        g_menuOffPending &= ~(1u << e);
         SetMenuEffect(e, on);
         ApplyMenuEffectOffs();
         rt::soak::SettingsSnapshot(std::format("Numpad: {} {}", kMeName[e], on ? "On" : "Off"));
@@ -3152,35 +3187,108 @@ namespace
             bool devOnly = false;       // 0.47.0: a performance test, development copy only
             bool farEveryFrame = false; // 0.48.2: far character copies updated every frame (as before 0.48.0)
             unsigned old = 0;           // 0.50.0: rt::kOld* paths run as before their change
+            bool halfRate = false;      // 0.70.0: reflections traced once per 2x2 pixels
+            bool fastScene = false;     // 0.71.0: the TLAS built with PREFER_FAST_BUILD
+            int  card = 0;              // 0.73.0: 1 = run on NVIDIA only, 2 = on other cards only
+            int  test = 0;              // 0.73.0: a BenchTest change on top of the level
         };
+        constexpr Step Nv(Step s) { s.card = 1; return s; }
+        constexpr Step Amd(Step s, int test = 0) { s.card = 2; s.test = test; return s; }
+        constexpr Step Dev(Step s) { s.devOnly = true; return s; }  // 0.81.0
+        constexpr Step Any(Step s, int test) { s.test = test; return s; }  // 0.75.0: a BenchTest change on every card
+        // 0.74.0: RT Lamps at Low with Bounce Lighting off, one kind of ray removed at a time. Last in the list: a card
+        // that cannot take the lamp pass loses only these rows.
+        constexpr Step Lamp(const char* shot, const char* label, int test)
+        {
+            Step s{ shot, label };
+            s.off = kMeGi;
+            s.level = 1;
+            return Amd(s, test);
+        }
+        // 0.73.0: where the AMD time goes, so those parts can be made cheaper. Each takes Low's value for one thing.
+        void BenchTest(int test, rt::BlasSettings& blas, rt::SunShadowSettings& sun, rt::ReflectionSettings& refl)
+        {
+            switch (test) {
+            case 1: refl.hitShadows = false; break;
+            case 2: refl.localLights = false; break;
+            case 3: refl.maxDistance = 1000.0f; break;
+            case 4: sun.rays = 2; break;
+            case 5: blas.skinSlots = 32; blas.skinRadius = 10.0f; break;
+            case 6: blas.tlasMinAngle = 0.004f; blas.tlasCullDistance = 1000; break;
+            case 12: refl.hitLampShadowRays = 0; break;  // 0.75.0 (P75): lamp light in reflections, no shadow rays for it
+            case 13: refl.lampGrid = true; break;  // 0.76.0 (P75); 0.76.1: off by default, so the step switches it on
+            case 14: refl.lampShapeCull = false; break;  // 0.77.0
+            case 18: blas.alphaTest = false; break;  // 0.79.0 (P8): leaves and fences solid = the most micromaps could save
+            case 20: blas.refitEvery = 8; break;   // 0.81.0 (P72)
+            case 21: blas.refitEvery = 32; break;
+            case 19: refl.lampShadowsSampled = 2; break;  // 0.80.0 (P42): exact lamp shadow rays in the lamp pass, Ultra 4 -> 2
+            case 15: refl.lampCut = 4; break;  // 0.78.0: what the Ultra lamp pass is made of (shadows / screen light / lamps)
+            case 16: refl.screenLights = false; break;
+            case 17: refl.lampCut = 4; refl.screenLights = false; break;
+            case 8: refl.lampCut = 1; break;  // 0.74.0: 7 is the lamps on with nothing removed
+            case 9: refl.lampCut = 2; break;
+            case 10: refl.rtLampSampling = false; break;
+            case 11: refl.lampCut = 4; break;
+            }
+        }
+        bool g_amdList = false;  // 0.73.0: this run uses the list for cards that are not NVIDIA
+        // 0.80.1 (owner): the development copy runs only what the current test needs, between the first and last "everything
+        // on" steps. kRound = the BenchTest numbers under test. A real benchmark, when the owner asks: std::array<int, 0>{}.
+        // Testers always run the whole list.
+        constexpr std::array<int, 2> kRound{ 20, 21 };  // character refit, rebuild every 8 / 32 (P72)
+        bool ShortRun() { return g_devCopy && !kRound.empty(); }
+        bool Runs(const Step& s)
+        {
+            if (ShortRun()) {
+                const std::string_view shot = s.shot;
+                if (shot != "Ray tracing on" && shot != "Ray tracing on (end)" && std::ranges::find(kRound, s.test) == kRound.end())
+                    return false;
+            }
+            return (!s.devOnly || g_devCopy) && (s.card == 0 || (s.card == 2) == g_amdList);
+        }
         constexpr Step kSteps[] = {
             { "Ray tracing on", "everything on (Ultra, Default reflections)" },
             { "Ray tracing off", "ray tracing off", -1, 4, 1, true },
             { "Reflections off", "Reflections off", kMeRefl },
-            { "Bounce lighting off", "Bounce Lighting off", kMeGi },
-            { "RT lamps off", "RT Lamps off", kMeLamps },
+            Amd({ "Fast scene build", "fast scene build", -1, 4, kBenchReflLevel, false, false, false, false, false, 0, false, true }),  // 0.71.0
+            { "Reflections half rate", "Reflections 1 ray per 2x2 pixels", -1, 4, kBenchReflLevel, false, false, false, false, false, 0, true },  // 0.70.0
+                        Amd({ "Reflections no hit shadows", "reflections without sun shadows in them" }, 1),
+            Any({ "Lamp shape cull off", "lamp beam test off (as before 0.77.0)" }, 14),
+            Any({ "Alpha test off", "alpha test off (leaves and fences solid)" }, 18),  // 0.79.0
+            Dev(Any({ "Refit 8", "characters refitted, rebuilt every 8" }, 20)),  // 0.81.0
+            Dev(Any({ "Refit 32", "characters refitted, rebuilt every 32" }, 21)),
+            Nv({ "Lamp two exact rays", "lamp shadows: 2 exact rays (Ultra has 4)", -1, 4, kBenchReflLevel, false, false, false, false, false, 0, false, false, 0, 19 }),
+            Nv({ "Lamp pass no shadows", "lamp pass: no shadow rays", -1, 4, kBenchReflLevel, false, false, false, false, false, 0, false, false, 0, 15 }),
+            Nv({ "Lamp pass no screens", "lamp pass: no screen and sign light", -1, 4, kBenchReflLevel, false, false, false, false, false, 0, false, false, 0, 16 }),
+            Nv({ "Lamp pass lamps only", "lamp pass: lamps only (neither of those)", -1, 4, kBenchReflLevel, false, false, false, false, false, 0, false, false, 0, 17 }),
+            Amd({ "Lamp grid on", "lamp grid on (off by default)" }, 13),
+            Amd({ "Reflections no lamps", "reflections without lamp light in them" }, 2),
+            Amd({ "Reflections short rays", "reflections reach 1000 (as Low)" }, 3),
+            Nv({ "Bounce lighting off", "Bounce Lighting off", kMeGi }),
+            Nv({ "RT lamps off", "RT Lamps off", kMeLamps }),
             { "Sun shadows off", "Sun Shadows off", kMeSun },
             { "Glass reflections off", "Glass Reflections off", kMeGlass },
+            Amd({ "Sun shadows 2 rays", "sun shadows with 2 rays (as Low)" }, 4),
+            Amd({ "Fewer characters", "32 characters within 10 (as Low)" }, 5),
+            Amd({ "Fewer small objects", "fewer small and far objects (as Low)" }, 6),
             { "Water reflections off", "Water Reflections off", kMeWater },
-            { "Glass refraction off", "Glass Refraction off", -1, 4, 1, false, true },  // 0.44.2
-            { "Ray Reconstruction off", "Ray Reconstruction off", kMeRr },
-            { "RT ambient occlusion off", "RT Ambient Occlusion off", kMeAo },  // 0.62.0
-            { "Reflection amount Less", "Reflection Amount level 1 (lowest)", -1, 4, 0, false, false, true },  // 0.46.0: every level, short steps
-            { "Reflection amount level 2", "Reflection Amount level 2", -1, 4, 1, false, false, true },
-            { "Reflection amount level 3", "Reflection Amount level 3 (default)", -1, 4, 2, false, false, true },
-            { "Reflection amount level 4", "Reflection Amount level 4", -1, 4, 3, false, false, true },
-            { "Reflection amount Maximum", "Reflection Amount level 5 (highest)", -1, 4, 4, false, false, true },
+            Nv({ "Glass refraction off", "Glass Refraction off", -1, 4, 1, false, true }),  // 0.44.2
+            Nv({ "Ray Reconstruction off", "Ray Reconstruction off", kMeRr }),
+            Nv({ "RT ambient occlusion off", "RT Ambient Occlusion off", kMeAo }),  // 0.62.0
             { "Quality Low", "quality Low", -1, 1 },
+            Amd({ "Quality Low fast scene build", "quality Low, fast scene build", -1, 1, kBenchReflLevel, false, false, false, false, false, 0, false, true }),
+            { "Quality Low half rate", "quality Low, reflections 1 ray per 2x2", -1, 1, kBenchReflLevel, false, false, false, false, false, 0, true },
             { "Quality Medium", "quality Medium", -1, 2 },
             { "Quality High", "quality High", -1, 3 },
-            { "Quality Insane", "quality Insane", -1, 5 },
-            // 0.48.2: what does updating far character copies every third frame save? Compare with step 1.
-            { "Test far characters every frame", "TEST: far characters updated every frame", -1, 4, kBenchReflLevel, false, false, false, true, true },
+            Nv({ "Quality Insane", "quality Insane", -1, 5 }),
             { "Ray tracing on (end)", "everything on again (compare with step 1)" },  // how much the scene itself changed
+            Lamp("Lamps test all", "lamps at Low: nothing removed", 7),
+            Lamp("Lamps test soft", "lamps at Low: no second soft-edge ray", 8),
+            Lamp("Lamps test grate", "lamps at Low: no grate and fence ray", 9),
+            Lamp("Lamps test sampled", "lamps at Low: no extra sampled lamp", 10),
+            Lamp("Lamps test rays", "lamps at Low: no shadow rays at all", 11),
         };
         // The first picture also stands for these: the same settings, so no second wait.
-        constexpr const char* kSameAsFirst[] = { "Reflections on", "Bounce lighting on", "RT lamps on", "Sun shadows on", "Glass reflections on", "Water reflections on",
-            "Ray Reconstruction on", "RT ambient occlusion on", "Glass refraction on", "Reflection amount Medium", "Quality Ultra" };
         constexpr int kCount = static_cast<int>(std::size(kSteps));
         // The first wait covers the holster animation and the HUD leaving.
         constexpr std::uint64_t kFirstMs = 8000, kSettleMs = 5000, kInsaneMs = 10000, kMeasureMs = 10000;
@@ -3410,6 +3518,63 @@ namespace
             g_skipThickGlassLayer = g_skipWas;
         }
 
+        // 0.72.0: what the banner says, and the results kept for the panel shown after the run
+        struct Result { std::string label; double fps, rtMs; };
+        std::vector<Result> g_results;
+        bool          g_resultsShown = false;
+        std::uint64_t g_noticeAt = 0, g_noticeFrame = 0;
+        double        g_noticeFps = 0.0;
+
+        // 0.77.1: pictures only where they are compared: the first and last rows, and rows whose change should look identical
+        // (lamp beam test, lamp grid, fast scene build).
+        bool Pictured(int i)
+        {
+            const Step& s = kSteps[i];
+            return i == 0 || s.test == 13 || s.test == 14 || s.test == 19 || s.test == 20 || s.test == 21 || (s.fastScene && s.level == 4) ||
+                std::string_view(s.shot) == "Ray tracing on (end)";
+        }
+
+        std::uint64_t StepMs(int i, bool measureOnly)
+        {
+            const Step& s = kSteps[i];
+            const std::uint64_t measure = s.brief ? kBriefMeasureMs : kMeasureMs;
+            if (measureOnly) return measure;
+            return measure + (i == 0 ? kFirstMs : s.level == 5 ? kInsaneMs : s.brief ? kBriefSettleMs : kSettleMs);
+        }
+
+        void UpdateNotice(std::uint64_t now)
+        {
+            int total = 0;
+            for (int i = 0; i < kCount; ++i) total += Runs(kSteps[i]) ? 1 : 0;
+            std::uint64_t left = 0;
+            const std::uint64_t whole = StepMs(g_step, g_measureFrom != 0), gone = now - (g_measureFrom ? g_measureFrom : g_since);
+            left = whole > gone ? whole - gone : 0;
+            for (int i = g_step + 1; i < kCount; ++i)
+                if (Runs(kSteps[i])) left += StepMs(i, false);
+            const unsigned seconds = static_cast<unsigned>((left + 999) / 1000);
+            const std::string_view label = kSteps[g_step].label;
+            const std::string second = std::format("Testing {} of {}: {}    {}    {}:{:02} left", g_rows.size() + 1, total, label,
+                g_noticeFps > 0.0 ? std::format("{:.0f} fps", g_noticeFps) : std::string("- fps"), seconds / 60, seconds % 60);
+            rt::bench::Notice(L"Starlight benchmark running: don't touch the mouse, keyboard or controller\n" +
+                                  std::wstring(second.begin(), second.end()), g_benchPictures);  // the labels are ASCII
+        }
+
+        void ShowResults()
+        {
+            const std::string key = g_benchKey >= VK_F1 && g_benchKey <= VK_F24 ? std::format("F{}", g_benchKey - VK_F1 + 1) : std::string("the benchmark key");
+            const std::string close = std::format(">>> To close this: press Alt+{} <<<", key);
+            std::string text = std::format("Starlight benchmark finished\n{}\n\n{:<44} {:>6} {:>7} {:>6}\n", close, "test", "fps", "change", "RT ms");
+            const double first = g_results.empty() ? 0.0 : g_results.front().fps;
+            for (std::size_t i = 0; i < g_results.size(); ++i) {
+                const Result& r = g_results[i];
+                text += std::format("{:<44.44} {:>6.1f} {:>7} {:>6.2f}\n", r.label, r.fps,
+                    i ? std::format("{:+.1f}", r.fps - first) : std::string(), r.rtMs);
+            }
+            text += "\nchange = against the first row. Saved in SFSE\\Logs\\Starlight Logs\n" + close;
+            rt::bench::Results(std::wstring(text.begin(), text.end()));
+            g_resultsShown = true;
+        }
+
         void Finish()
         {
             NudgeBack();
@@ -3418,6 +3583,10 @@ namespace
             rt::SetFarCharacterSkip(true);  // 0.48.2
             rt::SetTestOld(0);              // 0.50.0
             g_quietMessages = false;
+            rt::bench::Notice({}, false);  // 0.68.0
+            g_benchHalfRate = false;      // 0.70.0: before the quality is put back
+            rt::SetBenchFastTlas(false);  // 0.71.0
+            g_benchTweak = nullptr;       // 0.73.0
             for (int e = 0; e < kMeCount; ++e) g_menuEffectOn[e] = g_effects[e];
             for (int e = 0; e < kMeCount; ++e)
                 if (e != kMeGlass || g_refl != 1) SetMenuEffect(e, true);
@@ -3442,6 +3611,12 @@ namespace
             const Step& s = kSteps[step];
             g_step = step;
             // Back to everything on at this step's level, then the one thing it changes.
+            g_benchHalfRate = s.halfRate;  // 0.70.0: read by ApplyQuality
+            rt::SetBenchFastTlas(s.fastScene);  // 0.71.0
+            if (const int t = s.test)  // 0.73.0: read by ApplyQuality
+                g_benchTweak = [t](rt::BlasSettings& b, rt::SunShadowSettings& sh, rt::ReflectionSettings& r) { BenchTest(t, b, sh, r); };
+            else
+                g_benchTweak = nullptr;
             ApplyQuality(s.level, s.level, "benchmark");
             for (int e = 0; e < kMeCount; ++e)
                 if (e != kMeGlass || s.level != 1) SetMenuEffect(e, !TooHeavyForCard(e));
@@ -3450,6 +3625,10 @@ namespace
             rt::SetReflectionLook(gloss, strength);
             rt::SetGlassRefraction(s.noRefraction ? 0 : (g_refractionIni > 0 ? g_refractionIni : 1));  // 0.44.2: on, except in its own step
             if (s.off >= 0) SetMenuEffect(s.off, false);
+            if (s.test >= 7 && s.test <= 11) {  // 0.74.0: the lamp tests switch RT Lamps on, which TooHeavyForCard leaves off
+                SetMenuEffect(kMeLamps, true);
+                REX::INFO("Starlight: [bench] lamp test: {}", s.label);
+            }
             rt::SetFarCharacterSkip(!s.farEveryFrame);  // 0.48.2
             rt::SetTestOld(s.old);                      // 0.50.0
             if (s.allOff) {
@@ -3461,6 +3640,7 @@ namespace
             g_since = GetTickCount64();
             g_measureFrom = 0;
             g_earlyShot = false;
+            UpdateNotice(g_since);  // 0.68.0 banner; 0.72.0: what is tested, fps, time left
             if (step == 0) { g_calmSince = g_since; g_lastTick = Clock::now(); }
             HideHud();
             NudgeBack();
@@ -3476,6 +3656,11 @@ namespace
                 Announce("Benchmark", "cancelled, settings restored", true);
                 return;
             }
+            if (g_resultsShown) {  // 0.72.0: the key closes the results
+                g_resultsShown = false;
+                rt::bench::Results({});
+                return;
+            }
             if (g_appliedRefl < 0 || g_appliedShadow < 0 || g_masterOff.load() || g_baselineOff.load()) {
                 Announce("Benchmark", "needs a quality level (not custom) and RT on", true);
                 return;
@@ -3486,7 +3671,13 @@ namespace
             g_strength = rt::AdjustReflectionStrength(0.0f);
             g_rrWas = rt::RrPaused();
             g_refrWas = rt::GlassRefractionMode();  // 0.44.2
+            // 0.73.0: a development copy can rehearse the other list by holding Shift as well
+            g_amdList = rt::report::NotNvidia() || (g_devCopy && (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
+            REX::INFO("Starlight: [bench] test list for {}", g_amdList ? "cards that are not NVIDIA" : "NVIDIA");
             g_rows.clear();
+            g_results.clear();  // 0.72.0
+            g_noticeAt = 0;
+            g_noticeFps = 0.0;
             g_pictures = g_width = g_height = 0;
             const std::string place = rt::soak::Enabled() ? rt::soak::GetSummary().place : std::string();
             float cam[3]{};
@@ -3510,13 +3701,20 @@ namespace
                 if (g_csv)
                     std::fprintf(g_csv, "step,setting,picture,fps,frame ms,worst frame ms,RT ms,bounce ms,reflections ms,lamps ms,sun ms,glass ms,scene ms,"
                                         "video memory MB,place,position,p50 ms,p95 ms,p99 ms,frames,"
-                                        "core MHz,lowest core MHz,memory MHz,watts,GPU temp C,GPU load %%,AO ms\n");
+                                        "core MHz,lowest core MHz,memory MHz,watts,GPU temp C,GPU load %%,AO ms,skinning ms,character BLAS ms,instance list ms,TLAS build ms\n");
             }
             REX::INFO("Starlight: [bench] start: quality was {} / {} at \"{}\" {}, {} steps, results in {}", g_refl, g_shadow, place, where,
                 kCount, rt::report::NoUser(g_dir.string()));
             WriteInfo(place, where);
+            if (ShortRun())  // 0.80.1: tools/bench_table.py leaves these runs out of docs/BENCHMARKS.md
+                if (std::FILE* f = _wfopen((g_dir / L"info.txt").c_str(), L"a")) {
+                    std::fprintf(f, "test round only (short list)\n");
+                    std::fclose(f);
+                }
             // The one message, before the HUD goes; nothing is shown again until the run ends.
-            Announce("Benchmark", std::format("about {} minutes: hands off", (kFirstMs - kSettleMs + kInsaneMs - kSettleMs + (kCount - 5 - (g_devCopy ? 0 : 1)) * (kSettleMs + kMeasureMs) + 5 * (kBriefSettleMs + kBriefMeasureMs) + 30000) / 60000), true);
+            std::uint64_t runMs = 30000;  // 0.80.1: from the steps that run
+            for (int i = 0; i < kCount; ++i) runMs += Runs(kSteps[i]) ? StepMs(i, false) : 0;
+            Announce("Benchmark", std::format("about {} minutes: hands off", (runMs + 30000) / 60000), true);
             for (int e = 0; e < kMeCount; ++e) {
                 g_effects[e] = g_menuEffectOn[e].load();
                 g_menuEffectOn[e] = !TooHeavyForCard(e);
@@ -3546,14 +3744,21 @@ namespace
             rt::VramInfo(GetEngineDevice(), used, budget);
             const std::uint64_t mb = used >> 20;
             std::string label = s.label;
+            if (rt::report::NotNvidia() && label.starts_with("everything on"))  // 0.73.0: TooHeavyForCard leaves two off
+                label = g_step == 0 ? "all on but Bounce Lighting and RT Lamps" : "all on but Bounce and Lamps, again";
             // 0.49.0 (P44): stutter, which the average hides: the frame time 50, 95 and 99 % of frames stay under
             std::vector<double> sorted = g_frameMs;
             std::sort(sorted.begin(), sorted.end());
             const auto percentile = [&](int pc) { return sorted.empty() ? 0.0 : sorted[(sorted.size() - 1) * pc / 100]; };
             const double p50 = percentile(50), p95 = percentile(95), p99 = percentile(99);
+            double part[rt::soak::kSceneParts];  // 0.69.0
+            rt::soak::BenchReadScene(part);
             g_rows.push_back(std::format("{:<44} fps {:5.1f} frame {:6.2f} worst {:6.1f} | RT {:6.2f} = bounce {:5.2f} refl {:5.2f} lamps {:5.2f} sun {:5.2f} glass {:5.2f} scene {:5.2f} | VRAM {} MB | p50 {:.2f} p95 {:.2f} p99 {:.2f} over {} frames",
                 label, 1000.0 / frameMs, frameMs, g_worstMs, total, bounce, refl, lamps, sun, glass, scene, mb, p50, p95, p99, sorted.size()));
             REX::INFO("Starlight: [bench] {}", g_rows.back());
+            g_results.push_back({ label, 1000.0 / frameMs, total });  // 0.72.0
+            REX::INFO("Starlight: [bench]   scene parts: skinning {:.2f}, character BLAS {:.2f}, instance list {:.2f}, TLAS build {:.2f} ms",
+                part[0], part[1], part[2], part[3]);
             const double samples = g_card.n ? static_cast<double>(g_card.n) : 1.0;  // zeros: not an NVIDIA card
             REX::INFO("Starlight: [bench]   card: core {:.0f} MHz (lowest {}), memory {:.0f} MHz, {:.0f} W, {} C, load {:.0f}%",
                 g_card.core / samples, g_card.lowCore, g_card.mem / samples, g_card.watts / samples, g_card.temp, g_card.load / samples);
@@ -3561,16 +3766,16 @@ namespace
                 const std::string place = rt::soak::Enabled() ? rt::soak::GetSummary().place : std::string();
                 float cam[3]{};
                 rt::soak::CameraPosition(cam);
-                const std::string line = std::format("{},\"{}\",{},{:.2f},{:.2f},{:.1f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{},\"{}\",{:.0f} {:.0f} {:.0f},{:.2f},{:.2f},{:.2f},{},{:.0f},{},{:.0f},{:.1f},{},{:.0f},{:.2f}\n",
+                const std::string line = std::format("{},\"{}\",{},{:.2f},{:.2f},{:.1f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{},\"{}\",{:.0f} {:.0f} {:.0f},{:.2f},{:.2f},{:.2f},{},{:.0f},{},{:.0f},{:.1f},{},{:.0f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f}\n",
                     g_rows.size(), label, s.shot, 1000.0 / frameMs, frameMs, g_worstMs, total, bounce, refl, lamps, sun, glass, scene,
                     mb, place, cam[0], cam[1], cam[2], p50, p95, p99, sorted.size(),
-                    g_card.core / samples, g_card.lowCore, g_card.mem / samples, g_card.watts / samples, g_card.temp, g_card.load / samples, ms[rt::soak::kGpuAo]);
+                    g_card.core / samples, g_card.lowCore, g_card.mem / samples, g_card.watts / samples, g_card.temp, g_card.load / samples, ms[rt::soak::kGpuAo], part[0], part[1], part[2], part[3]);
                 std::fputs(line.c_str(), g_csv);
                 std::fflush(g_csv);
             }
             // The picture is taken after the numbers, so its cost is in no measurement.
             if (g_step == 0) LogHudState();
-            if (!g_benchPictures) {}  // 0.44.8: players get the numbers only
+            if (!g_benchPictures || !Pictured(g_step)) {}  // 0.44.8: players get the numbers only; 0.77.1: few rows
             else if (s.allOff && g_earlyShot) {}  // 0.46.9: taken early, see Tick
             else if (rt::bench::SaveWindowPicture(PictureFile(s.shot), g_width, g_height)) {
                 ++g_pictures;
@@ -3582,6 +3787,12 @@ namespace
         void Tick(std::uint64_t frame)
         {
             if (g_step < 0) return;
+            if (const std::uint64_t at = GetTickCount64(); at - g_noticeAt >= 500) {  // 0.72.0
+                g_noticeFps = g_noticeAt && frame > g_noticeFrame ? (frame - g_noticeFrame) * 1000.0 / static_cast<double>(at - g_noticeAt) : 0.0;
+                g_noticeAt = at;
+                g_noticeFrame = frame;
+                UpdateNotice(at);
+            }
             if (g_nudged && GetTickCount64() - g_nudgeAt > 300) NudgeBack();
             // Also during long steps, but never in the last second: the picture is taken then.
             if (!g_nudged && GetTickCount64() - g_nudgeAt > kNudgeEveryMs &&
@@ -3606,7 +3817,7 @@ namespace
             }
             const std::uint64_t now = GetTickCount64();
             const auto tick = Clock::now();
-            if (g_benchPictures && kSteps[g_step].allOff && !g_earlyShot && g_measureFrom == 0 && now - g_since >= kEarlyShotMs) {
+            if (g_benchPictures && Pictured(g_step) && kSteps[g_step].allOff && !g_earlyShot && g_measureFrom == 0 && now - g_since >= kEarlyShotMs) {
                 g_earlyShot = true;  // 0.46.9: the "off" picture right after the "on" one
                 if (rt::bench::SaveWindowPicture(PictureFile(kSteps[g_step].shot), g_width, g_height)) {
                     ++g_pictures;
@@ -3658,17 +3869,17 @@ namespace
                 }
             }
             if (now - g_measureFrom < (kSteps[g_step].brief ? kBriefMeasureMs : kMeasureMs) || frame == g_measureFrame) return;
+            std::uint64_t refits = 0, fulls = 0;  // 0.81.0: shows the refit path ran
+            rt::RefitCounts(refits, fulls);
+            REX::INFO("Starlight: [bench] {}: {} alpha-tested instances in the ray scene; character structures since start: {} refits, {} full builds",
+                kSteps[g_step].label, rt::AlphaTestedInstances(), refits, fulls);  // 0.79.0
+            if (refits) REX::INFO("Starlight: [bench] {}: {}", kSteps[g_step].label, rt::RefitReasons());  // 0.81.1
             Report(now, frame);
             int next = g_step + 1;
-            while (next < kCount && kSteps[next].devOnly && !g_devCopy) ++next;  // 0.47.0
+            while (next < kCount && !Runs(kSteps[next])) ++next;  // 0.47.0, 0.73.0
             if (next < kCount) { Begin(next); return; }
             Finish();
             // Long since written (the first picture is over a minute old by now).
-            std::error_code ec;
-            for (const char* name : kSameAsFirst)
-                if (g_benchPictures && std::filesystem::copy_file(PictureFile(kSteps[0].shot), PictureFile(name),
-                        std::filesystem::copy_options::overwrite_existing, ec))
-                    ++g_pictures;
             REX::INFO("Starlight: [bench] ---- results (ms of graphics card time per frame) ----");
             for (const auto& row : g_rows) {
                 REX::INFO("Starlight: [bench] {}", row);
@@ -3682,6 +3893,7 @@ namespace
             }
             Announce("Benchmark", "finished. Results are in the newest Bench folder in SFSE\\Logs\\Starlight Logs", true);
             CopyLog();  // last, so the finish lines are in it
+            ShowResults();  // 0.72.0
         }
     }
     // 0.26.0: the slow-frame test (Alt+Numpad 8, development copy). Lone frames where the bounce light and reflection rays
@@ -4823,12 +5035,13 @@ namespace
                 // (bSlowFrameGuard) still switches them off. 0.62.11 (owner): on again by default.
                 g_menuEffectOn[kMeGi] = false;
                 g_menuEffectOn[kMeLamps] = false;
+                g_menuOffPending |= (1u << kMeGi) | (1u << kMeLamps);  // 0.64.3
                 SetMenuEffect(kMeGi, false);
                 SetMenuEffect(kMeLamps, false);
                 g_masterSaved.gi = 0;
                 g_masterSaved.lamps = 0;
                 REX::INFO("Starlight: [safe start] this card is not NVIDIA: Bounce Lighting and RT Lamps start off (very slow on the AMD cards tested so far); "
-                          "switch them on with their keys, or Off then On in the menu; bNonNvidiaSafeStart=0 in Starlight.ini keeps them on");
+                          "switch them on with their keys or in the menu (Gameplay Options: Off, then On); bNonNvidiaSafeStart=0 in Starlight.ini keeps them on");
                 rt::soak::Event("SAFE", "not an NVIDIA card: Bounce Lighting and RT Lamps start off");
                 Announce("Safe start", "Bounce Lighting and RT Lamps are off on this card (slow); use their keys to try them", true);
             }
@@ -4888,6 +5101,7 @@ namespace
                         slow = 0;
                         const int e = rt::GiMode() != 0 ? kMeGi : kMeLamps;
                         g_menuEffectOn[e] = false;
+                        g_menuOffPending |= 1u << e;  // 0.64.3
                         SetMenuEffect(e, false);
                         REX::WARN("Starlight: [slow frames] under 10 frames a second for 8 s: {} switched off (bSlowFrameGuard=0 in Starlight.ini turns this guard off)", kMeName[e]);
                         rt::soak::Event("SAFE", std::format("under 10 fps for 8 s: {} switched off", kMeName[e]));
@@ -5101,6 +5315,21 @@ namespace
                     Announce("DLSS Ray Reconstruction", rt::ToggleRrPaused() ? "off (plain DLSS)" : "on");
                 } else if (!kCtrl && !kAlt) {
                     HotEffect(kMeRefl);  // 0.46.7: Numpad 0 = Reflections on / off (the debug views are gone from the keys)
+                } else if (kCtrl && kAlt) {  // 0.70.0: compare half-rate reflections by eye
+                    // 0.74.1: off -> half rate (steady) -> half rate (the old moving pattern) -> off
+                    if (!g_halfRateRefl.load()) { g_halfRateRefl = true; g_halfRateMoving = false; }
+                    else if (!g_halfRateMoving.load()) g_halfRateMoving = true;
+                    else { g_halfRateRefl = false; g_halfRateMoving = false; }
+                    if (g_appliedRefl >= 0 && g_appliedShadow >= 0) ApplyQuality(g_appliedRefl, g_appliedShadow, "half-rate reflections");
+                    const char* state = !g_halfRateRefl.load() ? "off (1 ray per pixel)" : g_halfRateMoving.load() ? "on, old moving pattern" : "on, steady";
+                    rt::soak::SettingsSnapshot(std::format("Ctrl+Alt+Numpad 0: half-rate reflections {}", state));
+                    Announce("Half-rate reflections", state, true);
+                } else if (kAlt && !kCtrl) {  // 0.67.0 (P66): where each reflection's light came from
+                    const char* state = rt::ToggleReflSourceView()
+                        ? "on: green screen, yellow remembered, blue probe (miss), red ours, orange probe ambient, white probe floor, cyan probe cap, grey game"
+                        : "off";
+                    rt::soak::SettingsSnapshot(std::format("Alt+Numpad 0: reflection source view {}", state));
+                    Announce("Reflection source view", state, true);
                 }
             }
             reflWasDown = reflDown;
@@ -5113,6 +5342,17 @@ namespace
             if (sharpDown && !sharpWasDown && kAlt && !kCtrl) {
                 Announce("Objects attached to characters (weapons, robot parts, shots) in RT",
                          rt::ToggleSceneLeaveOut(2u) ? "LEFT OUT (debug)" : "in");
+            }
+            if (sharpDown && !sharpWasDown && kCtrl && !kAlt) {  // 0.66.0: Ctrl+Numpad 9 = the planet ground in RT, to compare
+                const char* state = rt::ToggleTerrain() ? "on" : "OFF (only the coarse ground tiles)";
+                rt::soak::SettingsSnapshot(std::format("Ctrl+Numpad 9: ground in RT shadows {}", state));
+                Announce("Ground in RT shadows", state, true);
+            }
+            if (sharpDown && !sharpWasDown && kCtrl && kAlt) {  // 0.71.0 (P71): compare the two scene builds
+                rt::SetFastTlasBuild(!rt::FastTlasBuild());
+                const char* state = rt::FastTlasBuild() ? "on" : "off";
+                rt::soak::SettingsSnapshot(std::format("Ctrl+Alt+Numpad 9: fast scene build {}", state));
+                Announce("Fast scene build", state, true);
             }
             if (sharpDown && !sharpWasDown && !kCtrl && !kAlt) HotQuality();  // 0.46.7: Numpad 9 = Ray Tracing Quality
             sharpWasDown = sharpDown;
@@ -5610,6 +5850,8 @@ namespace
         row("Ctrl+" + n6, "Debug: lamp test views (squares around trees)", "press to step");
         row("Alt+" + n6, "Debug: characters left out of RT", (rt::SceneLeaveOut() & 1u) ? "LEFT OUT" : "in");
         row("Alt+" + n9, "Debug: objects attached to characters left out of RT", (rt::SceneLeaveOut() & 2u) ? "LEFT OUT" : "in");
+        if (g_devCopy)
+            row("Ctrl+" + n9, "Planet ground in RT sun shadows on / off", on(rt::TerrainOn()));
         head("Glass");
         row(n4, "RT reflections on thin glass on / off (Ctrl = debug colours)", rt::ThinGlassMode() == 0 ? "off" : rt::ThinGlassMode() == 1 ? "on" : "debug");
         return r;

@@ -48,9 +48,66 @@ Today GI is one bounce, plus emission and last-frame screen feedback. Rays that 
 
 ### Planned features from research
 
+P8 update (2026-12-25): opacity micromaps work through NVAPI with inline rays (tested outside the game); next is
+measuring what the alpha test costs now, to size the gain (benchmark row "alpha test off", 0.79.0, not run).
+
+P77. Per-cell lamp reservoirs for hits (ReGIR; Cyberpunk capture 2026-12-25; see OPEN ISSUES.txt).
+P76. Sparse bounce-cache update pass (Cyberpunk capture 2026-12-25; see OPEN ISSUES.txt). Also informs P8 (opacity
+micromaps through NVAPI), P71 and P72.
+
 Every feature found while researching goes in this list (owner, 2026-12-04), with the same P numbers as the
 "PLANNED FEATURES" group in `OPEN ISSUES.txt`; keep both in step. Done items keep their entry here with the version.
 Already done from earlier research: sky light (0.6.1), the bounce cache (0.6.3, 0.6.8), the lamp shadow terminator fix (0.6.5).
+
+P65-P70. Replace what is still the game's (owner, 2026-12-24: "plan all the gaps"). Ordered by how visible each is likely
+to be; the order is a judgement, not measured. No code yet.
+
+P65. TERRAIN (planet surfaces). Size: large. Sun shadows built 0.65.0. The drawn near ground matches no instance record; the RT
+scene holds only coarse 16 / 32 m landscape tiles (HISTORY 0.5.186), so sun shadows from hills and banks are approximate and
+reflections can hit a tile above or below the real ground.
+  a. Measure: probes on three planets (flat, hilly, water edge): distance between tile and drawn depth; and what the game's
+     TerrainShadows pass still adds with RT on (drop it with a test key).
+  b. Find the drawn ground's geometry. STARTED 2026-12-24: the game draws it from a heightfield (RT_FINDINGS "Terrain
+     draws"); capture done and shaders read (RT_FINDINGS "Terrain geometry"): a 1024x1024 height clipmap with a plain world mapping.
+     Step c BUILT 0.65.0 (one BLAS, five grids, sun rays only; first run 2026-12-24 fine, probe matches depth). Left: reflections, bounce, lamps; holes.
+  c. If found: one BLAS per terrain block, built as blocks stream, replacing the tiles near the camera.
+  d. If not: keep the tiles and fall back to the screen where a reflection hit on a tile disagrees with the depth.
+
+P66. REFLECTION FALLBACKS. Size: medium. A reflection ray that hits nothing shows the game's probe; off-screen hits take
+ambient from the probe (fReflectionProbeAmbient 2.5) and are floored / capped against it.
+  a. A test view that colours each pixel by where its light came from, to see how much is the probe. BUILT 0.67.0 (Alt+Numpad 0).
+  b. Misses outdoors: the sky map already learned for bounce light (0.6.1), probe only for directions never seen.
+  c. Off-screen hits: the bounce cache where it has coverage, probe only where it has none.
+  d. Keep the floor / cap until b and c are confirmed (they stop bright spots and dark circles).
+
+P71-P73. AMD COST (research 2026-12-25; see OPEN ISSUES.txt): P71 TLAS build flag, P72 character BLAS refit, P73 shader tuning.
+
+P74. AMD LAMP SHADOWS (2026-12-25; see OPEN ISSUES.txt): measure with rays removed, then fewer rays or half resolution.
+P75. Lamp grid for ray hits: sort the lamps into a world grid once a frame, so a reflection or bounce hit reads only
+  the lamps near it instead of walking the whole list (LocalLights). Same picture. First measure walk vs shadow rays.
+
+P67. LAMPS ON SEE-THROUGH THINGS (glass, smoke, particles, holograms). Size: medium to large. The game lights these with its
+own lamp list and shadows; only steam and fog are blocked by our rays.
+  a. Confirm from a capture which passes read the lamp range buffer (RT_FINDINGS: unknown).
+  b. Smoke and particles: the fog lamp-shadow method (dim by ray visibility) applied to their passes.
+  c. Glass: same, at the pane's own depth (the glass pass already finds it).
+  Replacing the game's forward shaders is the full version; not proposed yet.
+
+P68. SUN ON GLASS AND WATER. Size: large, risky (0.6.96's attempt leaked video memory). Indoors the game still draws its sun
+maps (bIndoorGameSunMaps=1) for see-through passes. Water outdoors already gets our own shadow ray on top of the game's water.
+  a. Idea: fill the game's sun cascade maps from our rays instead of its draws, so every see-through pass reads RT shadows.
+     Needs the cascade matrices and a way to write the depth maps; neither is checked.
+  b. Fallback: per-pane and per-water-pixel sun rays applied after their passes.
+  Includes the parked "water shadows slide with the crosshair" bug.
+
+P69. BOUNCE FALLBACK. Size: small to medium. Bounce rays that escape take the game's ambient unless the learned sky is
+brighter; hits with no cached light lean on it too. Builds on P21 (switch to zero the game's ambient).
+  a. Compare with the switch on: interiors, shade outdoors, space.
+  b. Outdoors use the learned sky alone once seen; indoors use the bounce cache, game ambient only with no coverage.
+  Risk: much darker rooms; the owner has found dark areas a problem before.
+
+P70. SMALL LEFTOVERS. Eyes and self-lit screens keep the game's indirect light; after loads the game's lighting shows until
+ray tracing starts. Proposed: leave all three (deliberate, small on screen).
 
 P64. Your own character in first-person reflections (owner, 2026-12-22): in first person the game animates only the headless first-person rig; the third-person body stands in a T-pose. Options: reflect the rig (no head), or pose the third-person body from the rig's bones (needs bone matching). Not started. 0.62.9 test: rig = arms and hands only, third-person body = T-pose without a head. Idea: hold its last third-person pose.
 

@@ -1,0 +1,26 @@
+## ✨ Starlight 0.64.2: real-time ray tracing for Starfield
+
+Welcome! **Starlight** is a free, open-source SFSE plugin that adds ray-traced shadows, reflections, bounce lighting and ambient occlusion to Starfield. Press **F8** in game to compare with vanilla.
+
+🎬 **Showcase:** https://www.youtube.com/watch?v=b4dOgfmwxGU
+
+**New in this update**
+- Ray-traced ambient occlusion (Numpad /)
+- Bounce light on characters and better skin lighting
+- Helmets and collars cast shadows on faces and suits
+- Fixed black, dim and reddish eyes and skin
+- Safer loading: ray tracing builds what's near you first, then fades in
+- **Updating?** Replace your old Starlight.ini with the new one
+
+**Links**
+📦 Download (Nexus): <https://www.nexusmods.com/starfield/mods/19006>
+💻 Source code (GitHub): <https://github.com/JerKnuts/Starlight>
+💬 Reddit: <https://www.reddit.com/r/starfieldmods/comments/1ymv7rr/starlight_a_ray_tracing_mod_for_starfield_nvidia/>
+
+**Before you try it**
+- PC (Steam, 1.16.244) with SFSE and Address Library
+- It's a beta: it can crash or freeze, mostly around loading screens and menus. Back up your saves.
+- It's heavy. RTX 5080, 1440p, DLSS Quality: about 106 fps off, 50 on Medium, 40 on Ultra
+- AMD is barely tested. Bounce lighting and RT lamps start off there.
+
+**Help me out:** send your `Starlight.log` (Documents\My Games\Starfield\SFSE\Logs) with your GPU and driver, even if nothing went wrong. AMD logs especially!

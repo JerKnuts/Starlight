@@ -1235,6 +1235,8 @@ namespace rt
         return true;
     }
 
+    std::uint32_t DescriptorIncrement() { return g_increment; }
+
     bool LookupGpuTable(D3D12_GPU_DESCRIPTOR_HANDLE tableBase, std::uint32_t offset, BufferView& out)
     {
         const std::uint32_t base = HeapIndexOf(tableBase);

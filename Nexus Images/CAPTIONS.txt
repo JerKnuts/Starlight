@@ -1,0 +1,20 @@
+NEXUS IMAGES (updated 2026-12-16 for Starlight 0.46.4 from the ten benchmark runs of that day; RTX 5080, 2560x1440, DLSS Quality, Frame Generation off)
+
+BEFORE AND AFTER (20 pictures, 2560x1440), in "Before and after 2026-12-16":
+  "NN <Place> - 1 before (RT off).jpg" and "NN <Place> - 2 after (RT on).jpg"
+  Places: 01 Astral Lounge, 02 Neon Core, 03 Ryujin Lobby, 04 Ebbside, 05 Akila, 06 New Atlantis,
+          07 Jemison Mercantile, 08 The Lodge, 09 Seaweed Farm, 10 The Eye
+  "After" is Ultra with everything on, default Reflection Amount (level 3). The two shots of a pair are seconds apart, so
+  people and moving things stand in slightly different places.
+  The folder "Before and after" (0.43.4, 20 pictures of an older set of places) is out of date; use the new one.
+
+PERFORMANCE CHART (1920x1080), in "Performance":
+  01 Average fps by quality level   - Ray tracing off 99, Low 52, Medium 40, High 36, Ultra 33, Insane 14 (average of the 10 places)
+  Charts 02 to 10 in that folder are from the 2026-12-15 runs (0.43.x, older numbers). Do not post them as they are.
+  To remake them from the new runs: py -3 tools/make_charts.py "2026-12-16 20" --all
+
+SUGGESTED CAPTIONS
+  Before and after: "Ray tracing off (left) and Starlight at Ultra (right), <Place>."
+  Chart: "Average frame rate over ten places on an RTX 5080 at 2560x1440 (DLSS Quality, no Frame Generation)."
+
+Rebuild chart 01 with: py -3 tools/make_charts.py "2026-12-16 20"

@@ -1,0 +1,33 @@
+[size=4][b]Starlight 0.48.3 is up: more FPS[/b][/size]
+
+This update is about performance. In my tests Ultra went from 33 to 40 fps (about 20% faster) and should look the same as before.
+
+[b]My numbers[/b] (RTX 5080, 2560x1440, DLSS Quality, Frame Generation off, average of the same 5 places):
+[list]
+[*]Low: 53 -> 60 fps
+[*]Medium: 41 -> 50 fps
+[*]High: 37 -> 44 fps
+[*]Ultra: 33 -> 40 fps
+[*]Insane: 14 -> 15 fps
+[/list]
+Your numbers will differ with your card, resolution and where you stand.
+
+[size=3][b]Changes since 0.46.8[/b][/size]
+
+[b]Performance[/b]
+[list]
+[*]Reflections cost much less. A bug made the same reflection rays get traced 2 to 4 times every frame. They are now traced once.
+[*]Characters more than 20 m away now update their pose in shadows and reflections every third frame. They still move every frame.
+[/list]
+[b]Fixes[/b]
+[list]
+[*]Mirror-smooth surfaces are ray traced again. The same bug could leave them showing an old or non ray traced reflection.
+[/list]
+[b]Menu and benchmark[/b]
+[list]
+[*]The performance numbers in the settings menu and on its preview pictures are updated. Reflections is now "Medium" impact instead of "High".
+[*]If you have the benchmark saving pictures turned on, the "ray tracing off" picture is now taken right after the "on" picture, so the two line up.
+[/list]
+[b]Still a known issue:[/b] the game can crash or freeze, most often around a loading screen. Back up your saves.
+
+[b]Please tell me:[/b] do people far away look right in shadows and reflections, especially while walking? And do reflections look the same to you? Logs and benchmarks are still very welcome, and everyone who sends one gets a shout out.

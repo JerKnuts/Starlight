@@ -435,6 +435,21 @@ void main(uint3 tid : SV_DispatchThreadID)
                 }
                 if (rank < SkinRadius && dist < 150.0f)
                 {
+                    // 0.64.6: copies no ray can meet go to the back of the queue. The player's body under the camera (hit
+                    // group 1) and the hidden first-person rig (dropped below) ranked first by distance and filled all 32
+                    // slots on Medium, so a ship's loading ramp (2 bones) had no copy and lamp light went through it (owner
+                    // probes on New Atlantis). Same tests as in the slot loop below. Not while the body test (bits 29-30)
+                    // needs the player's copies.
+                    if (((AlphaTest >> 29) & 3u) == 0u)
+                    {
+                        const float3 own = PerSceneRows[0].xyz - t;
+                        const bool under = length(own.xy) < 1.2f && own.z > -0.6f && own.z < 2.5f && Upright(q);
+                        const bool drawn = (Lods.Load(id * 80 + 8) & 0x40000000u) != 0;
+                        const bool rig = !Upright(q) && NoRoll(q) &&
+                                         length(own) < ((drawn && (AlphaTest & 0x80000000u) == 0u) ? 1.5f : 6.0f);
+                        if (under || rig)
+                            rank = 1.0e6f;  // still a candidate: it takes a slot only if one is spare
+                    }
                     uint c;
                     SkinCands.InterlockedAdd(0, 1u, c);
                     // 0.5.197: with stable detail on (AlphaTest bit 2), LOD entry 1's mesh. Entry 0 switched up to 20 times a frame

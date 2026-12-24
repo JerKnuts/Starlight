@@ -1,4 +1,4 @@
-﻿# Starlight - Starfield Ray Tracing 0.64.2
+# Starlight - Starfield Ray Tracing 0.81.2
 
 _Called "Starfield RT" (StarfieldRT.dll, GitHub repository StarfieldRT) before 0.5.264._
 
@@ -10,7 +10,7 @@ An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global ill
 
 | Effect | What it does | Toggle (NumLock on) |
 |---|---|---|
-| Sun shadows | Ray-traced, soft (several rays toward the sun's disc plus a penumbra filter), alpha-tested foliage and fences. They replace the game's shadow cascades | Numpad 3 |
+| Sun shadows | Ray-traced, soft (several rays toward the sun's disc plus a penumbra filter), alpha-tested foliage and fences. They replace the game's shadow cascades. On planets the near ground is in the ray-traced scene (0.65.0, `bTerrain`) | Numpad 3 |
 | Reflections | Glossy RT reflections at every roughness, replacing the game's cubemaps. Lit by the sun, the game's lamps and emissive surfaces | Numpad 0 cycles off / on / debug views |
 | Thin glass | RT reflections on windows and other see-through surfaces, with a smoke filter | Numpad 4 (Ctrl = debug colours) |
 | RT lamps | Every lamp is lit by rays and every lamp the game shadows casts ray-traced soft shadows (0.6.0: the strongest few with a full shadow ray, the rest sampled and reused across frames and neighbours). The game's fill lamps (placed lamps it never shadows) are lit and shadowed by rays too (`iGameFillLamps`) | Numpad 2 compares with the game's lamps; Ctrl+Alt+Numpad 2 compares old and new lamp shadows |

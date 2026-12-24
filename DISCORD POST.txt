@@ -1,0 +1,22 @@
+**Starlight - real-time ray tracing for Starfield (PC only, early beta, testers wanted)**
+
+Starlight is a free SFSE plugin that adds ray-traced sun and lamp shadows, reflections (floors, metal, glass, water) and bounce lighting to Starfield. Press F8 to switch it all off and on and compare with vanilla.
+
+**Nexus:** https://www.nexusmods.com/starfield/mods/19006
+**Source (GPL):** https://github.com/JerKnuts/Starlight
+**Reddit thread (r/starfieldmods):** https://www.reddit.com/r/starfieldmods/comments/1ymv7rr/starlight_a_ray_tracing_mod_for_starfield_nvidia/
+
+**PC only.** It runs on the Steam PC version (Starfield 1.16.244) with SFSE and Address Library. It cannot work on Xbox or PlayStation.
+
+**Before you try it**
+- NVIDIA only so far. I made it on one RTX 5080 and never ran it on AMD.
+- It's heavy: about 99 fps off vs about 33 at Ultra on my 5080 (2560x1440, DLSS Quality). Low and Medium are lighter.
+- It can crash or freeze, most often around loading screens, and lights can flicker. Back up your saves.
+- DLSS Ray Reconstruction is optional and needs NVIDIA's Streamline files (steps are in the sticky post on Nexus).
+
+**I need your help testing it**
+1. **Send me your Starlight.log** (Documents\My Games\Starfield\SFSE\Logs). Copy it right after you quit. Use pastebin.com or Google Drive, and tell me your GPU and driver.
+2. **Run the benchmark** (5 min): stand still, press Alt+F11, touch nothing. Send the results.csv from the newest "Bench" folder in Starlight Logs.
+3. **Report anything wrong**: press F8 to check it's Starlight, press Numpad . on the problem, take screenshots with RT on and off, and send the log.
+
+Everyone who sends a log or benchmark gets a shout out on the Nexus page. Thanks!

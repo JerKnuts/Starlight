@@ -14,7 +14,7 @@ namespace rt
     {
         bool enabled = true;
         int  buildsPerFrame = 128;   // BLAS builds recorded per frame at most
-    int  buildsAfterLoad = 32;   // 0.49.2: [RT] iBlasBuildsAfterLoad: the same between a loading screen and the end of its wait; 0 = off
+    int  buildsAfterLoad = 128;  // 0.49.2: [RT] iBlasBuildsAfterLoad: the same between a loading screen and the end of its wait; 0 = off
         bool skinGuard = true;       // 0.5.215: [RT] bCharacterShadowGuard: keep character shadow copies inside their usual box
         bool holdScene = true;       // 0.5.216: [RT] bHoldSceneChanges: keep an object's last mesh until the new one's BLAS is ready; sticky kind
         int  budgetMB = 2048;       // total BLAS memory cap
@@ -25,6 +25,7 @@ namespace rt
         int  tlasMaxInstances = 262144;  // TLAS instance slots (instance records beyond this are ignored)
         int  tlasMaxExtent = 1000;       // leave out instances larger than this (world units half-extent): sky/planet shells
         bool alphaTest = true;
+        int  refitEvery = 0;             // 0.81.0 (P72, test): refit character BLASes, full rebuild every N updates (0 = off)
         bool glassSeparate = true;       // 0.2.44; 0.2.50: on, only reflection rays skip the tagged see-through materials: glass (material flags +108 bit 0 clear) gets instance mask 0x02, solid 0x01
         float skinRadius = 20.0f;        // 0.2.32: skinned characters within this distance join the RT scene (0 = none)
         int   skinSlots = 32;            // 0.2.32: at most this many skinned instances (max 128; a character is several)
@@ -33,6 +34,11 @@ namespace rt
     };
 
     // GPU address of the most recently built TLAS (0 until the first build).
+    // 0.71.0 (P71): build the per-frame TLAS with PREFER_FAST_BUILD instead of PREFER_FAST_TRACE: the player's switch and
+    // the benchmark's own steps.
+    void SetFastTlasBuild(bool on);
+    bool FastTlasBuild();
+    void SetBenchFastTlas(bool on);
     void SetFarCharacterSkip(bool on);  // 0.48.0 (off only in the benchmark's test step)
     D3D12_GPU_VIRTUAL_ADDRESS GetTlasAddress();
     // 0.5.203 (audit H1): GPU completion tracking. Each pass that records plugin work ends with MarkRecorded(list, slot, frame):
@@ -72,6 +78,9 @@ namespace rt
 
     // 0.1.23: live alpha-test on/off (hotkey). Returns the new state.
     bool ToggleAlphaTest();
+    std::uint32_t AlphaTestedInstances();
+    void RefitCounts(std::uint64_t& refits, std::uint64_t& fullBuilds);  // 0.81.0: character BLASes since start
+    std::string RefitReasons();  // 0.81.1: why copies were built in full while refit was on, since start
     bool AlphaTestOn();
     bool ToggleGlassSeparate();  // 0.2.44
 

@@ -30,7 +30,12 @@ Read [HANDOFF.md](HANDOFF.md) first: it has the current state, paths, commands a
 - `docs/PLAN.md`: the roadmap, beta checklist and open issues.
 - Planned features: every feature idea found while researching goes into the "PLANNED FEATURES" group of `OPEN ISSUES.txt` (P numbers) and "Planned features from research" in `docs/PLAN.md`, the same day it is found. Keep the two in step and mark progress there.
 - `OPEN ISSUES.txt`: the owner's running list of every open issue, plus recently closed ones and a testing reference. **Update it with every version**: add new problems, move fixed ones to "RECENTLY CLOSED" with the version, and keep the "As of version" line current.
+- **Every new benchmark, the owner's or a tester's, goes into `docs/BENCHMARKS.md`** (owner, 2026-12-25), the same day: `py -3 tools/bench_table.py <tester zips or folders>` (the owner's Bench folders are read by themselves). Name testers by graphics card only: the repository is public.
 - After every chunk the owner plays: read the whole `Starlight.log` (and the soak and light-watcher output), not only the lines for the feature under test. List what it shows (flicker, jumps, errors, slow passes) and make changes for it in the next version; put what can't be fixed yet in `OPEN ISSUES.txt`.
+
+## Benchmark rounds
+
+- The owner's benchmark runs only the steps the current test needs (owner, 2026-12-26): when a test row is added or a question is settled, update `kRound` in `src/main.cpp` to the rows under test. Run the full list only when the owner asks for a real benchmark (`kRound` empty). Testers always get the full list.
 
 ## Build
 

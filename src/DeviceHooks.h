@@ -104,6 +104,7 @@ namespace rt
     bool VramInfo(ID3D12Device* device, std::uint64_t& used, std::uint64_t& budget);  // 0.5.205: local VRAM used and budget (bytes)
 
     // Look up the buffer view at (shader-visible GPU table base + offset descriptors).
+    std::uint32_t DescriptorIncrement();  // 0.65.0: CBV/SRV/UAV descriptor size
     bool LookupGpuTable(D3D12_GPU_DESCRIPTOR_HANDLE tableBase, std::uint32_t offset, BufferView& out);
     // 0.2.24: like LookupGpuTable, but also returns texture views (LookupGpuTable returns buffers and CBVs only).
     bool LookupGpuTableAny(D3D12_GPU_DESCRIPTOR_HANDLE tableBase, std::uint32_t offset, BufferView& out);

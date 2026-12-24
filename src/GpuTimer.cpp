@@ -44,6 +44,8 @@ namespace rt::timer
         // Window accumulators.
         double        g_gpu[kMarkCount]{};  // per stage (index = end mark), ms
         std::uint32_t g_gpuN[kMarkCount]{};
+        double        g_part[soak::kSceneParts]{};  // 0.69.0
+        std::uint32_t g_partN[soak::kSceneParts]{};
         double        g_cpuSum = 0.0;
         std::uint32_t g_cpuN = 0;
         double        g_frameSum = 0.0;
@@ -67,7 +69,7 @@ namespace rt::timer
                 return false;
             }
             g_ticksPerMs = static_cast<double>(freq) / 1000.0;
-            D3D12_QUERY_HEAP_DESC hd{ D3D12_QUERY_HEAP_TYPE_TIMESTAMP, kRing * kMarkCount, 0 };
+            D3D12_QUERY_HEAP_DESC hd{ D3D12_QUERY_HEAP_TYPE_TIMESTAMP, kRing * kQueryCount, 0 };
             if (FAILED(device->CreateQueryHeap(&hd, IID_PPV_ARGS(&g_heap)))) {
                 REX::WARN("Starlight: profiler disabled (query heap)");
                 return false;
@@ -75,7 +77,7 @@ namespace rt::timer
             D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_READBACK };
             D3D12_RESOURCE_DESC desc{};
             desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-            desc.Width = kRing * kMarkCount * sizeof(std::uint64_t);
+            desc.Width = kRing * kQueryCount * sizeof(std::uint64_t);
             desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
             desc.SampleDesc.Count = 1;
             desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -100,7 +102,7 @@ namespace rt::timer
             if (!slot.pending) return;
             slot.pending = false;
             if (slot.gen != g_gen) return;  // 0.2.2: recorded before the last toggle; don't mix states
-            const std::uint64_t* t = g_mapped + s * kMarkCount;
+            const std::uint64_t* t = g_mapped + s * kQueryCount;
             for (std::uint32_t m = 1; m < kMarkCount; ++m) {
                 if (!(slot.written & (1u << m)) || !(slot.written & (1u << (m - 1)))) continue;
                 if (t[m] < t[m - 1]) continue;
@@ -109,6 +111,15 @@ namespace rt::timer
                 g_gpu[m] += ms;
                 soak::GpuMs(static_cast<soak::GpuChannel>(soak::kGpuBlas + (m - 1)), ms);  // 0.5.205: BLAS, TLAS, sun, soft filter
                 ++g_gpuN[m];
+            }
+            for (std::uint32_t i = 0; i < soak::kSceneParts; ++i) {  // 0.69.0
+                const std::uint32_t m = kSceneStart + 1 + i;
+                if (!(slot.written & (1u << m)) || !(slot.written & (1u << (m - 1))) || t[m] < t[m - 1]) continue;
+                const double ms = static_cast<double>(t[m] - t[m - 1]) / g_ticksPerMs;
+                if (ms > 1000.0) continue;
+                g_part[i] += ms;
+                ++g_partN[i];
+                soak::ScenePartMs(static_cast<soak::ScenePart>(i), ms);
             }
             g_cpuSum += slot.cpuMs;
             ++g_cpuN;
@@ -119,6 +130,8 @@ namespace rt::timer
             ++g_gen;
             for (auto& v : g_gpu) v = 0.0;
             for (auto& n : g_gpuN) n = 0;
+            for (auto& v : g_part) v = 0.0;
+            for (auto& n : g_partN) n = 0;
             g_cpuSum = 0.0;
             g_cpuN = 0;
             g_frameSum = 0.0;
@@ -138,6 +151,9 @@ namespace rt::timer
                 g_lastMode, g_lastSoft ? "on" : "off", g_lastAlpha ? "on" : "off", fg == 1 ? "on" : fg == 2 ? "auto" : "off"  /* -1: the game never set FG options this session (it only does once FG is first switched on) */, g_frames, frameMs,
                 frameMs > 0.0 ? 1000.0 / frameMs : 0.0, blas, tlas, shadow, filter, blas + tlas + shadow + filter,
                 g_cpuN ? g_cpuSum / g_cpuN : 0.0);
+            const auto part = [](std::uint32_t i) { return g_partN[i] ? g_part[i] / g_partN[i] : 0.0; };
+            REX::INFO("Starlight: PERF scene parts: character skinning {:.2f} + character BLAS {:.2f} + instance list {:.2f} + TLAS build {:.2f} ms",
+                part(0), part(1), part(2), part(3));
         }
     }
 
@@ -156,7 +172,7 @@ namespace rt::timer
         g_slots[s] = Slot{};
         g_slots[s].gen = g_gen;
         g_current = s;
-        list->EndQuery(g_heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, s * kMarkCount + kStart);
+        list->EndQuery(g_heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, s * kQueryCount + kStart);
         g_slots[s].written |= 1u << kStart;
     }
 
@@ -165,8 +181,17 @@ namespace rt::timer
         if (!g_enabled.load() || !list) return;
         std::lock_guard lock(g_lock);
         if (g_current == UINT32_MAX || !g_heap) return;
-        list->EndQuery(g_heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, g_current * kMarkCount + m);
+        list->EndQuery(g_heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, g_current * kQueryCount + m);
         g_slots[g_current].written |= 1u << m;
+    }
+
+    void StampIfMissing(ID3D12GraphicsCommandList* list, Mark m)
+    {
+        {
+            std::lock_guard lock(g_lock);
+            if (g_current == UINT32_MAX || (g_slots[g_current].written & (1u << m))) return;
+        }
+        Stamp(list, m);
     }
 
     void EndFrame(ID3D12GraphicsCommandList* list, double cpuMs)
@@ -178,14 +203,14 @@ namespace rt::timer
         // 0.48.9 (audit 2026-12-18): resolve only queries written this frame. Resolving an unwritten one is invalid D3D12 (hangs,
         // page faults), and loads, interiors, shadows off and early returns all leave some out. One call per run of written marks,
         // each at its own offset (the mask can have gaps). kStart is always written here.
-        for (std::uint32_t m = 0; m < kMarkCount;) {
+        for (std::uint32_t m = 0; m < kQueryCount;) {
             if (!(g_slots[s].written & (1u << m))) {
                 ++m;
                 continue;
             }
             std::uint32_t end = m + 1;
-            while (end < kMarkCount && (g_slots[s].written & (1u << end))) ++end;
-            const std::uint32_t first = s * kMarkCount + m;
+            while (end < kQueryCount && (g_slots[s].written & (1u << end))) ++end;
+            const std::uint32_t first = s * kQueryCount + m;
             list->ResolveQueryData(g_heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, first, end - m, g_readback.Get(),
                 first * sizeof(std::uint64_t));
             m = end;
