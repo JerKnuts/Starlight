@@ -23,3 +23,6 @@ __pycache__/
 .vs/
 .vscode/
 .claude/
+
+# Store page texts stay local (owner)
+NEXUS DESCRIPTION*.txt
