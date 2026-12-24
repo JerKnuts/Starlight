@@ -162,20 +162,46 @@ uint LoadU16(ByteAddressBuffer b, uint byteAddr)
 // hides in first person) and otherwise count as solid.
 // 0.5.12: characters (hit group 2) don't block rays within kCharSelfGap of the ray start (their own skinned copy).
 static const float kCharSelfGap = 0.2f;
+// 0.62.2: for on-screen lamp shadows on a character, other parts (a helmet over a face, a collar) block from kCharPartGap;
+// before, nothing within 20 cm blocked and the helmet threw almost no shadow (owner).
+// 0.62.4 limited that to kCharPartReach because blockers farther away flickered; 0.62.6 fixed the cause (copies built from
+// old mesh numbers, Blas.cpp), so the limit is only a test mode now.
+// g_partSelf = the lit pixel's instance, set by DlShade on character pixels only; off elsewhere (floors keep the old rule).
+static const float kCharPartGap = 0.04f;
+static const float kCharPartReach = 0.2f;
+static uint g_partSelf = 0xFFFFFFFEu;
+// Dev test (Ctrl+Alt+Numpad 8), character pixels only: 0 normal, 1 with the 4-20 cm limit of 0.62.4, 2 no character shadows.
+static uint g_charCasters = 0u;
+bool CharPastGap(uint inst, float t)
+{
+    if (g_charCasters == 3u)  // 0.62.8: test, every pixel: no character blocks at all
+        return false;
+    if (g_partSelf == 0xFFFFFFFEu)
+        return t > kCharSelfGap;
+    if (g_charCasters == 2u)
+        return false;
+    const bool other = inst != g_partSelf;
+    if (g_charCasters == 1u)
+        return other && t > kCharPartGap && t <= kCharPartReach;
+    return t > kCharSelfGap || (other && t > kCharPartGap);
+}
 #define PROCEED_ALPHA(q) { uint cand_ = 0; while (q.Proceed()) { if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) { \
     if (++cand_ > 32) q.CommitNonOpaqueTriangleHit(); /* 0.3.2: player candidates count toward the cap too */ \
     else if (q.CandidateInstanceContributionToHitGroupIndex() == 2u) { \
-        if (q.CandidateTriangleRayT() > kCharSelfGap && AlphaPasses(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics())) \
+        if (CharPastGap(q.CandidateInstanceID(), q.CandidateTriangleRayT()) && AlphaPasses(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics())) \
             q.CommitNonOpaqueTriangleHit(); \
     } else if (q.CandidateInstanceContributionToHitGroupIndex() == 1u) { \
         /* 0.5.49: the first-person player casts no shadow (our copy isn't animated in first person: a T-pose shadow) */ \
     } else if (AlphaPasses(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics())) \
         q.CommitNonOpaqueTriangleHit(); } } }
+// 0.62.9: test (Ctrl+Alt+Numpad 4): the reflection pass alone lets rays hit the player body that BuildInstances left in
+// (Flags bit 15 there; other passes use that bit for their own things and never set this).
+static bool g_reflectPlayer = false;
 // 0.4.4: reflection, GI and glass rays skip the first-person player body (hit group 1) entirely: the game doesn't
 // animate it in first person, so our copy stood in a T-pose and showed up in windows and floors. Shadow rays keep it.
 #define PROCEED_ALPHA_NOPLAYER(q) { uint cand_ = 0; while (q.Proceed()) { if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) { \
     if (++cand_ > 64) q.Abort(); /* safety cap, counts every candidate (0.3.2 hang) */ \
-    else if (q.CandidateInstanceContributionToHitGroupIndex() == 1u) { /* the player: never */ } \
+    else if (q.CandidateInstanceContributionToHitGroupIndex() == 1u && !g_reflectPlayer) { /* the player: not normally */ } \
     else if (q.CandidateInstanceContributionToHitGroupIndex() == 2u && q.CandidateTriangleRayT() <= kCharSelfGap) { /* 0.5.12 */ } \
     else if (cand_ > 32 || AlphaPasses(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics())) \
         q.CommitNonOpaqueTriangleHit(); } } }
@@ -436,7 +462,7 @@ float LampShadowHit(float3 origin, float3 dir, float range, float viewDist, floa
         // 0.5.188: nor does its front face. Lamps are local, and these coarse stand-ins sit up to a metre off what the game
         // draws. Cydonia probes: a >150 m stand-in (instance 142625, family 6) ran 0.17-0.40 m above a floor and blocked a
         // spotlight there: a long curved shadow line.
-        bool skip = t <= kLampCoverGap || group == 3u || (!front && t < selfGap);
+        bool skip = t <= kLampCoverGap || group == 3u || (group == 2u && g_charCasters == 3u) || (group == 2u && g_partSelf != 0xFFFFFFFEu && !CharPastGap(hitInst, t)) || (!front && t < selfGap && !(group == 2u && g_partSelf != 0xFFFFFFFEu && hitInst != g_partSelf));
         if (!skip && g_camLight && CameraSeesPast(origin + dir * t - PerSceneRows[0].xyz))  // 0.41.9
         {
             ++g_camPast;
@@ -978,7 +1004,7 @@ bool LampTailQuery(float3 origin, float3 dir, float from, float to, float nearSe
         if (aq.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
             continue;
         const uint hg = aq.CandidateInstanceContributionToHitGroupIndex();
-        if (hg == 1u || (hg == 2u && aq.CandidateTriangleRayT() <= (g_lampPixelOnChar ? kCharSelfGap : 0.02f)))
+        if (hg == 1u || (hg == 2u && g_charCasters == 3u) || (hg == 2u && (g_lampPixelOnChar ? !CharPastGap(aq.CandidateInstanceID(), aq.CandidateTriangleRayT()) : aq.CandidateTriangleRayT() <= 0.02f)))
             continue;  // the first-person player casts no shadow (0.5.49); characters skip their own copy (0.5.12; 0.5.246: only on them)
         // 0.5.277: a character right at the lamp's end of the ray doesn't block it: the light is on or in that character (a
         // robot's lamp, the flash where it is hit or fires). Owner: shooting a robot made its shadow "explode" over the walls
@@ -1000,7 +1026,10 @@ bool LampTailQuery(float3 origin, float3 dir, float from, float to, float nearSe
             // through in third person (the camera sits right behind the player: the player lost its lamp shadows), and none
             // in first person (the first-person tag held), so it fixed nothing.
             const bool playerBody = nearSelfGap > 0.0f && (fromLamp < kPlayerBodyGap || length(hitW - PerSceneRows[0].xyz) < kPlayerBodyGap);
-            const uint why = playerBody ? 3u : nearSelfGap > 0.0f ? 0u :
+            // 0.53.8: both own-light rules are for first person only (they were added for flicker while shooting there). In third
+            // person and photo mode (Flags bit 9) lamps placed close to the player or the camera took every shadow off the
+            // character (AleGR93, Nexus).
+            const uint why = playerBody ? 3u : (nearSelfGap > 0.0f || (Flags & (1u << 9)) != 0u) ? 0u :
                              (fromLamp < kCharOwnLightGap ? 1u : (g_tailLampCamDist < kCharCamLampDist ? 2u : 0u));
             if (why != 0u)
             {
@@ -1302,6 +1331,7 @@ bool WinGlowLookup(uint inst, out float3 c)
     return all(isfinite(c));
 }
 static uint g_shCacheCtr = 0u;   // 0: GI counters, 8: reflection counters
+static bool g_shMixedCtr = false;  // 0.53.7: GiTrace: lanes shading together can count in different counters (20 apart)
 static uint g_shCacheNow = 0u;   // GI frame + 1
 uint GiCacheBase() { return 0u; }
 void GiCacheKey(float3 world, float3 n, out uint slot, out uint check)
@@ -1803,11 +1833,25 @@ float3 ShadeHit(float3 origin, float3 r, float t, uint instance, uint prim, floa
         const bool found = cov >= 0.05f;
         if (cov > 0.0f)
             light = lerp(light, cached, cov);  // 0.6.38: blended by how much was found (was: replaced when found)
-        const uint nT = WaveActiveCountBits(true), nF = WaveActiveCountBits(found);  // 0.6.5: [gicache] log
+        // 0.6.5: [gicache] log. 0.53.7: in the GI trace, the first hits (counter 0) and the other hits (20) are counted apart.
+        const bool apart = g_shMixedCtr && g_shCacheCtr == 20u;
+        const uint nT = WaveActiveCountBits(!apart), nF = WaveActiveCountBits(found && !apart);
+        const uint ctr = g_shMixedCtr ? WaveActiveMin(g_shCacheCtr) : g_shCacheCtr;
+        uint mT = 0u, mF = 0u;
+        if (g_shMixedCtr)
+        {
+            mT = WaveActiveCountBits(apart);
+            mF = WaveActiveCountBits(found && apart);
+        }
         if (WaveIsFirstLane())
         {
-            GiCache.InterlockedAdd(kGiCacheCtr + g_shCacheCtr, nT);
-            GiCache.InterlockedAdd(kGiCacheCtr + g_shCacheCtr + 4u, nF);
+            GiCache.InterlockedAdd(kGiCacheCtr + ctr, nT);
+            GiCache.InterlockedAdd(kGiCacheCtr + ctr + 4u, nF);
+            if (mT != 0u)
+            {
+                GiCache.InterlockedAdd(kGiCacheCtr + 20u, mT);
+                GiCache.InterlockedAdd(kGiCacheCtr + 24u, mF);
+            }
         }
     }
     light *= vegAo;  // 0.6.28: baked AO on leaves (inside a canopy), on the light that isn't the sun, as the game applies it
@@ -2382,7 +2426,10 @@ void TraceGlossy(uint2 q)
         skipNow = ((q.x + 2u * q.y + Frame) & 3u) != 0u;
     else if (still && sf.rough >= 0.3f)
         skipNow = ((q.x + q.y + Frame) & 1u) != 0u;
-    if (!FeatNoRayReuse && skipNow && !((Flags & 32u) && all(q == (Size / 2) / TraceScale)))
+    // 0.55.1: ReflTemporal marks character cells (top bit of last frame's history normal). Both ways of keeping an old value
+    // below judge movement from the camera alone, so a character moving under a still view trailed behind itself.
+    const bool charCell = (Flags & 64u) && (Rad.Load(GlassDepthIndex + radAddr + 12u) >> 31) != 0u;
+    if (!FeatNoRayReuse && !charCell && skipNow && !((Flags & 32u) && all(q == (Size / 2) / TraceScale)))
     {
         const uint4 last = Rad.Load4(radAddr);
         const float lastDist = asfloat(last.z);
@@ -2752,6 +2799,8 @@ void TraceGlossy(uint2 q)
                 [loop] for (uint i = 0u; i <= ((Flags >> 22) & 3u); ++i)
                     keep *= 0.875f;
                 keep *= 1.0f - smoothstep(0.5f, 2.0f, motion);  // 0.49.3: none of it once the view moves
+                if (charCell)
+                    keep = 0.0f;  // 0.55.1
                 radiance = lerp(prevL, radiance, 1.0f - keep);
             }
         }
@@ -3015,6 +3064,7 @@ void PhantomScan(uint3 tid : SV_DispatchThreadID)
 [numthreads(8, 8, 1)]
 void TraceMain(uint3 tid : SV_DispatchThreadID)
 {
+    g_reflectPlayer = (Flags & 32768u) != 0u;
     g_shUseCache = (Flags & 262144u) != 0u;
     g_vegAlbBound = g_shUseCache;
     g_shCacheCtr = 8u;
@@ -3025,6 +3075,7 @@ void TraceMain(uint3 tid : SV_DispatchThreadID)
 [numthreads(8, 8, 1)]
 void main(uint3 tid : SV_DispatchThreadID)
 {
+    g_reflectPlayer = (Flags & 32768u) != 0u;
     // 0.6.5: off-screen reflection hits take the GI light cache's light instead of the game probe stand-in (Flags bit 18:
     // the GI pass is running with its cache, bound at u2)
     g_shUseCache = (Flags & 262144u) != 0u;
@@ -4688,7 +4739,20 @@ bool GiPrevScreenLight(float3 hitPos, bool standIn, float e, out float3 L)
     return true;
 }
 
-void GiCacheLearnOffscreen(float3 hitPos, float3 hn, uint hitInst, float3 gameL, float e, uint2 q)
+// 0.53.7: one surface to be shaded: what a ray hit, as ShadeHit takes it.
+struct GiVertex
+{
+    float3x4 o2w;
+    float3 origin, dir;
+    float t;
+    uint inst, prim;
+    float2 bary;
+};
+#define GI_VERTEX(v, q_, origin_, dir_) { v.o2w = q_.CommittedObjectToWorld3x4(); v.origin = origin_; v.dir = dir_; v.t = q_.CommittedRayT(); \
+    v.inst = q_.CommittedInstanceID(); v.prim = q_.CommittedPrimitiveIndex(); v.bary = q_.CommittedTriangleBarycentrics(); }
+
+// Traces the learning ray. True: shade v, then GiCacheLearnStore the result. False: L is already the light.
+bool GiCacheLearnTrace(float3 hitPos, float3 hn, uint hitInst, float3 gameL, float e, uint2 q, out GiVertex v, out float3 L)
 {
     const uint h = GiHash(q.x * 7919u ^ (q.y << 16) ^ GiHash(Frame * 40503u + 0x51EDu));
     const float2 u = float2(float(h & 0xFFFFu), float(h >> 16)) * (1.0f / 65536.0f);
@@ -4718,18 +4782,15 @@ void GiCacheLearnOffscreen(float3 hitPos, float3 hn, uint hitInst, float3 gameL,
         }
         break;
     }
-    float3 L;
+    v = (GiVertex)0;
+    L = 0.0f;
     if (rq.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
     {
         const float3 p2 = ray.Origin + dir * rq.CommittedRayT();
         if (!GiPrevScreenLight(p2, rq.CommittedInstanceContributionToHitGroupIndex() == 3u, e, L))
         {
-            g_shCacheCtr = 20u;  // count these lookups apart from the GI rays'
-            L = ShadeHit(ray.Origin, dir, rq.CommittedRayT(), rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(),
-                rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), gameL * GiBounce, 1.0f / e, float2(0.0f, 0.02f));
-            g_shCacheCtr = 0u;
-            if (rq.CommittedInstanceID() < kShadeCacheCap)  // learned glow (video screens), as GiTrace does
-                L += GlowOf(GiGlowAddr(rq.CommittedInstanceID()), rq.CommittedInstanceID()) * GiScreenLight;
+            GI_VERTEX(v, rq, ray.Origin, dir);
+            return true;
         }
     }
     else
@@ -4743,6 +4804,11 @@ void GiCacheLearnOffscreen(float3 hitPos, float3 hn, uint hitInst, float3 gameL,
                 L = sky;
         }
     }
+    return false;
+}
+
+void GiCacheLearnStore(float3 hitPos, float3 hn, float3 L, float e)
+{
     L = min(max(L, 0.0f), 4.0f / e);
     const bool ok = all(isfinite(L));
     if (ok)
@@ -4857,21 +4923,14 @@ float GiRand(uint2 q, uint salt)
 // plus the cache's guess for everything else. With extra bounces, a path goes on from that point: up to `extra` more
 // cosine-weighted rays, ending early on a surface visible last frame (its image already holds bounced light) or in the
 // open. The last hit still reads the cache. Returns the light arriving at (pos, n). Flags bits 22..23 = extra (0 = off).
-struct GiVertex
+void GiBounceTrace(float3 pos, float3 n, uint inst, uint extra, float3 rayAmb, float e, uint2 q, uint ri,
+    out GiVertex v[2], out uint count, out float3 tail, out bool haveTail)
 {
-    float3x4 o2w;
-    float3 origin, dir;
-    float t;
-    uint inst, prim;
-    float2 bary;
-};
-
-float3 GiBouncePath(float3 pos, float3 n, uint inst, uint extra, float3 rayAmb, float e, uint2 q, uint ri)
-{
-    GiVertex v[2];
-    uint count = 0u;
-    float3 tail = 0.0f;
-    bool haveTail = false;
+    v[0] = (GiVertex)0;
+    v[1] = (GiVertex)0;
+    count = 0u;
+    tail = 0.0f;
+    haveTail = false;
     const float3 up0 = float3(0, 0, 1), up1 = float3(1, 0, 0);
     [loop] for (uint d = 0u; d < min(extra, 2u); ++d)
     {
@@ -4921,13 +4980,7 @@ float3 GiBouncePath(float3 pos, float3 n, uint inst, uint extra, float3 rayAmb, 
             haveTail = true;
             break;
         }
-        v[count].o2w = rq.CommittedObjectToWorld3x4();
-        v[count].origin = ray.Origin;
-        v[count].dir = dir;
-        v[count].t = rq.CommittedRayT();
-        v[count].inst = rq.CommittedInstanceID();
-        v[count].prim = rq.CommittedPrimitiveIndex();
-        v[count].bary = rq.CommittedTriangleBarycentrics();
+        GI_VERTEX(v[count], rq, ray.Origin, dir);
         ++count;
         if (d + 1u < min(extra, 2u))
         {
@@ -4936,25 +4989,6 @@ float3 GiBouncePath(float3 pos, float3 n, uint inst, uint extra, float3 rayAmb, 
             n = GiTriNormal(inst, rq.CommittedPrimitiveIndex(), rq.CommittedObjectToWorld3x4(), dir);
         }
     }
-    // shade from the far end back: each vertex is lit by what the one beyond it sends
-    const uint ctr = g_shCacheCtr;
-    g_shCacheCtr = 20u;  // count these cache lookups apart from the first hits'
-    [loop] for (int i = int(count) - 1; i >= 0; --i)
-    {
-        g_shHaveIncoming = haveTail;
-        g_shIncoming = tail;
-        float3 L = ShadeHit(v[i].origin, v[i].dir, v[i].t, v[i].inst, v[i].prim, v[i].bary, v[i].o2w, rayAmb * GiBounce,
-            1.0f / e, float2(0.0f, 0.02f));
-        if (v[i].inst < kShadeCacheCap)  // learned glow (video screens)
-            L += GlowOf(GiGlowAddr(v[i].inst), v[i].inst) * GiScreenLight;
-        tail = min(max(L, 0.0f), 4.0f / e);
-        haveTail = true;
-    }
-    g_shHaveIncoming = false;
-    g_shCacheCtr = ctr;
-    if (!haveTail || !all(isfinite(tail)))
-        tail = rayAmb * GiBounce;
-    return tail;
 }
 
 [numthreads(8, 8, 1)]
@@ -4994,12 +5028,14 @@ void GiTrace(uint3 tid : SV_DispatchThreadID)
     g_shUseCache = (LocalShadowMax & 0x4000u) != 0u;  // 0.6.3: hits read the GI light cache
     g_vegAlbBound = true;  // 0.6.28: the cache is always bound in the GI pass
     g_shCacheCtr = 0u;
+    g_shMixedCtr = true;
     g_shCacheNow = Frame + 1u;
 
     // 0.5.15: characters keep the game's own indirect light. Faces and hair animate every frame, so our GI history never
     // builds up there and the raw ray noise showed as a dot grid on faces (gone with GI off in the tester's check). One
     // camera ray: if the surface this pixel shows is a character (hit group 2), store the game's value instead of tracing.
     uint selfInst = 0xFFFFFFFFu;  // 0.5.48: the object this pixel shows, as found by the camera ray
+    bool fixedRays = false;       // 0.55.0: a character cell
     {
         RayDesc cr;
         cr.Origin = PerSceneRows[0].xyz;
@@ -5037,7 +5073,20 @@ void GiTrace(uint3 tid : SV_DispatchThreadID)
             nq.Proceed();
             character = nq.CommittedStatus() == COMMITTED_TRIANGLE_HIT && nq.CommittedInstanceContributionToHitGroupIndex() == 2u;
         }
-        if (character)
+        // 0.57.4: and by the drawn material (skin 1, face 3, eyes and clothes 4, hair 8). Our copy of a walking person lags
+        // behind the drawn one; those pixels were traced with random rays and no history: bright dots on people.
+        if (!character)
+        {
+            uint2 gst;
+            GDepth.GetDimensions(gst.x, gst.y);
+            const uint ct = GType[min(uint2((float2(p) + 0.5f) / float2(Size) * float2(gst)), gst - 1)] & 15u;
+            character = ct == 1u || ct == 3u || ct == 4u || ct == 8u;
+        }
+        // 0.55.0 (P61, Flags bit 14): characters get bounce light too, from a fixed set of rays (below) instead of random ones.
+        fixedRays = character && (Flags & (1u << 14)) != 0u;
+        if (fixedRays)
+            GiCache.InterlockedAdd(kGiCacheCtr + 48u, 1u);
+        if (character && !fixedRays)
         {
             Rad.Store4(cell, GiPackCell(gameL / max(GiStrength, 1e-3f), 1.0f, s.viewDist, s.n));  // resolve scales by GiStrength
             if (LocalShadowMax & 1u)
@@ -5051,7 +5100,7 @@ void GiTrace(uint3 tid : SV_DispatchThreadID)
 
     // Cosine-weighted direction around the normal.
     // 0.4.8: Scale = rays per cell (Ultra: 2). Each extra ray walks the same sequence from a shifted start.
-    const uint nRays = clamp(uint(Scale + 0.5f), 1u, 8u);
+    const uint nRays = fixedRays ? 8u : clamp(uint(Scale + 0.5f), 1u, 8u);  // 0.55.0: 8 fixed rays on characters
     float3 Lsum = 0.0f;
     GiRes res = (GiRes)0;  // 0.6.13: ReSTIR GI: one of this cell's rays, picked by brightness
     float resWsum = 0.0f, resCos = 0.0f;
@@ -5059,7 +5108,10 @@ void GiTrace(uint3 tid : SV_DispatchThreadID)
     {
         // 0.3.4: low-discrepancy over time (each pixel walks a golden-ratio sequence from its own offset): the 16-32 frames
         // the temporal pass blends cover the hemisphere evenly instead of clumping, so the result settles with less noise.
-        const float2 u = frac(float2(Ign(float2(p)), Ign(float2(p.yx) + 37.0f)) + (float(Frame & 1023u) * float(nRays) + float(ri)) * float2(0.6180340f, 0.7548777f));
+        // 0.55.0: on characters the same directions every frame and for every pixel: no noise to average out where the history
+        // never builds up (the reason they were left out in 0.5.15).
+        const float2 u = fixedRays ? float2((float(ri) + 0.5f) / float(nRays), frac(float(ri) * 0.6180340f + 0.25f))
+            : frac(float2(Ign(float2(p)), Ign(float2(p.yx) + 37.0f)) + (float(Frame & 1023u) * float(nRays) + float(ri)) * float2(0.6180340f, 0.7548777f));
         const float3 up = abs(s.n.z) < 0.999f ? float3(0, 0, 1) : float3(1, 0, 0);
         const float3 tx = normalize(cross(up, s.n));
         const float3 ty = cross(s.n, tx);
@@ -5097,11 +5149,13 @@ void GiTrace(uint3 tid : SV_DispatchThreadID)
             }
             break;
         }
-        float3 L;
+        float3 L = 0.0f;
         if (rq.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
         {
             const float3 hitPos = ray.Origin + dir * rq.CommittedRayT();
             bool onScreen = false;
+            bool boost = false, learn = false;  // 0.53.7: what the screen image asks of this hit's shading
+            float3 seen = 0.0f;                 // the colour it has there, for learning its glow
             candHit = true;
             candPos = hitPos;
             if ((Flags & 320u) == 320u)  // last frame's image and camera both usable
@@ -5130,26 +5184,13 @@ void GiTrace(uint3 tid : SV_DispatchThreadID)
                             // stronger color"). Only the light the surface makes itself is boosted: its material emission,
                             // or the glow learned for video screens. Lit walls stay physical, so light can't feed on itself.
                             // Checked only for bright hits (over half the exposure's white), where a screen can be.
-                            if (GiGlowBoost > 1.0f && dot(L * e, float3(0.3f, 0.59f, 0.11f)) > 0.5f)
-                            {
-                                const uint gInst = rq.CommittedInstanceID();
-                                ShadeHit(ray.Origin, dir, rq.CommittedRayT(), gInst, rq.CommittedPrimitiveIndex(),
-                                    rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), rayAmb * GiBounce, 1.0f / e, float2(0.0f, 0.02f));
-                                float3 self = g_shEmission;
-                                // 0.5.145: learned glow only for the video-screen family (7). Any object brighter on screen than
-                                // our shading (a tree under spotlights we don't fully match) learns a "glow" too, and doubling
-                                // that made a tree in Jemison glow at night.
-                                if (gInst < kShadeCacheCap && GlowByPlace(gInst))
-                                    self += GlowOf(GiGlowAddr(gInst), gInst);
-                                L += min(self, L) * (GiGlowBoost - 1.0f);
-                            }
+                            boost = GiGlowBoost > 1.0f && dot(L * e, float3(0.3f, 0.59f, 0.11f)) > 0.5f;
                             // 0.5.109: learn the hit object's glow on 1 cell in 16 per frame (rotating), not under smoke.
                             const uint inst = rq.CommittedInstanceID();
                             if (inst < kShadeCacheCap && asfloat(d.y) > 0.0f && LearnThisFrame(q))
                             {
-                                const float3 ours = ShadeHit(ray.Origin, dir, rq.CommittedRayT(), inst, rq.CommittedPrimitiveIndex(),
-                                    rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), rayAmb * GiBounce, 1.0f / e, float2(0.0f, 0.02f));
-                                LearnGlow(GiGlowAddr(inst), inst, UnpackR11G11B10(d.x) / e, ours, 0.02f / e, 0.1f);
+                                learn = true;
+                                seen = UnpackR11G11B10(d.x) / e;
                             }
                         }
                         else if (asfloat(d.y) < -5.0f && abs(-asfloat(d.y) - 10.0f - expect) < 0.03f * expect + 0.1f)
@@ -5158,41 +5199,114 @@ void GiTrace(uint3 tid : SV_DispatchThreadID)
                             const uint inst = rq.CommittedInstanceID();
                             if (inst < kShadeCacheCap && GlowByPlace(inst) && LearnThisFrame(q))
                             {
-                                const float3 ours = ShadeHit(ray.Origin, dir, rq.CommittedRayT(), inst, rq.CommittedPrimitiveIndex(),
-                                    rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), rayAmb * GiBounce, 1.0f / e, float2(0.0f, 0.02f));
-                                LearnGlow(GiGlowAddr(inst), inst, UnpackR11G11B10(d.x) / e, ours, 0.02f / e, 0.1f);
+                                learn = true;
+                                seen = UnpackR11G11B10(d.x) / e;
                             }
                         }
                     }
                 }
             }
-            if (!onScreen)
+            // 0.53.7: everything this hit needs lit goes through the one ShadeHit below. ShadeHit holds six ray queries, and
+            // each copy the compiler made of it pushed an RX 7700 XT further out of registers (15.6 KB of scratch a thread).
+            GiVertex hit, path[2], learnV;
+            GI_VERTEX(hit, rq, ray.Origin, dir);
+            learnV = (GiVertex)0;
+            uint pathN = 0u;
+            float3 tail = 0.0f;
+            bool haveTail = false;
+            const uint extra = onScreen ? 0u : (Flags >> 22) & 3u;  // 0.6.142 (P30a)
+            if (extra != 0u)
             {
-                const uint extra = (Flags >> 22) & 3u;  // 0.6.142 (P30a)
-                if (extra != 0u)
+                const float3 n1 = GiTriNormal(hit.inst, hit.prim, hit.o2w, dir);
+                GiBounceTrace(hitPos, n1, hit.inst, extra, rayAmb, e, q, ri, path, pathN, tail, haveTail);
+            }
+            else
+            {
+                path[0] = (GiVertex)0;
+                path[1] = (GiVertex)0;
+            }
+            float3 hitN = 0.0f;  // 0.6.8
+            // 0: nothing left, 1: an extra bounce (farthest first), 2: the off-screen hit, 3: the cache's learning ray,
+            // 4: the on-screen hit (only when the image asks for it)
+            uint job = onScreen ? ((boost || learn) ? 4u : 0u) : (pathN != 0u ? 1u : 2u);
+            [loop] for (uint step = 0u; step < 5u && job != 0u; ++step)
+            {
+                GiVertex sv = hit;
+                if (job == 1u)
+                    sv = path[pathN - 1u];
+                else if (job == 3u)
+                    sv = learnV;
+                if (job == 2u && extra != 0u && (!haveTail || !all(isfinite(tail))))
                 {
-                    const float3 n1 = GiTriNormal(rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(), rq.CommittedObjectToWorld3x4(), dir);
-                    g_shIncoming = GiBouncePath(hitPos, n1, rq.CommittedInstanceID(), extra, rayAmb, e, q, ri);
-                    g_shHaveIncoming = true;
+                    tail = rayAmb * GiBounce;
+                    haveTail = true;
                 }
-                L = ShadeHit(ray.Origin, dir, rq.CommittedRayT(), rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(),
-                    rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), rayAmb * GiBounce, 1.0f / e, float2(0.0f, 0.02f));
+                // the last hit of a path reads the cache; the ones before it get what the one beyond sends
+                g_shHaveIncoming = (job == 1u && haveTail) || (job == 2u && extra != 0u);
+                g_shIncoming = tail;
+                g_shCacheCtr = (job == 1u || job == 3u) ? 20u : 0u;  // count these lookups apart from the first hits'
+                float3 c = ShadeHit(sv.origin, sv.dir, sv.t, sv.inst, sv.prim, sv.bary, sv.o2w, rayAmb * GiBounce, 1.0f / e,
+                    float2(0.0f, 0.02f));
                 g_shHaveIncoming = false;
-                const float3 hitN = g_shNormal;  // 0.6.8
-                candN = hitN;  // 0.6.13
-                float3 self = g_shEmission;  // 0.5.144
-                if (rq.CommittedInstanceID() < kShadeCacheCap)  // 0.5.109: the object's learned glow (video screens)
+                g_shCacheCtr = 0u;
+                if ((job == 1u || job == 3u) && sv.inst < kShadeCacheCap)  // learned glow (video screens)
+                    c += GlowOf(GiGlowAddr(sv.inst), sv.inst) * GiScreenLight;
+                if (job == 1u)
                 {
-                    const float3 glow = GlowOf(GiGlowAddr(rq.CommittedInstanceID()), rq.CommittedInstanceID());
-                    L += glow * GiScreenLight;
-                    if (GlowByPlace(rq.CommittedInstanceID()))  // 0.5.145: boost video screens' learned glow only
-                        self += glow;
+                    tail = min(max(c, 0.0f), 4.0f / e);
+                    haveTail = true;
+                    --pathN;
+                    job = pathN != 0u ? 1u : 2u;
                 }
-                if (GiGlowBoost > 1.0f)
-                    L += self * (GiGlowBoost - 1.0f);
-                // 0.6.8: teach the cache what arrives at this off-screen hit (see GiCacheLearnOffscreen)
-                if (ri == 0u && (LocalShadowMax & 0xC000u) == 0xC000u && ((q.x * 3u + q.y + Frame) & 3u) == 0u)
-                    GiCacheLearnOffscreen(hitPos, hitN, rq.CommittedInstanceID(), rayAmb, e, q);
+                else if (job == 3u)
+                {
+                    GiCacheLearnStore(hitPos, hitN, c, e);
+                    job = 0u;
+                }
+                else if (job == 4u)
+                {
+                    job = 0u;
+                    if (boost)
+                    {
+                        float3 self = g_shEmission;
+                        // 0.5.145: learned glow only for the video-screen family (7). Any object brighter on screen than
+                        // our shading (a tree under spotlights we don't fully match) learns a "glow" too, and doubling
+                        // that made a tree in Jemison glow at night.
+                        if (hit.inst < kShadeCacheCap && GlowByPlace(hit.inst))
+                            self += GlowOf(GiGlowAddr(hit.inst), hit.inst);
+                        L += min(self, L) * (GiGlowBoost - 1.0f);
+                    }
+                    if (learn)
+                        LearnGlow(GiGlowAddr(hit.inst), hit.inst, seen, c, 0.02f / e, 0.1f);
+                }
+                else
+                {
+                    job = 0u;
+                    if (learn)  // 0.5.118: a screen the image covered: learn before reading the glow back below
+                        LearnGlow(GiGlowAddr(hit.inst), hit.inst, seen, c, 0.02f / e, 0.1f);
+                    L = c;
+                    hitN = g_shNormal;
+                    candN = hitN;  // 0.6.13
+                    float3 self = g_shEmission;  // 0.5.144
+                    if (hit.inst < kShadeCacheCap)  // 0.5.109: the object's learned glow (video screens)
+                    {
+                        const float3 glow = GlowOf(GiGlowAddr(hit.inst), hit.inst);
+                        L += glow * GiScreenLight;
+                        if (GlowByPlace(hit.inst))  // 0.5.145: boost video screens' learned glow only
+                            self += glow;
+                    }
+                    if (GiGlowBoost > 1.0f)
+                        L += self * (GiGlowBoost - 1.0f);
+                    // 0.6.8: teach the cache what arrives at this off-screen hit (see GiCacheLearnTrace)
+                    if (ri == 0u && (LocalShadowMax & 0xC000u) == 0xC000u && ((q.x * 3u + q.y + Frame) & 3u) == 0u)
+                    {
+                        float3 learned;
+                        if (GiCacheLearnTrace(hitPos, hitN, hit.inst, rayAmb, e, q, learnV, learned))
+                            job = 3u;
+                        else
+                            GiCacheLearnStore(hitPos, hitN, learned, e);
+                    }
+                }
             }
             // 0.6.11: screens and signs as lights (see EmitterUpdate): note what this ray hit; a listed emitter's own light
             // comes from the lamp pass now, so take it out here.
@@ -5237,7 +5351,7 @@ void GiTrace(uint3 tid : SV_DispatchThreadID)
         }
         L = min(max(L, 0.0f), GiRayCap() / e);  // 0.6.15: was 4 / e
         Lsum += L;
-        if (LocalShadowMax & 1u)  // 0.6.13: weight = target / source pdf = (lum x cos) / (cos / pi)
+        if ((LocalShadowMax & 1u) && !fixedRays)  // 0.6.13: weight = target / source pdf = (lum x cos) / (cos / pi)
         {
             const float lw = kPi * dot(L, kLumW);
             resWsum += lw;
@@ -5254,7 +5368,9 @@ void GiTrace(uint3 tid : SV_DispatchThreadID)
     }
     const float3 Lavg = Lsum / float(nRays);
     Rad.Store4(cell, GiPackCell(Lavg, 1.0f, s.viewDist, s.n));
-    if (LocalShadowMax & 1u)
+    if ((LocalShadowMax & 1u) && fixedRays)
+        Rad.Store(GiResAddr(q, false) + 28u, 0u);  // characters take no part in ReSTIR GI
+    else if (LocalShadowMax & 1u)
     {
         const float pHat = resCos * dot(res.L, kLumW);
         res.M = float(nRays);
@@ -5286,6 +5402,34 @@ void GiTemporal(uint3 tid : SV_DispatchThreadID)
         return;
     }
     count = 1.0f;
+    // 0.57.4: firefly cap. A cell has 1-2 rays; one that catches a small bright lamp is many times brighter than the rest,
+    // and where there is no history yet (behind someone walking) it showed as a bright dot. This frame's result is held to
+    // a multiple of what the cells 3 away on the same surface show (their brightest left out): 2x for a new cell, 8x once
+    // the history is 8 frames long (applied below).
+    float nearSum = 0.0f, nearMax = 0.0f, nearN = 0.0f;
+    {
+        static const int2 kFar[8] = { int2(3, 0), int2(-3, 0), int2(0, 3), int2(0, -3), int2(2, 2), int2(-2, 2), int2(2, -2), int2(-2, -2) };
+        [unroll] for (int i = 0; i < 8; ++i)
+        {
+            const int2 qq = clamp(int2(q) + kFar[i], int2(0, 0), int2(ts) - 1);
+            float3 cL, cn;
+            float cc, cd;
+            GiUnpackCell(Rad.Load4(GiTraceOffset + (uint(qq.y) * ts.x + uint(qq.x)) * 16), cL, cc, cd, cn);
+            if (cd > 0.0f && abs(cd - dist) < 0.1f * dist + 0.2f && all(isfinite(cL)))
+            {
+                const float l = dot(cL, float3(0.3f, 0.59f, 0.11f));
+                nearSum += l;
+                nearMax = max(nearMax, l);
+                nearN += 1.0f;
+            }
+        }
+    }
+    const float nearMean = nearN > 1.5f ? (nearSum - nearMax) / (nearN - 1.0f) : -1.0f;  // -1: too few to judge by
+    const float3 rawL = L;
+    const float rawLum = dot(rawL, float3(0.3f, 0.59f, 0.11f));
+    const float lowest = 0.05f / max(Exposure(), 1e-6f);  // never capped below this (5% of the exposure's white)
+    if (nearMean >= 0.0f)
+        L = rawL * min(1.0f, max(2.0f * nearMean, lowest) / max(rawLum, 1e-6f));
     if (Flags & 64u)
     {
         // Reproject this cell's surface into last frame's view (rows 0 = camera, 5..8 = camera-relative view-projection).
@@ -5343,6 +5487,8 @@ void GiTemporal(uint3 tid : SV_DispatchThreadID)
                         hL = clamp(hL, mean - 3.0f * sigma, mean + 3.0f * sigma);
                     }
                     count = min(hc + 1.0f, max(GiMaxHistory, 1.0f));
+                    if (nearMean >= 0.0f)  // 0.57.4: with history, the cap on this frame's result loosens (see above)
+                        L = rawL * min(1.0f, max(lerp(2.0f, 8.0f, saturate((count - 1.0f) / 7.0f)) * nearMean, lowest) / max(rawLum, 1e-6f));
                     L = lerp(hL, L, 1.0f / count);
                 }
             }
@@ -5540,6 +5686,7 @@ void GiResolve(uint3 tid : SV_DispatchThreadID)
         Out.Store(addr, GameSpec.Load(addr));  // sky: the game's value
         return;
     }
+    bool charPix = false;  // 0.55.0
     {
         uint2 gsj;
         GDepth.GetDimensions(gsj.x, gsj.y);
@@ -5549,6 +5696,17 @@ void GiResolve(uint3 tid : SV_DispatchThreadID)
             Out.Store(addr, GameSpec.Load(addr));  // 0.6.58: self-lit screens keep the game's value
             return;
         }
+        // 0.53.9: characters keep the game's own indirect light exactly (skin 1, face 3, eyes and clothes 4, hair 8).
+        // Rebuilding it here as albedo x light x baked AO turned eyes black: their AO is near zero (probe: 0.024, type 4),
+        // which the game's own lighting does not apply to them, and it dimmed faces and suits.
+        const uint mt = GType[gj] & 15u;
+        // 0.55.0: with bounce light on characters (Flags bit 14) only the eyes (type 4) keep the game's value.
+        charPix = mt == 1u || mt == 3u || mt == 8u;
+        if (mt == 4u || (charPix && !(Flags & (1u << 14))))
+        {
+            Out.Store(addr, GameSpec.Load(addr));
+            return;
+        }
     }
     const float e = max(Exposure(), 1e-6f);
     const uint2 ts = TraceSize();
@@ -5556,7 +5714,7 @@ void GiResolve(uint3 tid : SV_DispatchThreadID)
     float3 sum = 0.0f;
     float wsum = 0.0f;
     const float rot = Ign(float2(p)) * 2.0f * kPi;
-    const int taps = 16;
+    const int taps = Scale < 1.5f ? 28 : 16;  // 0.57.5: 1 ray per cell (Low, Medium): more taps over a wider area
     // 0.3.4: little history here (just revealed or fast motion) -> blur wider to hide the raw noise.
     float centreCount;
     {
@@ -5596,10 +5754,249 @@ void GiResolve(uint3 tid : SV_DispatchThreadID)
     // carries the AO terms; Composite then adds the screen-space AO on top, for ours too). Without it creases, gaps and the
     // ground behind objects were lit as brightly as open surfaces ("nothing dark anymore"). The game's light (fade-in
     // blend) already has it.
-    const float3 rtL = wsum > 1e-4f ? sum / wsum * s.ao : gameL;
+    // 0.55.0: baked AO on characters is near zero in places the game does not darken: not below half.
+    const float3 rtL = wsum > 1e-4f ? sum / wsum * (charPix ? max(s.ao, 0.5f) : s.ao) : gameL;
     const float3 L = lerp(gameL / max(GiStrength, 1e-3f), rtL, RtFade());  // 0.5.104: fade-in from the game's light (x GiStrength below)
     const float3 diffuse = (Flags & 128u) ? float3(0.5f, 0.5f, 0.5f) : s.diffuse;
     Out.Store(addr, PackR11G11B10(diffuse * L * e * GiStrength));
+}
+
+// ---- 0.57.0 (P60): ray-traced ambient occlusion -------------------------------------------------------------------
+// AoTrace (one cell per TraceScale block: Scale short rays) -> AoTemporal (reprojected history) -> AoApply (full res,
+// edge-aware blur, darkens RT0: bounce light and the RT lamps' diffuse). Out = a copy of RT0, Rad = the AO buffer:
+// cells as GiPackCell (L.r = openness, 1 = nothing near), then last frame's camera rows, then 3 counters.
+#define AoRadius      GiRayLength   // metres
+#define AoStrength    GiGlowBoost
+#define AoCounters    (GiPrevOffset + 512u)
+#define AoDebugView   (Flags & 128u)
+
+// 0.57.2: which pixels get no AO: skin and faces (types 1 and 3; our copy has no facial morphs) and eyes. Clothes (type 4)
+// and hair (type 8) get it. Eyes are type 4 too: a type 4 pixel is taken for an eye when its baked AO is near zero (probe:
+// 0.024) or there is skin within 3 cm of it on screen. A rim of clothing next to skin goes without AO as well.
+uint AoType(uint2 p)
+{
+    uint2 gs;
+    GDepth.GetDimensions(gs.x, gs.y);
+    return GType[min(uint2((float2(p) + 0.5f) / float2(Size) * float2(gs)), gs - 1)] & 15u;
+}
+
+bool AoSkip(uint2 p, GiPix s)
+{
+    const uint mt = AoType(p);
+    if (mt == 1u || mt == 3u)
+        return true;
+    if (mt != 4u)
+        return false;
+    if (s.ao < 0.1f)
+        return true;
+    // pixels per metre from the projection (last frame's rows, after the history in Rad; none yet = skip)
+    const float3 xr = float3(asfloat(Rad.Load(GiPrevOffset + 5 * 16)), asfloat(Rad.Load(GiPrevOffset + 6 * 16)), asfloat(Rad.Load(GiPrevOffset + 7 * 16)));
+    const float perMetre = length(xr) * 0.5f * float(Size.x) / max(s.viewDist, 0.05f);
+    if (!(perMetre > 0.0f))
+        return true;
+    static const float2 kDir[8] = { float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1),
+                                    float2(0.7f, 0.7f), float2(-0.7f, 0.7f), float2(0.7f, -0.7f), float2(-0.7f, -0.7f) };
+    static const float kRing[3] = { 0.008f, 0.016f, 0.03f };
+    [unroll] for (uint ring = 0; ring < 3; ++ring)
+    {
+        const float rad = clamp(kRing[ring] * perMetre, 1.0f + float(ring), 160.0f);
+        [unroll] for (uint i = 0; i < 8; ++i)
+        {
+            const int2 q = clamp(int2(float2(p) + 0.5f + kDir[i] * rad), int2(0, 0), int2(Size) - 1);
+            const uint t = AoType(uint2(q));
+            if (t == 1u || t == 3u)
+                return true;
+        }
+    }
+    return false;
+}
+
+[numthreads(8, 8, 1)]
+void AoTrace(uint3 tid : SV_DispatchThreadID)
+{
+    const uint2 q = tid.xy;
+    const uint2 ts = TraceSize();
+    if (q.x >= ts.x || q.y >= ts.y)
+        return;
+    const uint cell = GiTraceOffset + (q.y * ts.x + q.x) * 16;
+    const uint2 p = GiCellPixel(q);
+    const GiPix s = LoadGiPixel(p);
+    if (!s.valid)
+    {
+        Rad.Store4(cell, GiPackCell(float3(1.0f, 0.0f, 0.0f), 1.0f, -1.0f, float3(0.0f, 0.0f, 1.0f)));
+        return;
+    }
+    if (AoSkip(p, s))
+    {
+        Rad.Store4(cell, GiPackCell(float3(1.0f, 0.0f, 0.0f), 1.0f, s.viewDist, s.n));
+        return;
+    }
+    // Which object this pixel shows: our copy of it can stand a few cm off the drawn one (level of detail).
+    uint selfInst = 0xFFFFFFFFu;
+    {
+        RayDesc cr;
+        cr.Origin = PerSceneRows[0].xyz;
+        cr.Direction = s.posRel / max(s.viewDist, 1e-4f);
+        cr.TMin = max(0.05f, s.viewDist - 0.5f);
+        cr.TMax = s.viewDist + 0.3f;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> cq;
+        cq.TraceRayInline(Scene, RAY_FLAG_NONE, kSolidMask, cr);
+        cq.Proceed();
+        if (cq.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+            selfInst = cq.CommittedInstanceID();
+    }
+    const uint nRays = clamp(uint(Scale + 0.5f), 1u, 8u);
+    const uint mtype = AoType(p);
+    const bool onChar = mtype == 4u || mtype == 8u;  // clothes and hair: our skinned copy sits a few cm off the drawn one
+    const float selfGap = 0.1f + s.viewDist * 0.02f;
+    const float3 up = abs(s.n.z) < 0.999f ? float3(0, 0, 1) : float3(1, 0, 0);
+    const float3 tx = normalize(cross(up, s.n));
+    const float3 ty = cross(s.n, tx);
+    float blocked = 0.0f;
+    uint hits = 0u;
+    [loop] for (uint ri = 0; ri < nRays; ++ri)
+    {
+        const float2 u = frac(float2(Ign(float2(p)), Ign(float2(p.yx) + 37.0f)) + (float(Frame & 1023u) * float(nRays) + float(ri)) * float2(0.6180340f, 0.7548777f));
+        const float r = sqrt(u.x), phi = 2.0f * kPi * u.y;
+        RayDesc ray;
+        ray.Origin = PerSceneRows[0].xyz + s.posRel + s.n * (0.01f + s.viewDist * 0.002f);
+        ray.Direction = normalize(tx * (r * cos(phi)) + ty * (r * sin(phi)) + s.n * sqrt(max(1.0f - u.x, 0.0f)));
+        ray.TMin = 0.0f;
+        ray.TMax = AoRadius;
+        RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
+        [loop] for (uint tries = 0; tries < 4; ++tries)  // the same skips as GiTrace
+        {
+            rq.TraceRayInline(Scene, RAY_FLAG_NONE, kReflectMask, ray);
+            PROCEED_ALPHA_NOPLAYER(rq)
+            if (tries < 3 && rq.CommittedStatus() == COMMITTED_TRIANGLE_HIT &&
+                ((rq.CommittedRayT() < selfGap && (!rq.CommittedTriangleFrontFace() || rq.CommittedInstanceID() == selfInst)) ||
+                 (!rq.CommittedTriangleFrontFace() && GiPassesBackFace(rq.CommittedInstanceID(), rq.CommittedInstanceContributionToHitGroupIndex())) ||
+                 (rq.CommittedInstanceContributionToHitGroupIndex() == 3u && rq.CommittedRayT() < 1.5f) ||
+                 (onChar && rq.CommittedInstanceContributionToHitGroupIndex() == 2u && rq.CommittedRayT() < 0.08f)))
+            {
+                ray.TMin = rq.CommittedRayT() + 0.01f;
+                continue;
+            }
+            break;
+        }
+        if (rq.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+        {
+            const float x = saturate(rq.CommittedRayT() / max(AoRadius, 0.05f));
+            blocked += 1.0f - x * x;  // near blockers count in full, ones at the radius not at all
+            ++hits;
+        }
+    }
+    Rad.Store4(cell, GiPackCell(float3(1.0f - blocked / float(nRays), 0.0f, 0.0f), 1.0f, s.viewDist, s.n));
+    // Counted for the log: cells traced, rays sent, rays that hit something.
+    const uint nCells = WaveActiveCountBits(true), nHit = WaveActiveSum(hits);
+    if (WaveIsFirstLane())
+    {
+        Rad.InterlockedAdd(AoCounters, nCells);
+        Rad.InterlockedAdd(AoCounters + 4u, nCells * nRays);
+        Rad.InterlockedAdd(AoCounters + 8u, nHit);
+    }
+}
+
+[numthreads(8, 8, 1)]
+void AoTemporal(uint3 tid : SV_DispatchThreadID)
+{
+    const uint2 q = tid.xy;
+    const uint2 ts = TraceSize();
+    if (q.x >= ts.x || q.y >= ts.y)
+        return;
+    const uint idx = (q.y * ts.x + q.x) * 16;
+    float3 v, n;
+    float count, dist;
+    GiUnpackCell(Rad.Load4(GiTraceOffset + idx), v, count, dist, n);
+    float ao = v.x;
+    count = 1.0f;
+    const GiPix s = LoadGiPixel(GiCellPixel(q));
+    if (s.valid && dist > 0.0f && (Flags & 64u))
+    {
+        const float3 world = PerSceneRows[0].xyz + s.posRel;
+        const float3 pr = world - asfloat(Rad.Load3(GiPrevOffset));
+        const float4 r5 = asfloat(Rad.Load4(GiPrevOffset + 5 * 16)), r6 = asfloat(Rad.Load4(GiPrevOffset + 6 * 16));
+        const float4 r7 = asfloat(Rad.Load4(GiPrevOffset + 7 * 16)), r8 = asfloat(Rad.Load4(GiPrevOffset + 8 * 16));
+        const float4 clip = pr.x * r5 + pr.y * r6 + pr.z * r7 + r8;
+        const float2 uvp = float2(clip.x / clip.w * 0.5f + 0.5f, 0.5f - clip.y / clip.w * 0.5f);
+        if (clip.w > 1e-4f && all(uvp >= 0.0f) && all(uvp < 1.0f))
+        {
+            const uint2 pq = min(uint2(uvp * float2(Size) / float(TraceScale)), ts - 1);
+            float3 hv, hn;
+            float hc, hd;
+            GiUnpackCell(Rad.Load4(GiHistRead + (pq.y * ts.x + pq.x) * 16), hv, hc, hd, hn);
+            if (hd > 0.0f && SameSurface(PrevSampleWorld(GiPrevOffset, pq, hd), world, n, dist) && dot(hn, n) > 0.8f && isfinite(hv.x))
+            {
+                // Keep the history near what the 3x3 around this cell shows now: no trails behind moving things.
+                float m1 = 0.0f, m2 = 0.0f, nn = 0.0f;
+                [unroll] for (int y = -1; y <= 1; ++y)
+                [unroll] for (int x = -1; x <= 1; ++x)
+                {
+                    const int2 qq = clamp(int2(q) + int2(x, y), int2(0, 0), int2(ts) - 1);
+                    float3 cv, cn;
+                    float cc, cd;
+                    GiUnpackCell(Rad.Load4(GiTraceOffset + (uint(qq.y) * ts.x + uint(qq.x)) * 16), cv, cc, cd, cn);
+                    if (cd > 0.0f && abs(cd - dist) < 0.1f * dist + 0.2f)
+                    {
+                        m1 += cv.x;
+                        m2 += cv.x * cv.x;
+                        nn += 1.0f;
+                    }
+                }
+                float h = hv.x;
+                if (nn > 0.0f)
+                {
+                    const float mean = m1 / nn, sigma = sqrt(max(m2 / nn - mean * mean, 0.0f));
+                    h = clamp(h, mean - 2.0f * sigma, mean + 2.0f * sigma);
+                }
+                const uint ct = AoType(GiCellPixel(q));
+                const float longest = (ct == 4u || ct == 8u) ? 4.0f : max(GiMaxHistory, 1.0f);  // they move
+                count = min(hc + 1.0f, longest);
+                ao = lerp(h, ao, 1.0f / count);
+            }
+        }
+    }
+    Rad.Store4(GiHistWrite + idx, GiPackCell(float3(ao, 0.0f, 0.0f), count, dist, n));
+}
+
+[numthreads(8, 8, 1)]
+void AoApply(uint3 tid : SV_DispatchThreadID)
+{
+    const uint2 p = tid.xy;
+    if (p.x >= Size.x || p.y >= Size.y)
+        return;
+    const uint addr = p.y * PitchBytes + p.x * 4;
+    const GiPix s = LoadGiPixel(p);
+    if (!s.valid || AoSkip(p, s))
+        return;
+    const uint2 ts = TraceSize();
+    const float2 c = (float2(p) + 0.5f) / float(TraceScale) - 0.5f;
+    const int2 mid = int2(round(c));
+    float sum = 0.0f, wsum = 0.0f;
+    [unroll] for (int y = -2; y <= 2; ++y)
+    [unroll] for (int x = -2; x <= 2; ++x)
+    {
+        const int2 q = clamp(mid + int2(x, y), int2(0, 0), int2(ts) - 1);
+        float3 v, n;
+        float count, dist;
+        GiUnpackCell(Rad.Load4(GiHistWrite + (uint(q.y) * ts.x + uint(q.x)) * 16), v, count, dist, n);
+        if (dist <= 0.0f || !isfinite(v.x))
+            continue;
+        const float2 d = float2(q) - c;
+        const float w = exp(-dot(d, d) * 0.4f) * saturate(1.0f - abs(dist - s.viewDist) / (0.03f * s.viewDist + 0.03f)) *
+                        pow(saturate(dot(n, s.n)), 8.0f);
+        sum += v.x * w;
+        wsum += w;
+    }
+    const float open = wsum > 1e-4f ? saturate(sum / wsum) : 1.0f;
+    const float ao = saturate(1.0f - AoStrength * (1.0f - open) * RtFade());
+    if (AoDebugView)
+    {
+        Out.Store(addr, PackR11G11B10((0.5f * ao).xxx));  // the occlusion alone, on grey (the game adds direct light on top)
+        return;
+    }
+    if (ao < 0.999f)
+        Out.Store(addr, PackR11G11B10(UnpackR11G11B10(Out.Load(addr)) * ao));
 }
 
 // 0.3.3: after the OIT composite: last frame's lit image for GI. GameSpec = copy of the HDR target (footprint), the depth
@@ -5654,6 +6051,30 @@ void GiCapture(uint3 tid : SV_DispatchThreadID)
     Out.Store2((p.y * Size.x + p.x) * 8, uint2(GameSpec.Load(p.y * PitchBytes + p.x * 4), asuint(dist)));
 }
 
+// 0.55.1: whether this cell shows a character. Skin, face, eyes and hair by material type; suits by a short ray at the drawn
+// surface that finds a skinned copy (hit group 2), only close up, where trailing can be seen.
+bool ReflCharacterCell(uint2 q)
+{
+    const uint2 p = GiCellPixel(q);
+    uint2 gs;
+    GDepth.GetDimensions(gs.x, gs.y);
+    const uint mt = GType[min(uint2((float2(p) + 0.5f) / float2(Size) * float2(gs)), gs - 1)] & 15u;
+    if (mt == 1u || mt == 3u || mt == 4u || mt == 8u)
+        return true;
+    const GiPix s = LoadGiPixel(p);
+    if (!s.valid || s.viewDist > 12.0f)
+        return false;
+    RayDesc r;
+    r.Origin = PerSceneRows[0].xyz + s.posRel + s.n * 0.12f;
+    r.Direction = -s.n;
+    r.TMin = 0.0f;
+    r.TMax = 0.3f;
+    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> cq;
+    cq.TraceRayInline(Scene, RAY_FLAG_NONE, kSolidMask, r);
+    cq.Proceed();
+    return cq.CommittedStatus() == COMMITTED_TRIANGLE_HIT && cq.CommittedInstanceContributionToHitGroupIndex() == 2u;
+}
+
 // 0.3.4: temporal accumulation for RT reflections (trace grid). Reprojects each cell's surface into last frame's view,
 // clamps last frame's value to this frame's 3x3 neighbourhood (mean +- 2.5 sigma) and blends: rough surfaces keep more
 // history (they are the noisy ones), mirror-like ones less (their reflection moves with the view). Same 16-byte cell
@@ -5677,6 +6098,7 @@ void ReflTemporal(uint3 tid : SV_DispatchThreadID)
     float3 L = float3(f16tof32(cur.x), f16tof32(cur.x >> 16), f16tof32(cur.y));
     const float rough = ReflRough(cur.y);
     const float3 n = UnpackNormal(cur.w);
+    const bool isChar = ReflCharacterCell(q);  // 0.55.1
     // 0.6.22: polished surfaces in mixed raw mode (Flags bit 17) went to Ray Reconstruction as one raw ray per pixel. A ray
     // that hit something bright (a lamp, a screen, a sunlit patch) made a single-pixel sparkle that RR left in: the owner's
     // "reflective but noisy" panel (video 02:25), and the soak caught tiles doubling for 1-3 frames with a still camera
@@ -5799,12 +6221,15 @@ void ReflTemporal(uint3 tid : SV_DispatchThreadID)
                     // 0.49.4: while moving, 80% history: more than a polished surface keeps at rest (the trace blend is off
                     // then, see ReflScreenMotion), less than a rough one, whose history does not follow the image.
                     a = lerp(a, 0.2f, smoothstep(0.5f, 6.0f, motion));
+                    if (isChar)
+                        a = max(a, 0.7f);  // 0.55.1: little history on characters (see TraceGlossy)
                     L = lerp(hL, L, a);
                 }
             }
         }
     }
-    Rad.Store4(GlassMomentIndex + idx, uint4(f32tof16(L.r) | (f32tof16(L.g) << 16), f32tof16(L.b) | (cur.y & 0xFFFF0000u), cur.z, cur.w));
+    Rad.Store4(GlassMomentIndex + idx, uint4(f32tof16(L.r) | (f32tof16(L.g) << 16), f32tof16(L.b) | (cur.y & 0xFFFF0000u), cur.z,
+                                             cur.w | (isChar ? 0x80000000u : 0u)));  // 0.55.1: the mark TraceGlossy reads next frame
 }
 
 // ---------------------------------------------------------------- 0.4.0: RT direct lighting from the game's lamps
@@ -5829,6 +6254,9 @@ static const uint kDlMaxPerTile = DL_MAX_PER_TILE;  // 0.29.3: = kDlMaxCand, eve
 void DumpLamps(uint dl, float3 posRel, float3 n, uint pixelChannels, float viewDist)
 {
     uint probeSelf = 0xFFFFFFFEu;  // 0.5.80: same self-object test as the lamp pass
+    g_lampPixelOnChar = PixelOnCharacter(posRel);  // 0.62.3: and the same character-part rule
+    if (g_lampPixelOnChar)
+        g_partSelf = PixelInstance(posRel);
     const float3 f = normalize(PerSceneRows[16].xyz);
     const float3 rr = normalize(PerSceneRows[13].xyz - dot(PerSceneRows[13].xyz, f) * f);
     const float3 uu = cross(rr, f);
@@ -6268,7 +6696,14 @@ void DlShade(uint3 tid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
     const float3 albedo = GAlbedo[g].rgb;
     const float3 diffuseColour = albedo * (1.0f - metal);
     // 0.5.252: tinted again (0.5.251 made it untinted for a red desk panel, but that panel's albedo is grey: not the cause).
-    const float3 f0 = lerp(0.04f.xxx, albedo, metal);
+    // 0.54.0: skin (material type 3) as the game's lamp shader lights it (RT_FINDINGS "Skin and eyes"): reflectance 0.028 and
+    // two highlights, their roughness scaled by the two halves of the albedo's alpha (each 0..15 -> 0..2). Flags bit 10 = off.
+    const bool skin = (GType[g] & 15u) == 3u && !(Flags & (1u << 10));
+    const float3 f0 = lerp(skin ? 0.028f.xxx : 0.04f.xxx, albedo, metal);
+    const uint skinPacked = uint(saturate(GAlbedo[g].a) * 255.0f + 0.5f);
+    const float skinR1 = clamp(float(skinPacked >> 4) * (2.0f / 15.0f) * rough, 0.03f, 1.0f);
+    const float skinR2 = clamp(float(skinPacked & 15u) * (2.0f / 15.0f) * rough, 0.03f, 1.0f);
+    const float skinA1 = skinR1 * skinR1 * skinR1 * skinR1, skinA2 = skinR2 * skinR2 * skinR2 * skinR2;
     const uint pixelChannels = (GType[g] >> 4) & 15u;  // 0.4.4: which light channels light this pixel (as the game does)
     const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
     const float4 h = ndc.x * PerSceneRows[13] + ndc.y * PerSceneRows[14] + WorldDepth(depth) * PerSceneRows[15] + PerSceneRows[16];
@@ -6434,7 +6869,12 @@ void DlShade(uint3 tid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
         const float3 H = normalize(L + V);
         const float ndh = saturate(dot(N, H)), vdh = saturate(dot(V, H));
         const float dd = ndh * ndh * (a2 - 1.0f) + 1.0f;
-        const float D = a2 / (kPi * dd * dd);
+        float D = a2 / (kPi * dd * dd);
+        if (skin)
+        {
+            const float d1 = ndh * ndh * (skinA1 - 1.0f) + 1.0f, d2 = ndh * ndh * (skinA2 - 1.0f) + 1.0f;
+            D = lerp(skinA1 / (kPi * d1 * d1), skinA2 / (kPi * d2 * d2), 0.65f);
+        }
         const float vis = 0.5f / (ndl * sqrt(ndv * ndv * (1.0f - a2) + a2) + ndv * sqrt(ndl * ndl * (1.0f - a2) + a2) + 1e-5f);
         const float3 F = f0 + (1.0f - f0) * pow(1.0f - vdh, 5.0f);
         const float3 d = E / kPi;            // x diffuse colour later
@@ -6563,6 +7003,15 @@ void DlShade(uint3 tid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
     const float3 origin = PerSceneRows[0].xyz + posRel + n * (0.03f + viewDist * 0.001f);
     uint selfInst = 0xFFFFFFFEu;  // 0.5.80: looked up only if a shadow ray is blocked right at the surface
     g_lampPixelOnChar = PixelOnCharacter(posRel);  // 0.5.246
+    if (uint(FadeStart + 0.5f) == 3u)  // 0.62.8: test mode 3 ignores whether the pixel was recognised as a character
+        g_charCasters = 3u;
+    if (g_lampPixelOnChar)  // 0.62.2
+    {
+        selfInst = PixelInstance(posRel);
+        const uint casters = uint(FadeStart + 0.5f);  // 0.62.3: the lamp pass sends its test mode here (see g_charCasters)
+        g_partSelf = selfInst;
+        g_charCasters = casters;
+    }
     // 0.5.224: a lamp giving under 3% of this pixel's lamp light gets no shadow ray. Ultra traced up to 8 shadow rays per pixel
     // at full resolution, most for faint lamps whose shadow can't be seen next to the bright ones (lamp pass up to 12 ms).
     const float3 unW = sumD * diffuseColour + sumS;  // 0.5.259: same measure as w
@@ -6846,10 +7295,17 @@ void DlShade(uint3 tid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
     // 0.5.257: 0.5.253's move of the highlights to the diffuse target is undone: the red came from another lamp (see DlAtten).
     const uint addr = p.y * PitchBytes + p.x * 4;
     const float3 rt0Before = UnpackR11G11B10(Out.Load(addr)), rt1Before = UnpackR11G11B10(Rad.Load(addr));
-    if (any(addD > 0.0f) && testView != 2u)
-        Out.Store(addr, PackR11G11B10(rt0Before + addD));
-    if (any(addS > 0.0f) && testView != 2u)
-        Rad.Store(addr, PackR11G11B10(rt1Before + addS));
+    // 0.53.10: on characters (material types 1 skin, 3 face, 4 eyes and clothes, 8 hair) the diffuse light goes into RT1 too.
+    // Composite multiplies RT0 (indirect diffuse) by an ambient occlusion term, which the game's own direct lamp light never
+    // gets: eye pixels (AO near zero) lost most of their lamp light and skin came out darker and redder.
+    const uint mt = GType[g] & 15u;
+    const bool onChar = mt == 1u || mt == 3u || mt == 4u || mt == 8u;
+    const float3 add0 = onChar ? float3(0.0f, 0.0f, 0.0f) : addD;
+    const float3 add1 = onChar ? addS + addD : addS;
+    if (any(add0 > 0.0f) && testView != 2u)
+        Out.Store(addr, PackR11G11B10(rt0Before + add0));
+    if (any(add1 > 0.0f) && testView != 2u)
+        Rad.Store(addr, PackR11G11B10(rt1Before + add1));
     if (overTile)
         Out.Store(addr, PackR11G11B10((rt0Before + addD) * float3(1.0f, 0.2f, 0.2f) + float3(0.15f, 0.0f, 0.0f)));
     // 0.5.255: debug record at the screen centre, after the image in Out (read back, logged with the Numpad . probe)
@@ -6863,6 +7319,7 @@ void DlShade(uint3 tid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
         Out.Store4(dbg + 64, asuint(float4(UnpackR11G11B10(Rad.Load(addr)), albedo.x)));
         Out.Store4(dbg + 80, asuint(float4(albedo.yz, f0.xy)));
         Out.Store4(dbg + 96, asuint(float4(f0.z, rough, metal, float(GType[g] & 15u))));
+        Out.Store4(dbg + 112, asuint(float4(skin ? 1.0f : 0.0f, float(skinPacked), skinR1, skinR2)));  // 0.54.0
     }
 }
 

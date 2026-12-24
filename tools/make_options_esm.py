@@ -58,6 +58,11 @@ EFFECTS.append(("WaterReflections", "Water Reflections", "Ray-traced reflections
                 "game's own water. Needs Glass Reflections (not used on Low quality)."))
 IDS["SFRT_GPO_WaterReflections"] = 0x01000822
 IDS["SFRT_WaterReflections"] = 0x01000823
+# 0.62.0: RT Ambient Occlusion.
+EFFECTS.append(("AmbientOcclusion", "RT Ambient Occlusion", "Ray-traced soft shadows in corners, creases and under objects. "
+                "Needs Bounce Lighting or RT Lamps."))
+IDS["SFRT_GPO_AmbientOcclusion"] = 0x01000824
+IDS["SFRT_AmbientOcclusion"] = 0x01000825
 QUALITY_LEVELS = ["Low", "Medium", "High", "Ultra", "Insane"]
 QUALITY_DEFAULT = 2  # Medium (0.53.4; was Ultra from 0.5.157)
 
@@ -135,7 +140,7 @@ def build():
         sub("BNAM", b"\0"),
         sub("GOGL", struct.pack("<%dI" % (3 + len(EFFECTS)), IDS["SFRT_GPO_RayTracing"], IDS["SFRT_GPO_RTQuality"],
                                 IDS["SFRT_GPO_Reflections"], IDS["SFRT_GPO_ReflectionAmount"],
-                                *[IDS["SFRT_GPO_" + k] for k in ("BounceLight", "LampShadows", "SunShadows", "GlassReflections",
+                                *[IDS["SFRT_GPO_" + k] for k in ("BounceLight", "LampShadows", "AmbientOcclusion", "SunShadows", "GlassReflections",
                                                                  "WaterReflections", "RayReconstruction")])),
     ])
     quest = record("QUST", IDS["SFRT_OptionsQuest"], [
@@ -157,7 +162,7 @@ def build():
     ]
     count = 8 + 2 * len(EFFECTS)  # GLOB x3, QUST, GPOF x3, GPOG + a GLOB and a GPOF per effect
     header = record("TES4", 0, [
-        sub("HEDR", struct.pack("<fII", 0.96, count, 0x01000824)),
+        sub("HEDR", struct.pack("<fII", 0.96, count, 0x01000826)),
         sub("CNAM", zstr("JerKnuts")),
         sub("SNAM", zstr("Starlight: Ray Tracing on/off, quality and per-effect on/off in Gameplay Options.")),
         sub("MAST", zstr("Starfield.esm")),

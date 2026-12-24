@@ -193,6 +193,11 @@ namespace rt
         // 0.5.4: when the game last ran DLSS (ms tick). The RR guide pass only runs while DLSS is actually in use.
         std::atomic<std::uint64_t> g_lastDlssEval{ 0 };
         std::atomic<unsigned> g_dlssOffs{ 0 };  // 0.25.3
+        // 0.57.7: when the viewport that last had DLSS on had it switched off (0 = it is on). Menus do this as they tear DLSS
+        // and Frame Generation down, and a tester's GPU hung while we rebuilt our buffers right then (0.53.4, pause menu).
+        std::atomic<std::uint64_t> g_dlssOffSinceMs{ 0 };
+        std::atomic<std::uint32_t> g_dlssOnViewport{ 0xFFFFFFFFu };
+        constexpr std::uint64_t kDlssOffHoldMs = 3000;  // then RT runs again: the player may have turned DLSS off
         std::atomic<std::uint64_t> g_renderSize{ 0 };  // 0.6.143: width << 32 | height of the latest ScalingInputColor tag
 
         // 0.5.4: support-check hooks, log only. 0.5.3 loaded Streamline 2.14.16 fine but the game never used DLSS:
@@ -511,7 +516,7 @@ namespace rt
                 // nor for 2 s after the game switches Frame Generation on or off. 0.5.104 hung entering an interior with
                 // the usual FG signature (only FG's pacer list unfinished) 5 s after the load toggled FG off and on;
                 // the 0.5.84 bisect showed these hangs need FG and RR together.
-                const bool loadHold = rt::SceneSettling() || rt::RrHeldAfterReturn();  // 0.42.0
+                const bool loadHold = rt::SceneSettling() || rt::RrHeldAfterReturn() || !rt::ReturnStageOpen(rt::kReturnLast);  // 0.42.0
                 const bool fgHold = GetTickCount64() - g_fgChangedTick.load() < 2000;
                 if (use && (loadHold || fgHold)) {
                     use = false;
@@ -684,10 +689,16 @@ namespace rt
                     vs.o = o;
                     vs.have = true;
                     vs.offTick = 0;
+                    g_dlssOnViewport = vpi;  // 0.57.7
+                    if (g_dlssOffSinceMs.exchange(0) != 0) REX::INFO("Starlight: DLSS back on (viewport {}): ray tracing resumes", vpi);
                 } else if (ViewportDlss* vs = FindViewport(vpi)) {
                     // 0.5.202: marked invalid, not erased: Streamline may still hold its guide resource descriptions until present.
                     if (vs->have) {
                         if (vpi == 0) ++g_dlssOffs;
+                        if (vpi == g_dlssOnViewport.load()) {  // 0.57.7
+                            g_dlssOffSinceMs = GetTickCount64();
+                            REX::INFO("Starlight: DLSS switched off (viewport {}): no ray tracing GPU work for up to {} ms", vpi, kDlssOffHoldMs);
+                        }
                         REX::INFO("Starlight: [RR] viewport {}: DLSS off or invalid there (mode {}, {}x{}): no Ray Reconstruction on it",
                             vpi, static_cast<int>(o.mode), o.outputWidth, o.outputHeight);
                     }
@@ -876,6 +887,11 @@ namespace rt
     bool RayReconstructionRunning() { return g_rrWanted && g_rrState.load() == 1 && DlssRunning(); }
 
     unsigned DlssOffCount() { return g_dlssOffs.load(); }
+    bool DlssJustSwitchedOff()
+    {
+        const auto since = g_dlssOffSinceMs.load();
+        return since != 0 && GetTickCount64() - since < kDlssOffHoldMs;
+    }
 
     bool DlssRunning()
     {

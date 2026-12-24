@@ -5,18 +5,18 @@
 namespace rt::osf
 {
     // 0.53.0: every Starlight key as an OSF Settings key setting (schema keys, in this order)
-    inline constexpr int kKeyCount = 17;
+    inline constexpr int kKeyCount = 18;
     inline constexpr const char* kKeyNames[kKeyCount] = { "masterToggleKey", "overlayKey", "benchmarkKey", "giKey", "rtLampKey", "sunToggleKey",
         "thinGlassKey", "localLightKey", "thickGlassKey", "glassSeparateKey", "glassReflKey", "sharpGlassKey", "reflectDebugKey", "probeKey",
-        "pixCaptureKey", "litTestKey", "skipPassKey" };
+        "pixCaptureKey", "litTestKey", "skipPassKey", "aoKey" };
 
     struct Values
     {
         bool rayTracing = true;
         int  quality = 2;           // 1 low .. 5 insane (0.53.4: default Medium)
         int  reflectionAmount = 2;  // 0.46.1: 0..4 = levels 1..5, default level 3
-        // reflections, bounce light, RT lamps, sun shadows, glass reflections, Ray Reconstruction, water (main.cpp's MenuEffect)
-        bool effect[7] = { true, true, true, true, true, true, true };
+        // reflections, bounce light, RT lamps, sun shadows, glass reflections, Ray Reconstruction, water, ambient occlusion (main.cpp's MenuEffect)
+        bool effect[8] = { true, true, true, true, true, true, true, true };
         bool glassRefraction = true;  // 0.44.0: what is behind glass shifts as through a real pane
         // 0.52.0: keys chosen in the OSF Settings menu (Windows virtual-key codes, 0 = unbound, -1 = not delivered)
         int  key[kKeyCount];  // in the order of kKeyNames; filled with -1 until delivered

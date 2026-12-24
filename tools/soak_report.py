@@ -242,7 +242,7 @@ def main():
         w("- 1%% low frame time (per second): median %.1f ms, worst %.1f ms. Longest single frame: %.0f ms." % (statistics.median(low), max(low), max(worst)))
     if gpu:
         w("- Plugin GPU time (sum of passes): average %.2f ms, 95th percentile %.2f ms, max %.2f ms." % (statistics.mean(gpu), pct(gpu, 95), max(gpu)))
-        passes = ["blas", "tlas", "sun", "soft", "refl", "gi", "lamps", "glass", "capture", "guides"]
+        passes = ["blas", "tlas", "sun", "soft", "refl", "gi", "lamps", "glass", "capture", "guides", "ao"]
         parts = []
         for p in passes:
             v = [h.get("g_" + p, 0.0) for _, h in live]

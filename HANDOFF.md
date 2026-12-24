@@ -3,9 +3,209 @@
 The page a new developer or AI assistant reads first. **Keep it short and current:** replace "Current state" with every
 version bump (AGENTS.md); older notes go to [docs/HISTORY.md](docs/HISTORY.md), per-version detail to [CHANGELOG.md](CHANGELOG.md).
 
-_Last updated: 2026-12-20, version 0.53.4._
+_Last updated: 2026-12-23, version 0.64.2._
 
-## Current state (0.53.4)
+## Current state (0.64.2)
+
+Release testing (2026-12-23, owner): new game OK, AO keybind (including the settings menu key) OK, loads OK, DLSS off and on OK. The release zip works in a clean MO2 profile. Not tested: AMD (needs a tester). Post: NEXUS UPDATE 0.64.2 (BBCode).txt.
+
+Owner's run on 0.64.2 (2026-12-23, log of 21:57): RT back 0.5-2.5 s after the loading screen closed on 11 loads (was 7-8 s), with thousands of far builds still queued on 10, no load hang. AO pictures look good to the owner. The 50 s without frames at the end of the session was quitting: the owner says it closed fine.
+
+AO preview pictures added (`Nexus Images/Ambient Occlusion`, `@ao` in tools/make_previews.py); not viewed in game.
+
+## Previous state (0.64.1)
+
+**Near-first queue order fixed, not run in game.** 0.64.0: 13 loads, no hang, but RT ran while meshes were still building on only 2 (the other 11 waited for the whole queue: 3.3 to 7.3 s from screen close). So the risky path is barely load-tested: 0.64.1 needs the 15 loads again.
+
+## Previous state (0.64.0)
+
+**Near-first mesh building after loads, not run in game** (`bRtNearFirst`, default 1; `NearStep` in Blas.cpp, passes 3/4 in BuildInstances.hlsl; 40 m). Ships to players by default, so it must pass the load test before release; if loads hang, set `bRtNearFirst=0` first to tell it apart from 0.62.14.
+
+## Previous state (0.63.1)
+
+**Safer load settings are now the public default** (`bRtFastReturn=0`, settle 3, 32 builds after load; ini files and code). Not run in game. Release is waiting on the owner's test list: about 15 loads, new game, menus and DLSS off/on, benchmark, then the release zip in a clean MO2 profile.
+
+## Previous state (0.63.0)
+
+**RT AO on Numpad / in every copy** (`iAOKey`, OSF `aoKey`), not run in game. Release blockers still open: run the test list for 0.62.14, and decide the public load default (still instant return, which hung for the owner).
+
+## Previous state (0.62.14)
+
+**Faster, staged return after a load, not run in game.** `bRtStagedReturn` (default 1, ignored with fast return): the wait ends when the scene is ready (`[resume]` lines in the log), then `ReturnStageOpen` starts the effects 6 frames apart, lamps last. Needs about 15 clean loads.
+The owner's ini is `bRtFastReturn=0`, `fRtSettleSeconds=3`, `iBlasBuildsAfterLoad=32`. **These are deliberate (three load hangs on 2026-12-22 with instant return); do not change them.** They were wrongly switched to instant return for a short time on 2026-12-23 and restored.
+Next if it holds: build nearby meshes first and return RT when they are done (Neon Core dump: 12,005 meshes built, 6,430 used in the scene, 3,879 within 40 m, 2,079 within 20 m), then make this the public default. Risk: the RT scene would run while meshes still build, as in the 0.49.1 hang.
+
+## Previous state (0.62.13)
+
+**Fire flicker off by default** (`fFireFlicker=0`; code kept). To revisit: tell real fires from amber lamps.
+
+## Previous state (0.62.12)
+
+**Soak picture capture off by default** (suspect in load hangs; dev ini keeps it on). Gulskar's amber airlock flicker is probably our fire flicker rule; awaiting their test with fFireFlicker=0.
+
+## Previous state (0.62.11)
+
+**AMD safety** (Boscorodac's freeze): benchmark skips GI and lamps on non-NVIDIA, slow-frame guard at 10 fps, safe start on by default. Not run in game. Still open: why lamps are slow on RDNA3, and whether the hang in dlShadePso is a timeout or a bad access (there was also a page fault).
+
+## Previous state (0.62.10)
+
+**P64 held pose, not run in game.** Mode 3 of Ctrl+Alt+Numpad 4: SkinVertices (Dump 16) does not overwrite the vertices of an unskinned upright body at the camera, so the copy keeps its third-person pose. Unknown: whether the head returns, whether the same slot survives the view switch.
+
+## Previous state (0.62.9)
+
+**P64 test key, not run in game.** Ctrl+Alt+Numpad 4 in first person: reflections may hit the player's body (Flags bit 15 of the reflection pass); BuildInstances keeps only the rig (mode 1) or the upright third-person body (mode 2, AlphaTest bits 29-30); SkinVertices never collapses the unmoving body in mode 2 (Dump 8). Owner to report: does 2 T-pose, how bad is 1 without a head. Result: 1 = arms and hands only, 2 = T-pose, head missing or warped. Proposed next: in first person don't overwrite the third-person copy's vertices (hold the last third-person pose).
+
+## Previous state (0.62.8)
+
+**Test build.** Owner: the body shadow flicker happens while moving; RT Lamps off and "no lamp shadows" stop it; character-casters modes 1/2 don't. Lead (unproven): the copy trails the drawn body while moving, PixelOnCharacter fails there, and its own copy shadows it. Mode 3 (Ctrl+Alt+Numpad 8) drops character blockers on every pixel. If it stops the flicker, fix the recognition / find the lag; if not, the blocker is not a character. PAUSED: the owner could not reproduce it after installing 0.62.8, so mode 3 is untried; continue when they see it again.
+
+## Previous state (0.62.7)
+
+**Not run in game.** 0.62.6's CPU read of the Lods table failed (Map: "0 read" in the log), so it changed nothing. 0.62.7: skin candidates are 32 B (+ icount, first, vcount from BuildInstances' frame) and SkinVertices resolves the current mesh from Lods (+24 or +4, shape must match). The 23:07 mark showed instance 62883 swinging 680 / 2312 / 15370 verts: expect no "[mark] ... mesh a -> b" lines now; if they still appear, records themselves are being reassigned. Still flickering on 0.62.6; arm shadows on the ground gone on 0.62.6 (owner), reason unknown. 0.62.7 run (23:11): 0 mesh changes, no bad copies, so the swap fix works, but the body still flickers. Waiting for the owner's Ctrl+Alt+Numpad 8 result.
+
+## Previous state (0.62.6, the CPU read never ran)
+
+**Root cause candidate for the character shadow flicker, fixed, not run in game.** The owner's mark (22:58) showed 9 player parts switching mesh number every frame (M <-> M+256), numbers moving between parts (same number, other vertex count). Skin candidates are kRing = 5 frames old; UpdateSkinned now reads Lods (+24 stable detail, else +4) for the current number. It assumes the Lods table is CPU-mappable and current: check the log's "[chars] current mesh numbers" line. If absent, Map failed. Full character shadows are the default again. 0.62.5's first-person rig drop also untested. Owner: first-person arm shadows still flicker on 0.62.5, so that drop was not the fix; the old mesh numbers may explain it too.
+
+## Previous state (0.62.5)
+
+**0.62.5:** third person drops drawn tilted rigs 1.5-6 m from the camera (BuildInstances, AlphaTest bit 31), for first-person arm shadows on the ground (owner: all view angles, gone with F8). That the game marks the rig skinned on some frames is an unproven assumption. Not run in game. 0.62.4 and 0.62.5 both need the owner's test.
+
+## Previous state (0.62.4)
+
+**Flicker fix to test.** Owner on 0.62.3: flicker stops only with "no character shadows on characters", so character blockers past 20 cm cause it. 0.62.4: on character pixels only other parts 4-20 cm away cast (`kCharPartReach`). Why far parts are unstable is not known: the log shows about 8 character-copy mesh changes per frame (`[chars] ... mesh changes`), worth investigating (the CPU reads candidates a few frames late). Not run in game.
+
+## Previous state (0.62.3)
+
+**Chasing the third-person shadow flicker.** Owner: RT Lamps off stops it, lamp test view "no lamp shadows" stops it, sampled lamp shadows off does not. Probes showed character parts (hit group 2) blocking at 0.21-0.45 m, differing between probes. 0.62.3 adds Ctrl+Alt+Numpad 8 (dev): normal / character gap 20 cm / no character shadows on characters. Waiting for the owner's result. Not run in game.
+
+## Previous state (0.62.2)
+
+**0.62.2:** lamp shadows between a character's own parts from 4 cm (`kCharPartGap`, `g_partSelf` in RtReflectDebug.hlsl; was 20 cm for everything, so helmets threw almost none). DlShade only. Pipelines pass pso_test. Not run in game. If NPC faces get blotches, raise `kCharPartGap`. The helmet flicker of recording 222320 stopped by itself (owner).
+
+## Previous state (0.62.1)
+
+**0.62.1:** RT AO is soak GPU channel `kGpuAo`, so it counts in benchmark "RT ms" (CSV column "AO ms"). Not run. Astral Lounge benchmark on 0.62.0 is about level with 0.48.2 (Ultra 34.4 fps, High 40.8). Neon Core on 0.62.1: Medium 42.6 vs 45.6 (bounce 3.0 -> 4.5 ms). **Owner decided (2026-12-22): keep 2 bounce rays on Medium.**
+
+## Previous state (0.62.0)
+
+**0.62.0:** RT Ambient Occlusion On / Off in OSF Settings and Gameplay Options (`kMeAo`; new esm ids 0x01000824/25, pex recompiled). Non-NVIDIA cards now start with GI and RT Lamps **on** (owner; `bNonNvidiaSafeStart` default 0; slow-frame guard still active). Not run in game; AMD speed not measured since 0.53.7.
+
+## Previous state (0.61.4)
+
+**0.61.4:** `NameGuarded` in main.cpp (no `GetFullName` on an object without a vtable) and no place lookup on loading screens. For NOMKAZ's new-game endless load (Dump Diver: AV at Starlight.dll+0x16a192 reading 0x60); inferred, no 0.49.7 symbols, and probably not the cause of the hang. Not run in game.
+
+## Previous state (0.61.3)
+
+**0.61.3:** playback no longer freezes the world (`tfc`, not `tfc 1`), owner's choice.
+
+Owner ran playback on 0.61.0 (console setup, bob): "all looked good"; 24 s track, 0.000 m off; RT-on take 19 fps on Ultra. 0.61.2 installed, not run.
+
+**0.61.2:** playback presses E on the achievements message box (`MessageBoxMenu`, name not confirmed in game).
+
+**0.61.1:** Alt+Page Down during a recording ends it (it was silently ignored).
+
+**0.61.0:** walking bob on track playback (`AddBob`, `kBobUp` 3.5 cm, `kBobSide` 2.2 cm). 0.59.0 playback was run by the owner: finished, 0.000 m off the track. 0.60.0 (console automation) and the bob are not run yet.
+
+## Previous state (0.60.0)
+
+**0.60.0:** track playback types `tfc 1` + `tm` into the console itself and undoes both at the end (SendInput; checks the Console menu is open). Not run in game yet.
+
+## Previous state (0.59.0)
+
+**0.59.0:** camera tracks (`src/CamPath.cpp`): Alt+Page Up records the camera while walking, Alt+Page Down (in `tfc`) replays it with RT off then on. Offsets from the 0.58.0 flight: state +0x70 pos, +0x7C pitch, +0x80 yaw; node +0x80 rotation, +0xB0 position. Probe removed. Not run in game yet: check the log's "off the track" distance and whether FreeWalk (state 13, what `tfc` gives) fights the written height.
+
+## Previous state (0.58.0)
+
+**0.58.0:** camera tracks for the YouTube video (owner asked). Step 1: `PollCameraProbe` in main.cpp logs the camera state index, 0x180 bytes of the state and 0x140 of the camera node while flying (`[campath]`). Next: read the offsets from the owner's run, then record / replay (RT off, then on, timed by the clock, `tfc 1` to freeze the world) and remove the probe. Shot list: `VIDEO SHOT LIST.txt`.
+
+## Previous state (0.57.8)
+
+**0.57.8:** Insane bounce rays 4 -> 2 per pixel (owner). Not run in game. If still too heavy: one cell per 2x2 on Insane, or the other Insane settings.
+
+## Previous state (0.57.7)
+
+**0.57.7:** safety net for the menu hang (Gulskar, 0.53.4): `DlssJustSwitchedOff` is part of `MenuPaused` / `SceneSettling`, so no RT GPU work from the moment the game switches DLSS off until it is back on (3 s at most). Owner run: 18 DLSS switch-offs, no hang.
+
+## Previous state (0.57.6)
+
+**0.57.6:** Medium bounce light 1 -> 2 rays (`kGiRays`), after 0.57.5's smoothing was not enough. Owner: "better. good for now". Cost not measured: benchmark it before release. If still splotchy, the other Medium/High differences are hit shadows and lamp shadow count (2 vs 4).
+
+## Previous state (0.57.5)
+
+**0.57.5:** owner: 0.57.4 removed the dots behind people; Low and Medium still splotchy, High+ fine. 1-ray levels now get history 32 and a 1.5x wider, 28-tap filter. Not seen in game. If still splotchy: 2 rays on Medium (measure cost).
+
+## Previous state (0.57.4)
+
+**0.57.4:** firefly cap in `GiTemporal` and character cells also by G-buffer type, for the dots on and behind walking people (only Bounce Lighting off removed them; 0.53.4 had them too). Not seen in game. If dots remain: ReSTIR (`fGIRestirMaxBright` 16, helped a little when off) and the reuse radius are next.
+
+## Previous state (0.57.3)
+
+**0.57.3:** AO default strength 1.6 (owner). **Open:** bounce light splotchy / ghosting / sparkling (owner, 0.57.2); AO off does not remove it.
+
+## Previous state (0.57.2)
+
+**0.57.2:** AO also on clothes (type 4) and hair (type 8); skin (1, 3) and eyes stay out (`AoSkip`: type 4 with baked AO < 0.1 or skin within 3 cm on screen). The eye test is not checked in game. Type 1 may be hair (RT_FINDINGS "Skin and eyes"); it is left out to be safe.
+
+## Previous state (0.57.1)
+
+**0.57.1:** AO default strength 1.3 (owner tested 0.57.0: "looks good", a little stronger). 0.57.0 run log: AO 0.77-0.84 ms GPU at 3440x1440, 10-16% of rays hit, no [W]/[E] lines. Not yet seen at 1.3.
+
+## Previous state (0.57.0)
+
+**0.57.0: ray-traced ambient occlusion (P60), on by default.** `RecordAo` (Reflections.cpp) runs after GI and RT lamps and multiplies RT0: `AoTrace` / `AoTemporal` / `AoApply` in RtReflectDebug.hlsl, same root signature and constants as GI, timer channel 12, `[AO]` log line every 10 s. Alt+Numpad / * - +. All pipelines pass `tools/pso_test` (build it with `xmake -P .`, plain `xmake` there builds the parent project). Built and installed, **not run in game**. Next: owner looks at it; tune radius / strength; benchmark cost. Watch for LOD rings (same self-hit skips as GiTrace).
+
+Also from the 0.56.0 run log: the light cache answered only 1-2% of lookups by 22:09:10 in a busy spot.
+
+## Previous state (0.56.0, removed)
+
+**0.56.0: four bounce light test switches for missing dark spots, all off** (Alt+Numpad / * - +, `bGITightReuse`, `bGITightBlur`, `bGILessFill`, `bGIHitShadows`; GI pass Flags bits 10, 11, 12, 18; benchmark steps "TEST: ..."). Built and installed, not run in game. The owner's installed ini was left alone (missing keys = off). Next: owner A/Bs them; keep what helps, then consider short-range contact AO (P60). Research: the game's Composite applies min(baked AO, sampled AO x k + 0.1) to indirect diffuse, ours included.
+
+## Previous state (0.55.2)
+
+**0.55.2 (test): no plugin GPU work in full-screen menus, pause menu included** (`PollMenuPause` each frame; `rt::MenuPaused` gates the BLAS/TLAS build and the lamp copy). For the Nexus menu crash (therealfluffybutt). Owner tested: working, 25 menu openings, no crash.
+
+## Previous state (0.55.1)
+
+**0.55.1: little reflection history on characters** (`ReflCharacterCell` in ReflTemporal; mark = top bit of the history normal, read by TraceGlossy). Not run in game. TraceGlossy was edited: watch for GPU hangs (see 0.37.32).
+
+## Previous state (0.55.0)
+
+**0.55.0: bounce light on characters (P61)** (GiTrace: 8 fixed rays on hit group 2 cells; GiResolve keeps the game's value on type 4 only; Flags bit 14, `bGICharacters`). Not run in game. Risks: facets or patches from only 8 directions, self-shadow from the morph-less copy, GPU cost close up.
+
+## Previous state (0.54.0)
+
+**0.54.0: skin shading in RT Lamps** (type 3: F0 0.028, two highlights from albedo alpha; DlShade, Flags bit 10 = off, `bRTLampSkin`). Not run in game. Check with a probe on a cheek: `skin shading there: used`, and an alpha that is not 0 or 255.
+
+## Previous state (0.53.11)
+
+**0.53.11: slow-frame guard holds at start-up, main menu, loading and full-screen menus** (`g_guardHold`, set in `PollLoadReset`). Not run in game. Check: no `[slow frames]` line on a normal start.
+
+## Previous state (0.53.10)
+
+**0.53.10: character lamp diffuse goes to RT1** (DlShade, types 1/3/4/8), so Composite's AO term no longer darkens it. Installed, not run in game. Compare faces and eyes with RT Lamps on/off. If skin still looks wrong, the next step is to read the game's skin path in TiledDeferredLight (PSO 11809): RT lamps use plain Lambert + GGX with no subsurface.
+
+## Previous state (0.53.9)
+
+**0.53.9: black eyes fixed in `GiResolve`** (RtReflectDebug.hlsl): G-buffer types 1/3/4/8 keep the game's indirect value. Eye pixels have baked AO near zero, and resolve multiplied by it. Not run in game. Check: eyes and faces match Bounce Lighting off; nothing else lost bounce light (leaves are type 2, not excluded). RT Lamps still dims eye whites and reddens skin a little (open issue).
+
+## Previous state (0.53.8)
+
+**0.53.8: third-person lamp shadows on characters** (AleGR93). `kCharOwnLightGap` / `kCharCamLampDist` are off when the camera is third person or photo mode (DL pass `Flags` bit 9, set from `PlayerCamera` in `PollLoadReset`). Owner confirmed the shadow shows (2026-12-21); robot shooting not reported. Check: `[camera]` log lines follow the view; close lamps shadow the character; no huge flickering shadow when shooting a robot in third person. Characters still get no RT bounce light (P61).
+
+## Previous state (0.53.7)
+
+**0.53.7: GI trace calls `ShadeHit` once** (RtReflectDebug.hlsl `GiTrace`: job loop; `GiBounceTrace`, `GiCacheLearnTrace` only trace now). RDNA3 scratch 15648 -> 4240 bytes a thread, 804 -> 150 KB (Radeon GPU Analyzer, gfx1101). Built and installed, not run in game. Check: bounce light unchanged on NVIDIA (including Insane, screens, signs), bounce ms, `[gicache]` figures; then a tester run on AMD. Lamps (~4.5x slow on AMD, little scratch) are still unexplained. **Keep GiTrace at one ShadeHit call.**
+
+## Previous state (0.53.6)
+
+**0.53.6: slow-frame guard** (main.cpp, thread next to the GPU crash watchdog, `bSlowFrameGuard`): under 4 fps for 8 s switches GI off, then RT Lamps; skipped while loading, game not in front, benchmark running (`g_quietMessages`), master off. Not tested in game. AMD: GI is ~12x a 5080 per pixel (not 100x); measured with Radeon GPU Analyzer: the GI trace shader needs 15.6 KB scratch per thread from ShadeHit inlined x6 (1.9 KB with one call). Next: rework GiTrace to one ShadeHit call; see "AMD SLOW PATH" in OPEN ISSUES.
+
+## Previous state (0.53.5)
+
+**0.53.5: AMD safe start** (main.cpp, frame 30 hook, `bNonNvidiaSafeStart`): non-NVIDIA cards start with GI and RT Lamps off. Reason and numbers: OPEN ISSUES "FIRST AMD LOGS" (Boscorodac). Still to do: find the slow GI/lamp path on RDNA3, a slow-frame watchdog. The menu still shows GI/Lamps On (its first read does nothing), the key or Off then On turns them on.
+
+## Previous state (0.53.4)
 
 **0.53.4: default quality Medium (2)** in: OSF schema (`quality` default "medium"), `tools/make_options_esm.py` (QUALITY_DEFAULT, ESM regenerated), main.cpp (`g_iniReflQuality`/`g_iniShadowQuality` and the ini read defaults), SettingsPage.h, `dist/Starlight.ini`, `dist/Starlight.release.ini`, README and the Nexus description files. The Tester zip now also starts at Medium (`setv` in make_tester.py). 0.53.3 (cache cell life) is still waiting for a run.
 

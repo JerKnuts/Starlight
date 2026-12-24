@@ -11,8 +11,8 @@ namespace rt::osf
     namespace
     {
         constexpr const char* kMod = "starlight";
-        constexpr const char* kEffectKey[7] = { "reflections", "bounceLight", "rtLamps", "sunShadows", "glassReflections",
-            "rayReconstruction", "waterReflections" };
+        constexpr const char* kEffectKey[8] = { "reflections", "bounceLight", "rtLamps", "sunShadows", "glassReflections",
+            "rayReconstruction", "waterReflections", "ambientOcclusion" };
 
         OSFSettings::API::Client g_client;
         std::mutex g_lock;
@@ -33,7 +33,7 @@ namespace rt::osf
                 REX::WARN("Starlight: OSF Settings: cannot read 'rayTracing' (status {})", static_cast<std::uint32_t>(status));
                 return;
             }
-            for (int e = 0; e < 7; ++e) {
+            for (int e = 0; e < 8; ++e) {
                 if (const auto status = g_client.GetBool(kMod, kEffectKey[e], &v.effect[e]); status != Status::Ok) {
                     REX::WARN("Starlight: OSF Settings: cannot read '{}' (status {})", kEffectKey[e], static_cast<std::uint32_t>(status));
                 }

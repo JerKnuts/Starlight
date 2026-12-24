@@ -1,4 +1,4 @@
-﻿# Starlight - Starfield Ray Tracing 0.53.4
+﻿# Starlight - Starfield Ray Tracing 0.64.2
 
 _Called "Starfield RT" (StarfieldRT.dll, GitHub repository StarfieldRT) before 0.5.264._
 
@@ -15,11 +15,12 @@ An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global ill
 | Thin glass | RT reflections on windows and other see-through surfaces, with a smoke filter | Numpad 4 (Ctrl = debug colours) |
 | RT lamps | Every lamp is lit by rays and every lamp the game shadows casts ray-traced soft shadows (0.6.0: the strongest few with a full shadow ray, the rest sampled and reused across frames and neighbours). The game's fill lamps (placed lamps it never shadows) are lit and shadowed by rays too (`iGameFillLamps`) | Numpad 2 compares with the game's lamps; Ctrl+Alt+Numpad 2 compares old and new lamp shadows |
 | GI | One-bounce diffuse GI, with material emission and last frame's lighting at hits | Numpad 1 (Ctrl+Numpad 5 = debug view) |
+| Ambient occlusion | Short rays darken bounce light and RT lamp light in creases, under objects and in corners (`bRTAO`, `fRTAOStrength`, `fRTAORadius`). On clothes and hair, not skin, faces or eyes; not on sunlight | Numpad / or the menu: RT Ambient Occlusion (development copy also Alt+Numpad * = view) |
 | Steam and fog | Lamp light in the game's steam, dust and fog is blocked by what is really in the way (up to 60-80 m) | Follows RT lamps |
 | Screens and signs | Video screens and glowing signs light their surroundings with shadows (High and up; `fScreenLightStrength`), learned as they come into view | Ctrl+Alt+Numpad 7 |
 | DLSS Ray Reconstruction | NVIDIA's AI denoiser runs in place of DLSS-SR whenever DLSS is on. Works with Frame Generation | Numpad 5 (or Ctrl+Numpad 0) |
 
-- **Release keys (0.46.7, owner):** the release zip has only **F8**, **Alt+F11** (benchmark), **Numpad 0-9** (the menu's settings: 0 Reflections, 1 Bounce Lighting, 2 RT Lamps, 3 Sun Shadows, 4 Glass Reflections, 5 Ray Reconstruction, 6 Water Reflections, 7 Glass Refraction on / off; 8 steps Reflection Amount through levels 1-5; 9 steps Ray Tracing Quality Low to Insane) and **Numpad .** (probe). Every Ctrl / Alt combination works only with `Starlight.dev` (development copies keep them). The plain Numpad keys are the same in every copy. NumLock must be on.
+- **Release keys (0.46.7, owner):** the release zip has only **F8**, **Alt+F11** (benchmark), **Numpad 0-9** (the menu's settings: 0 Reflections, 1 Bounce Lighting, 2 RT Lamps, 3 Sun Shadows, 4 Glass Reflections, 5 Ray Reconstruction, 6 Water Reflections, 7 Glass Refraction on / off; **Numpad /** RT Ambient Occlusion; 8 steps Reflection Amount through levels 1-5; 9 steps Ray Tracing Quality Low to Insane) and **Numpad .** (probe). Every Ctrl / Alt combination works only with `Starlight.dev` (development copies keep them). The plain Numpad keys are the same in every copy. NumLock must be on.
 - **F8** switches every RT effect off and back on, to compare with the game.
 - **Alt+F11** runs the benchmark (0.44.7; Alt added in 0.46.7): hands off, about 4.5 minutes (under 5), it steps through every setting and writes the frame rates to `SFSE\Logs\Starlight Logs\Bench <date time>`. Stand still with the view you want measured; press Alt+F11 again to cancel. `iBenchmarkKey=0` turns the key off.
 - Every hotkey shows a short message on screen. The key map is at the top of `Starlight.ini` (the release ini lists only the release keys).

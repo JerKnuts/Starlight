@@ -9,6 +9,7 @@
 #include <cstdio>
 #include "../../src/generated/RtReflectDebugCS.h"
 #include "../../src/generated/RtReflectResolveCS.h"
+#include "../../src/generated/RtReflectTraceCS.h"
 #include "../../src/generated/RtGlassCS.h"
 #include "../../src/generated/RtGlassScoreCS.h"
 #include "../../src/generated/RtGlassCompositeCS.h"
@@ -22,8 +23,12 @@
 #include "../../src/generated/RtReflTemporalCS.h"
 #include "../../src/generated/RtDlCullCS.h"
 #include "../../src/generated/RtDlShadeCS.h"
+#include "../../src/generated/RtDlShade4CS.h"
 #include "../../src/generated/RtLightCopyCS.h"
 #include "../../src/generated/RtRrGuidesCS.h"
+#include "../../src/generated/RtAoTraceCS.h"
+#include "../../src/generated/RtAoTemporalCS.h"
+#include "../../src/generated/RtAoApplyCS.h"
 using Microsoft::WRL::ComPtr;
 
 int main()
@@ -66,9 +71,10 @@ int main()
     }
     struct S { const char* name; const void* code; size_t size; };
 #define E(n) { #n, n, sizeof(n) }
-    const S shaders[] = { E(g_RtReflectDebugCS), E(g_RtReflectResolveCS), E(g_RtGlassCS), E(g_RtGlassScoreCS), E(g_RtGlassCompositeCS),
+    const S shaders[] = { E(g_RtReflectDebugCS), E(g_RtReflectTraceCS), E(g_RtReflectResolveCS), E(g_RtGlassCS), E(g_RtGlassScoreCS), E(g_RtGlassCompositeCS),
         E(g_RtGiTraceCS), E(g_RtGiTemporalCS), E(g_RtEmitterUpdateCS), E(g_RtGiRestirTCS), E(g_RtGiRestirSCS), E(g_RtGiResolveCS),
-        E(g_RtGiCaptureCS), E(g_RtReflTemporalCS), E(g_RtDlCullCS), E(g_RtDlShadeCS), E(g_RtLightCopyCS), E(g_RtRrGuidesCS) };
+        E(g_RtGiCaptureCS), E(g_RtReflTemporalCS), E(g_RtDlCullCS), E(g_RtDlShadeCS), E(g_RtDlShade4CS), E(g_RtLightCopyCS), E(g_RtRrGuidesCS),
+        E(g_RtAoTraceCS), E(g_RtAoTemporalCS), E(g_RtAoApplyCS) };
     int failed = 0;
     for (const auto& s : shaders) {
         std::printf("%-22s ", s.name); std::fflush(stdout);

@@ -1,6 +1,6 @@
 # Builds build/release/Starlight Ray Tracing.zip (version inside README.txt and the DLL): the file for the Nexus page (0.46.6, owner: "the Nexus zip we would release right now").
 # Like the tester zip (tools/make_tester.py) but for everyone: the SHORT ini (dist/Starlight.release.ini) with its normal hotkeys (F8 master switch, Alt+F11 benchmark,
-# Numpad 0-9 = the menu's settings, Numpad . probe), Ultra, soak monitor on without pictures, profiler on (the benchmark's GPU times need it), overlay off.
+# Numpad 0-9 and / = the menu's settings, Numpad . probe), Ultra, soak monitor on without pictures, profiler on (the benchmark's GPU times need it), overlay off.
 # No Streamline/DLSS files (the page tells players where to get them), no Starlight.dev.
 # Run after a build: py -3 tools/make_release.py
 import os, re, shutil, zipfile
@@ -89,6 +89,7 @@ USE
     Numpad 7   Glass Refraction on / off
     Numpad 8   Reflection Amount: next level (1 to 5, then back to 1)
     Numpad 9   Ray Tracing Quality: next level (Low to Insane, then back to Low)
+    Numpad /   RT Ambient Occlusion on / off
     Numpad .   probe: writes what is under the crosshair to the log (aim at a problem and press it before you report it)
 - Settings: OSF Settings (F10) if you have it, otherwise Settings > Gameplay Options > Starlight - Ray Tracing.
 - Advanced settings are in Starlight.ini (Data\\SFSE\\Plugins), each explained in the file.

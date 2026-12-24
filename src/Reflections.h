@@ -50,7 +50,7 @@ namespace rt
         int   localShadowRays = 4;      // 0.2.58: shadow rays per hit (first lights that contribute)
         bool  rtLampSampling = true;    // 0.5.286: [RT] bRTLampSampling: one sampled shadow ray for the other lamps (0.6.0)
         bool  rtLampReuse = true;       // 0.5.287: [RT] bRTLampReuse: that pick carries over to the next frame (temporal reuse)
-        float fireFlicker = 1.0f;       // 0.6.60: [RT] fFireFlicker: how much firelight flickers (0 = steady, as the game)
+        float fireFlicker = 0.0f;       // 0.62.13: off (owner; amber lights flickered too). 0.6.60: [RT] fFireFlicker: how much firelight flickers (0 = steady, as the game)
         float fireBrightness = 1.6f;    // 0.6.61: [RT] fFireBrightness: firelight brightness against the game's (1 = the same)
         bool  rtLampSpatial = true;     // 0.5.289: [RT] bRTLampSpatialReuse: and from neighbouring pixels (spatial reuse)
         bool  rtAllLampShadows = true;  // 0.6.74: [RT] bRTAllLampShadows: the game's unshadowed (fill) lamps get shadows too
@@ -66,6 +66,7 @@ namespace rt
         int   giRays = 1;               // 0.4.8: rays per trace cell (Ultra: 2)
         float screenGlowBoost = 2.0f;   // 0.5.144: GI light from self-lit surfaces (screens, signs) x this ([RT] fScreenGlowBoost)
         bool  giLightCache = true;      // 0.6.3: [RT] bGILightCache: GI hits read a world-space cache of GI light (multi-bounce)
+        bool  rtLampSkin = true;        // 0.54.0: [RT] bRTLampSkin: skin in RT lamps as the game lights it (two highlights, 0.028)
         bool  terminatorFix = true;     // 0.6.5: [RT] bRTShadowTerminatorFix: lamp shadows skip the object's own facets where light grazes a curved surface
         bool  reflLightCache = true;    // 0.6.5: [RT] bReflectionLightCache: off-screen reflection hits read the GI light cache too
         float giRestirHistory = 16.0f;  // 0.6.14: [RT] iGIRestirHistoryFrames: frames blended while ReSTIR GI is on (faster to react)
@@ -77,6 +78,12 @@ namespace rt
         bool  screenLightFast = true;   // 0.25.4: [RT] bScreenLightFastShadows: fewer shadow rays where a screen or sign adds little
         bool  screenLights = true;      // 0.6.11: [RT] bScreenLights: screens and glowing signs light their surroundings (RT lamp pass, shadowed)
         float screenLightRange = 60.0f; // 0.6.85: how far from the camera a screen or sign can be and still light things (quality level: Ultra 200 m)
+        bool  giCharacters = true;      // 0.55.0: [RT] bGICharacters: bounce light on characters
+        bool  rtao = true;              // 0.57.0: [RT] bRTAO: ray-traced ambient occlusion on bounce light and RT lamp light
+        float aoRadius = 1.0f;          // [RT] fRTAORadius: how far a surface looks for things that shade it, metres
+        float aoStrength = 1.6f;        // [RT] fRTAOStrength: 1 = as traced, up to 2
+        int   aoRays = 2;               // [RT] iRTAORays per cell and frame (1..8)
+        int   aoTraceScale = 2;         // [RT] iRTAOTraceScale: 1 = a cell per pixel, 2 = one per 2x2
         bool  giSkyLight = true;        // 0.6.1: [RT] bGISkyLight: escaping GI rays take the sky in their direction (learned from screen)
         float giScreenLight = 1.0f;     // 0.3.3: light taken from last frame's image at GI hits (0 = off, 1 = physical)
         bool  reflTemporal = true;      // 0.3.4: temporal accumulation of RT reflections
@@ -166,6 +173,13 @@ namespace rt
     const char* RecordDirectLights(ID3D12Device* device, ID3D12GraphicsCommandList* list, const ReflectionInputs& in,
         ID3D12Resource* rt0, ID3D12Resource* rt1);
     int DirectLightsMode();
+    // 0.57.0: ray-traced ambient occlusion, after GI and RT lamps: darkens RT0 near other geometry. Live test controls.
+    const char* RecordAo(ID3D12Device* device, ID3D12GraphicsCommandList* list, const ReflectionInputs& in, ID3D12Resource* rt0);
+    bool  ToggleAo();          // returns: now on
+    bool  ToggleAoView();      // the occlusion alone on grey; returns: now shown
+    float CycleAoStrength();   // 0.5, 1, 1.3, 1.6, 2; returns the new strength
+    float CycleAoRadius();     // 0.5, 1, 2 m; returns the new radius
+    void  SetAoMenuOff(bool off);  // 0.62.0: the menu's RT Ambient Occlusion switch (and its benchmark step)
     // 0.5.7: RR raw mode (reflections and GI unfiltered while DLSS Ray Reconstruction runs). Toggle returns the new state.
     void SetRrRaw(int mode);  // 0.5.149: 0 filters, 1 raw, 2 mixed
     // 0.5.13: Ctrl+Numpad 4: the untagged-window fallback of the thin-glass pass on/off. Returns the new state.
@@ -243,6 +257,12 @@ namespace rt
     bool ToggleGiRestir();  // 0.6.13: debug: ReSTIR GI on/off (Ctrl+Numpad 1)
     bool ToggleCacheOffscreen();  // 0.6.8: debug: the light cache learning off screen on/off (Ctrl+Alt+Numpad 5)
     bool ToggleLampSampling();  // 0.5.286: debug: sampled shadow ray for the other lamps on/off (Ctrl+Alt+Numpad 2)
+    int CycleCharCasters();  // 0.62.3: dev test: 0 normal, 1 other parts 4-20 cm only, 2 no character shadows on characters, 3 on anything
+    int PlayerReflectTest();  // 0.62.9: dev test in first person: 0 off, 1 the first-person body in reflections, 2 the third-person one
+    int PlayerReflectRaw();  // 0.62.10: the mode, in any view (3 = third-person body with its last pose held)
+    int CyclePlayerReflectTest();
+    bool ThirdPersonView();  // 0.62.5: for the TLAS build (the hidden first-person rig)
+    void SetThirdPersonView(bool third);  // 0.53.8: third person or photo mode (lamp shadow rules on characters)
     int CycleLampTestView();  // 0.29.0: lamp test views 0 normal, 1 no shadows, 2 no light, 3 overloaded tiles red (Ctrl+Numpad 6)
     bool ToggleAllLampShadows();  // 0.6.74: shadows for every lamp, the game's fill lamps too (Ctrl+Numpad 2)
     bool ToggleSkipFlashlight();  // 0.5.254: debug: leave the flashlight out of the RT lamps (Alt+Numpad 2)  // 0.5.206: overlay (0 = off)

@@ -1,6 +1,6 @@
 set_xmakever("3.0.0")
 set_project("Starlight")
-set_version("0.53.4")
+set_version("0.64.2")
 set_arch("x64")
 set_languages("c++23")
 add_rules("mode.release")

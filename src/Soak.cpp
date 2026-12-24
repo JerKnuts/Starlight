@@ -91,7 +91,7 @@ namespace rt::soak
         // ---- GPU and CPU time ----
         double g_gpuSum[kGpuChannels]{};
         std::uint32_t g_gpuN[kGpuChannels]{};
-        const char* const kGpuNames[kGpuChannels] = { "blas", "tlas", "sun", "soft", "refl", "gi", "lamps", "glass", "capture", "guides" };
+        const char* const kGpuNames[kGpuChannels] = { "blas", "tlas", "sun", "soft", "refl", "gi", "lamps", "glass", "capture", "guides", "ao" };
         double g_cpuSum[kCpuSections]{};
         double g_cpuFrameMax = 0;
         const char* const kCpuNames[kCpuSections] = { "scene", "skin", "tlas", "sun", "refl", "gi", "lamps", "glass", "soak" };

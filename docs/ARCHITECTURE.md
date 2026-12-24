@@ -23,7 +23,7 @@ Starfield ships leftover ray-tracing code, but the parts that build acceleration
 | After the game's pass | Plugin work | Code |
 |---|---|---|
 | `TiledDeferredContactShadowsBlurY` | Copy and skin geometry, build BLASes (budgeted per frame) and the TLAS, then trace sun shadows into the contact-shadow mask | `Blas.cpp` `BlasFrameUpdate`, `RtShadows.cpp` `RecordSunShadows` |
-| `GatherIndirect` (Indirect#0) | Reflections over its specular target, GI over its diffuse target, RT lamps, and the DLSS-RR guide images | `Reflections.cpp` `RecordReflectionDebug`, `RecordGi`, `RecordDirectLights`, `RecordRrGuides` |
+| `GatherIndirect` (Indirect#0) | Reflections over its specular target, GI over its diffuse target, RT lamps, RT ambient occlusion over RT0 (0.57.0), and the DLSS-RR guide images | `Reflections.cpp` `RecordReflectionDebug`, `RecordGi`, `RecordDirectLights`, `RecordAo`, `RecordRrGuides` |
 | `CompositeMomentBasedOIT` | Thin-glass reflections on top of the composited transparency, plus the GI screen capture for next frame | `Reflections.cpp` `RecordGlassReflections`, `RecordGiCapture` |
 | `DeferredComposite` | Frame tick: hotkeys, profiler, Gameplay Options polling | `main.cpp` |
 
@@ -34,7 +34,7 @@ Other hooks:
 - **The game's reflection-probe cube array** is replaced by a black cube in every descriptor heap (`SetCubemapBlanking`), so only RT reflections remain. Two hooked passes keep the real probes (`PassScope` in `main.cpp`): GatherIndirect, whose ambient light uses them (0.5.131), and Water, whose surface reflections come from them (0.5.228). Since 0.5.233 every descriptor table a `Water*` pass binds is protected (`ProtectWaterTable`): its slots are never blanked, the glass cubemap swap (`HideGlassProbe`, which writes in place at table +7) skips it, and a cube we already blackened there is restored. Since 0.5.235 the glass swap also pauses while the Water pass has bound tables in the last 120 frames (water on screen).
 - **Star map** (0.37.4, 0.37.6): while GalaxyStarMapMenu is open ray tracing counts as settling (`SetStarMapOpen`), so the RT passes pause as in a loading screen, and no glass cube is swapped, registered or blanked and no thick-glass draw is skipped (the map draws the sun with a cube texture through the transparency pass).
 
-The plugin records into the game's own command lists and restores the compute state afterwards (`RestoreComputeState`). While a load is in progress, and for a short settle time after it, no RT pass runs (`SceneSettling`, `RtFadeIn`). Every save-load GPU hang so far happened in that window.
+The plugin records into the game's own command lists and restores the compute state afterwards (`RestoreComputeState`). While a load is in progress, and for a short settle time after it, no RT pass runs (`SceneSettling`, `RtFadeIn`). Every save-load GPU hang so far happened in that window. Since 0.62.14, without fast return, the wait ends when the scene is ready and `ReturnStageOpen` then starts the effects 6 frames apart, lamps and the fade last. Since 0.64.0 (`bRtNearFirst`) passes 3 and 4 of BuildInstances.hlsl measure each mesh's distance after a load, `NearStep` sorts the build queue, and only meshes within 40 m hold ray tracing back.
 
 ## The RT scene (`Blas.cpp`, `shaders/BuildInstances.hlsl`)
 
@@ -88,7 +88,7 @@ All shaders are compute shaders, compiled by `tools/build_shaders.ps1` into `src
 | `Glass` refraction | off by default (`iGlassRefraction`, 0.6.150): `Glass` stores a scene copy and a per-pixel shift after its ring, `GlassComposite` applies it |
 | Sun cascades under cover | 0.24.13: `ShadowMapInstance` draws normally in interior cells (since 0.37.10 under a roof only with `bIndoorGameSunMaps=2`: `CoverCheck`, a one-thread pass in the lamp pass after fade-in; `PollLoadReset` decides), so see-through passes are shadowed |
 | Glass/solid memory | `GlassScoreUpdate` records per object, per material and (0.6.152) per shape = material + mesh; `BuildInstances` picks the new copy's ray mask from it (shape first) |
-| `RtReflectDebug.hlsl` | reflections (`main`, `Resolve`, `ReflTemporal`), GI (`GiTrace` (0.6.142: Flags bits 22..23 = extra real bounces for off-screen hits, `GiBouncePath`) (0.6.1: + a sky map learned from the sky on screen, for escaping rays), `GiTemporal`, `GiResolve`, `GiCapture`), RT lamps (`DlCull`, `DlShade`, `LightCopy`), thin glass and, since 0.5.236, water reflections (`Glass`, `GlassScoreUpdate`, `GlassComposite`), RR guides (`RrGuides`) |
+| `RtReflectDebug.hlsl` | reflections (`main`, `Resolve`, `ReflTemporal`), GI (`GiTrace` (0.6.142: Flags bits 22..23 = extra real bounces for off-screen hits, `GiBouncePath`) (0.6.1: + a sky map learned from the sky on screen, for escaping rays), `GiTemporal`, `GiResolve`, `GiCapture`), ambient occlusion (`AoTrace`, `AoTemporal`, `AoApply`; its own buffers, GI's constants), RT lamps (`DlCull`, `DlShade`, `LightCopy`), thin glass and, since 0.5.236, water reflections (`Glass`, `GlassScoreUpdate`, `GlassComposite`), RR guides (`RrGuides`) |
 | Size settle | since 0.37.14 a rigid object over 8 m half-size and 1.5x its slot's last accepted size is left out until the size holds 12 frames (half-rewritten records) |
 | Oversized tree parts | since 0.37.12 family 3 and leaf materials 313 / 314 with a bound over 200 m across are left out (garbage sizes) |
 | Water: floating objects | since 0.6.83 a water hit is dropped when a solid ray (mask 0x01, alpha-aware) hits anything in the last 0.5 m before it |
@@ -121,7 +121,7 @@ Since 0.5.267, the flashlight's alpha-tested shadow ray skips hits on the receiv
 
 - `Starlight.ini` holds every setting, documented inline. `ApplyQuality` maps the Low to Ultra levels onto the individual settings.
 - 0.6.125: with OSF Settings installed, `SettingsPage.cpp` subscribes to mod id `starlight` at SFSE `kPostLoad` and keeps a copy of the values; `PollGameOptions` uses them instead of the globals below.
-- `Starlight.esm` (built by `tools/make_options_esm.py`) adds Gameplay Options entries backed by globals. The `SFRT_OptionsQuest` script (`papyrus/`) keeps them in sync, and the plugin polls the globals every 30 frames. 0.6.42: besides Ray Tracing On/Off and Quality there is one On/Off global per effect; `SetMenuEffect` applies a change, `ApplyMenuEffectOffs` re-applies the Off ones after a quality change or the F8 restore.
+- `Starlight.esm` (built by `tools/make_options_esm.py`) adds Gameplay Options entries backed by globals. The `SFRT_OptionsQuest` script (`papyrus/`) keeps them in sync, and the plugin polls the globals every 30 frames. 0.6.42: besides Ray Tracing On/Off and Quality there is one On/Off global per effect (0.62.0: ambient occlusion too); `SetMenuEffect` applies a change, `ApplyMenuEffectOffs` re-applies the Off ones after a quality change or the F8 restore.
 
 ## Diagnostics
 

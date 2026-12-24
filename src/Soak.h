@@ -82,7 +82,7 @@ namespace rt::soak
 
     enum GpuChannel : std::uint32_t
     {
-        kGpuBlas = 0, kGpuTlas, kGpuSun, kGpuSoft, kGpuReflections, kGpuGi, kGpuLamps, kGpuGlass, kGpuCapture, kGpuGuides, kGpuChannels
+        kGpuBlas = 0, kGpuTlas, kGpuSun, kGpuSoft, kGpuReflections, kGpuGi, kGpuLamps, kGpuGlass, kGpuCapture, kGpuGuides, kGpuAo, kGpuChannels
     };
     void GpuMs(GpuChannel ch, double ms);
     void GpuSlow(const char* pass, double ms, double usual);  // 0.25.8: one GPU timing far above its usual

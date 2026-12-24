@@ -423,6 +423,18 @@ The main view's tiled lighting CS (PSO 11798 / 11809, NumThreads 32×1×1) reads
 
 The plugin (0.2.58) catches table 4 in SetComputeRootDescriptorTable by its 40 KB CBV, requires a render-resolution UAV texture in the same table (so the cubemap-probe lighting views are ignored), and passes the light CBV and the range buffer to the reflection passes.
 
+## Skin and eyes in the game's lamp shader (2026-12-21, TiledDeferredLight#508 DXIL from Shaders.ba2)
+
+The shader branches on G-buffer type (t8 & 15). Registers: t5 albedo, t6 normal, t7 material, t8 type, t9 4th G-buffer, t10 AO. Read from the disassembly, not checked in game.
+
+**Type 3 (skin):**
+- Two specular lobes: albedo.a x 255 packs two 4-bit scales (each x 2/15) applied to the roughness. D = lerp(D_high, D_low, 0.65). Visibility and Fresnel use the base roughness.
+- F0 = lerp(0.028, albedo, metal), against 0.04 for other types.
+- Diffuse colour = pow(albedo, 1 + k x (1 - min(AO, t10-derived term))), k = cbuffer b0 space0 row 0 .y (value not read).
+- Light through: (0.667, 0.0133, 0.0033) x 4th G-buffer .w x 6 x (1 - sqrt(shadow)) x saturate(0.3 - N.L), times albedo, light colour and 1/pi. Only where the pixel is partly shadowed.
+
+**Type 4 (eyes):** a second normal from the 4th G-buffer .xy, .z drives a limbal darkening term, its own diffuse and specular. **Types 1 and 8** share a branch (likely hair, not skin as some older comments say).
+
 ## Effects vs glass in the TLAS (2026-11-20, 0.2.62 F8 glass dumps in Neon)
 
 - A smoke sheet in the Neon walkway (drawn in the OIT pass): **LOD dword 0 = family 0, material 0**. Standard material entry 0 is blank (all zeros except +160 = −1.0f and +168 = half2(1, 1)), so flags +108 = 0, and the 0.2.44 rule (bit 0 clear = see-through) tagged it as glass. From 0.2.64, LOD dword 0 → instance mask 0x04 (effects), which reflection and glass rays skip.

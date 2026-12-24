@@ -205,6 +205,38 @@ bool NoRoll(float4 q) { return abs(q.y * q.w - q.x * q.z) < 0.05f; }
 void main(uint3 tid : SV_DispatchThreadID)
 {
     const uint id = tid.x;
+    // 0.64.0: near-first mesh building after a load. u0 is here a uint per mesh: the distance (float bits) from the camera
+    // to the nearest rigid record that uses the mesh. Pass 3 clears it, pass 4 fills it. No other binding is touched.
+    if (Pass == 3)
+    {
+        if (id < MeshCount)
+            Out.Store(id * 4u, 0xFFFFFFFFu);
+        return;
+    }
+    if (Pass == 4)
+    {
+        if (id >= InstanceRecords || id * 4u >= LodRecords || (Instances.Load(id * 96 + 4) >> 24) != 0u)
+            return;
+        const float3 p = asfloat(Instances.Load3(id * 96 + 32));
+        if (!all(isfinite(p)))
+            return;
+        const uint lb = id * 80;
+        const bool entry1 = (Lods.Load(lb) & 0x1Fu) == 3u || (AlphaTest & 4u) != 0u;  // the mesh the scene will trace
+        const uint mesh = Lods.Load(lb + (entry1 ? 24u : 4u));
+        if (mesh >= MeshCount)
+            return;
+        float radius = 0.0f;
+        if ((AlphaTest & 0x2000u) != 0u)
+        {
+            const float r = asfloat(GameBounds.Load(id * 32 + 28));
+            if (isfinite(r))
+                radius = clamp(r, 0.0f, 200.0f);
+        }
+        const float d = max(length(p - PerSceneRows[0].xyz) - radius, 0.0f);
+        if (isfinite(d))
+            Out.InterlockedMin(mesh * 4u, asuint(d));
+        return;
+    }
     if (Pass == 0)
     {
         if ((AlphaTest & 8u) != 0u && id < 2u * kHashSlots)  // 0.5.201: diagnostics only (audit M3)
@@ -411,7 +443,13 @@ void main(uint3 tid : SV_DispatchThreadID)
                     // dark blobs on empty floors. The ray shaders' RecordMesh already uses entry 1 then.
                     const uint skinMesh = (AlphaTest & 4u) != 0u ? Lods.Load(id * 80 + 24) : mesh;
                     if (c < kSkinCandidates && skinMesh < MeshCount)
-                        SkinCands.Store4(16 + c * 16, uint4(id, skinMesh, asuint(rank), asuint(dist)));  // 0.6.54: rank (CPU sorts and keeps slots by it), true distance
+                        {
+                        SkinCands.Store4(16 + c * 32, uint4(id, skinMesh, asuint(rank), asuint(dist)));  // 0.6.54: rank (CPU sorts and keeps slots by it), true distance
+                        // 0.62.7: the part's shape (index count, first index, vertex count), read in the same frame as its mesh
+                        // number: the CPU reads this list frames later, when the number can point at another part.
+                        const uint3 shape = uint3(Meshes.Load(skinMesh * 52 + 32), Meshes.Load(skinMesh * 52 + 36), Meshes.Load(skinMesh * 52 + 44));
+                        SkinCands.Store4(32 + c * 32, uint4(shape, 0u));
+                    }
                 }
                 for (uint i = 0; i < SkinSlotCount; ++i)
                 {
@@ -455,6 +493,16 @@ void main(uint3 tid : SV_DispatchThreadID)
                             flags |= kForceNonOpaque;
                             hitGroup = 1;
                         }
+                        // 0.62.5: in third person (AlphaTest bit 31) the rig is farther than that, and the game can mark it
+                        // skinned: its arms then cast shadows on the ground now and then (owner; gone with RT off). Nothing
+                        // tilted this close to the camera belongs in the scene from outside.
+                        else if ((AlphaTest & 0x80000000u) != 0u && !Upright(q) && NoRoll(q) && length(rel) < 6.0f)
+                            valid = false;
+                        // 0.62.9: test (first person, reflections may hit the player): keep one of the two bodies.
+                        // 1 = the first-person rig (tilted), 2 = the third-person body (upright, at the camera).
+                        const uint bodyTest = (AlphaTest >> 29) & 3u;
+                        if (hitGroup == 1u && ((bodyTest == 1u && Upright(q)) || (bodyTest == 2u && !Upright(q))))
+                            valid = false;
                         break;
                     }
                 }

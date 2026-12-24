@@ -78,6 +78,12 @@ namespace rt
     // 0.2.12: true while the scene is still filling in after a load (many BLAS builds queued or records settling).
     bool SceneLoading();
     void SetFastReturn(bool on);    // 0.42.0: bRtFastReturn
+    void SetStagedReturn(bool on);  // 0.62.14: bRtStagedReturn
+    void SetNearFirst(bool on);     // 0.64.0: bRtNearFirst
+    // 0.62.14: after a load the effects start one after another, not all in one frame. The scene, characters and sun shadows
+    // come first. Lamps are last: the game's own lamps go off when ours start, and the fade-in starts then too.
+    enum ReturnStage { kReturnReflections = 1, kReturnGi = 2, kReturnGlass = 3, kReturnRr = 4, kReturnLamps = 5, kReturnLast = 5 };
+    bool ReturnStageOpen(int stage);
     bool RrHeldAfterReturn();      // 0.42.0: Ray Reconstruction waits a little after a fast return
     void NoteLoadPoll(bool works, bool loadSeen, bool screenOpen);  // 0.6.92: from the main thread's load poll (loading screen, teleport, interior change)
     // 0.3.7: true while loading and for ~3 s after the scene reports ready (extended by TLAS reallocations in that
@@ -85,6 +91,7 @@ namespace rt
     bool SceneSettling();
     void SetWorldState(bool outdoors, bool dropLeftovers);  // 0.37.20: indoors, records unchanged since outdoors are left out
     std::uint64_t LeftoverBits();  // 0.37.22: the indoor leftover detector's buffer, 0 when it isn't wanted
+    bool MenuPaused();  // 0.55.2: a full-screen menu is open
     void SetStarMapOpen(bool open);  // 0.37.6: counts as settling while open (RT passes and tweaks paused)
     // 0.5.104: 0 while settling, then rises to 1 over about 0.75 s (reflections, GI and thin glass fade in after a load).
     float RtFadeIn();

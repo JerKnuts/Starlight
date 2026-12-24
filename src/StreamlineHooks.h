@@ -21,6 +21,7 @@ namespace rt
     bool DlssRunning();
     // 0.25.3: how many times the game has switched DLSS off on the main view (maps and full-screen menus do).
     unsigned DlssOffCount();
+    bool DlssJustSwitchedOff();  // 0.57.7: menus do this; all RT GPU work waits (at most 3 s)
     // 0.6.143 (benchmark): the game's latest DLSS mode (sl::DLSSMode, -1 = never set) and its output and render sizes.
     struct DlssInfo { int mode = -1; unsigned outWidth = 0, outHeight = 0, inWidth = 0, inHeight = 0; };
     DlssInfo GetDlssInfo();

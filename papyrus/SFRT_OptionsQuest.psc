@@ -25,6 +25,9 @@ GlobalVariable Property SFRT_RayReconstruction Auto Const Mandatory
 {0.31.0: Water Reflections}
 GameplayOption Property SFRT_GPO_WaterReflections Auto Const Mandatory
 GlobalVariable Property SFRT_WaterReflections Auto Const Mandatory
+{0.62.0: RT Ambient Occlusion}
+GameplayOption Property SFRT_GPO_AmbientOcclusion Auto Const Mandatory
+GlobalVariable Property SFRT_AmbientOcclusion Auto Const Mandatory
 {0.6.58: Reflection Amount. 0.6.63: 0 less, 1 medium, 2 maximum (default)}
 GameplayOption Property SFRT_GPO_ReflectionAmount Auto Const Mandatory
 GlobalVariable Property SFRT_ReflectionAmount Auto Const Mandatory
@@ -58,5 +61,6 @@ Function Sync()
     SFRT_GlassReflections.SetValue(SFRT_GPO_GlassReflections.GetValue())
     SFRT_RayReconstruction.SetValue(SFRT_GPO_RayReconstruction.GetValue())
     SFRT_WaterReflections.SetValue(SFRT_GPO_WaterReflections.GetValue())
+    SFRT_AmbientOcclusion.SetValue(SFRT_GPO_AmbientOcclusion.GetValue())
     SFRT_ReflectionAmount.SetValue(SFRT_GPO_ReflectionAmount.GetValue())
 EndFunction

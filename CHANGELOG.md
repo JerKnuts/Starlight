@@ -2,6 +2,321 @@
 
 Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other update bumps the last number.
 
+## 0.64.2 - 2026-12-23
+
+**RT Ambient Occlusion has preview pictures on the settings page**: off and on in three places (New Atlantis benches, a ship engineering bay, storage boxes), from the owner's screenshots. Check them in the OSF menu, including Split View.
+
+## 0.64.1 - 2026-12-23
+
+**Near-first mesh building now actually lets ray tracing return early.** The owner's 13 loads on 0.64.0 had no hang, but only 2 returned before the whole queue was built: meshes that arrived after the sort went to the back, behind every far one. They are now kept ahead of the far ones, and the log says when the near meshes are done. Not run in game. Check: `[load] near first: near meshes built N frames after the screen (M far builds left...)` with M above 0.
+
+## 0.64.0 - 2026-12-23
+
+**After a load, the meshes near you are built first and ray tracing returns without waiting for the far ones** (`bRtNearFirst=1`, on by default; only with `bRtFastReturn=0`). A small compute pass measures each queued mesh's distance to the camera when the loading screen closes; those within 40 m are built first, and the rest follow at the same 32 a frame while ray tracing runs. If fewer than 50 are found near, the old order is used.
+
+In the Neon Core dumps about a third of the built meshes were within 40 m, so the mesh building part of the wait should drop from about 6 s to about 2 s in a place like that. Not measured and not run in game. New risk: the ray tracing scene now runs while meshes are still building, as in the 0.49.1 load hang (which built at full speed).
+
+Check: about 15 loads with no hang; in the log, `[load] near first: N of M queued meshes within 40 m` then `far meshes built`; far buildings' shadows and reflections may fill in a couple of seconds late.
+
+## 0.63.1 - 2026-12-23
+
+**Ray tracing no longer starts the moment a loading screen lifts, by default** (owner). Instant return hung the owner's graphics card three times in ten minutes (0.61.3). The public and tester inis and the built-in values are now `bRtFastReturn=0`, `fRtSettleSeconds=3`, `iBlasBuildsAfterLoad=32`, with the staged return of 0.62.14. Players wait a few seconds longer for ray tracing after a load. A player who keeps an older `Starlight.ini` keeps instant return.
+
+Not run in game. Check: the loads test, on the release zip with its own ini.
+
+## 0.63.0 - 2026-12-23
+
+**RT Ambient Occlusion has a key in every copy: Numpad /** (`iAOKey`; also "Ambient Occlusion key" in OSF Settings, where it can be changed or cleared). It flips the same switch as the menu. In the development copy, plain Numpad / no longer toggles the short rough rays test; Alt+Numpad / (AO test keys) and Ctrl+Numpad / (fill lamps) are unchanged.
+
+Not run in game. Check: the key switches AO with its on-screen message, and the OSF Settings key list shows it and takes a new key.
+
+## 0.62.14 - 2026-12-23
+
+**Ray tracing returns sooner after a load, one effect at a time** (`bRtStagedReturn=1`; only used with `bRtFastReturn=0`, so the public default is unchanged).
+- The wait after a load ends once the scene has been ready for 20 frames. It was a fixed 180 frames at most, and in 13 logged loads the scene looked ready as that wait began.
+- The effects no longer start in one frame: sun shadows, reflections, bounce light, glass, Ray Reconstruction guides, then RT Lamps, 6 frames apart. The fade-in begins with the lamps, so the game's own lamps stay until ours start.
+- Mesh building stays slow (32 a frame) with no RT scene until the wait ends.
+
+Expected to save about 1 to 2 seconds a load. Not run in game. Check: about 15 loads with no hang; no dark moment or pop as RT returns.
+
+## 0.62.13 - 2026-12-23
+
+**Fire flicker is off** (owner; to be looked at again later). Its rule (orange with almost no blue) can catch amber lights such as the Outpost Airlock's (Gulskar). Fire light stays at 1.6x brightness, steady. `fFireFlicker=1` brings the flicker back.
+
+## 0.62.12 - 2026-12-23
+
+**The soak monitor's picture capture is off by default** (`[Soak] bSoakThumbnails`). It was the last pass reached in several GPU hangs after loading (most recently Gulskar, RTX 5090, 0.53.4); not proven to cause them. Players lose only the diagnostic pictures and the reflection, bounce and lamp flicker watcher that uses them; the development ini keeps both on.
+
+## 0.62.11 - 2026-12-23
+
+**AMD safety, after a tester's PC froze twice on the benchmark** (Boscorodac, RX 7700 XT, 0.53.7: GPU hang as the benchmark switched to Ultra with Bounce Lighting and RT Lamps on).
+- The benchmark leaves Bounce Lighting and RT Lamps off on cards that are not NVIDIA.
+- The slow-frame guard now switches them off under 10 frames a second (was 4). This applies to every card, so a very heavy setting on NVIDIA can trigger it too.
+- Cards that are not NVIDIA start with Bounce Lighting and RT Lamps off again (`bNonNvidiaSafeStart=1`; 0.62.0 had turned them on).
+
+Lamps are not faster on AMD. Not run in game; the AMD behaviour needs a tester.
+
+## 0.62.10 - 2026-12-22
+
+**Reflection test, third setting: your last third-person pose in first person** (development copy). Ctrl+Alt+Numpad 4 three times. Visit third person once so the pose is captured, then go back to first person: reflections show that frozen pose, moving and turning with you, not a T-pose.
+
+## 0.62.9 - 2026-12-22
+
+**Test key: your own body in first-person reflections** (development copy). Ctrl+Alt+Numpad 4 cycles off, your first-person body (animated, no head), your third-person body (has a head; may stand in a T-pose). Only the reflection pass on floors, walls and water; shadows, bounce light and glass are unchanged. Nothing changes while it is off or in third person.
+
+## 0.62.8 - 2026-12-22
+
+**One more test mode for the flicker** (development copy): Ctrl+Alt+Numpad 8 mode 3 stops characters casting lamp shadows on anything. The flicker shows while moving (owner); if the ray-traced copy trails the drawn body, those pixels aren't recognised as a character and modes 1 and 2 never applied to them.
+
+## 0.62.7 - 2026-12-22
+
+**Character shadow flicker: the 0.62.6 fix never ran** (the game's table it read is not readable by the CPU: the log showed 0 numbers read), now done on the graphics card. The scene list carries each part's shape along with its mesh number, so a late copy can't be built from another part, and the skinning shader looks up the part's current mesh number. Full character shadows stay on.
+
+Check: flicker on your character's body in third person; other characters for garbled or missing shadows. The player's arm shadows on the ground were gone in 0.62.6 (owner).
+
+## 0.62.6 - 2026-12-22
+
+**Fix for the flickering character shadow at its likely cause, with full shadows back.** The game keeps renumbering the meshes of skinned body parts, and Starlight built each ray-traced copy from a number 5 frames old, so a copy could briefly get another part's shape. It now reads the current number. The 4-20 cm limit from 0.62.4 is gone: arms shade bodies again and people shade each other. Ctrl+Alt+Numpad 8 (development copy): normal, 4-20 cm only, none.
+
+Check: the shoulder flicker in third person; arm and NPC shadows are back; faces and clothes for new blotches. In the log, "[chars] current mesh numbers: N read" shows the fix is running.
+
+## 0.62.5 - 2026-12-22
+
+**Third person: your hidden first-person arms no longer cast shadows** (owner: they flickered onto the ground now and then; gone with RT off). In third person and photo mode, tilted bodies within 6 m of the camera are now left out of ray tracing even when the game marks them as drawn.
+
+Check: the arm shadows in third person at different angles; first person unchanged; in third person, that no one nearby who is leaning or lying down has lost their shadow.
+
+## 0.62.4 - 2026-12-22
+
+**Fix attempt for the flickering shadow on your character in third person.** On characters, lamp shadows now come only from other character parts 4 to 20 cm away (helmet, collar, straps). Parts farther away were what flickered. The trade-off: an arm no longer shades the body from a lamp, and one person no longer shades another. Character shadows on floors and walls are unchanged. Ctrl+Alt+Numpad 8 (development copy) now cycles normal, any distance (as 0.62.3), none.
+
+Check: the flicker in third person; that the helmet still shadows your face and collar.
+
+## 0.62.3 - 2026-12-22
+
+**Test key for the third-person shadow flicker** (development copy). Ctrl+Alt+Numpad 8 cycles which character parts may shadow characters from lamps: normal, only past 20 cm (as 0.62.1), none. The owner found the flicker stops with lamp shadows off; this narrows down the blocker. The lamp probe now uses the same character rule as the lamp pass.
+
+## 0.62.2 - 2026-12-22
+
+**Helmets and collars cast RT lamp shadows on your own face and suit** (owner: barely any helmet shadow). Lamp shadow rays ignored every character within 20 cm of the lit surface. Now only the lit part itself keeps that gap; other parts block from 4 cm. Applies to all characters.
+
+Check: the helmet shadow on the face and collar in third person; NPC faces and clothes for new dark blotches or flickering (the RT copy has no face animation and can lag a frame). The helmet visor, hair and clothes over the body are the likely trouble spots.
+
+## 0.62.1 - 2026-12-22
+
+**The benchmark's RT milliseconds include RT Ambient Occlusion.** Its time was measured but left out of the total, about 0.4 ms. results.csv has a new last column, "AO ms"; the soak log has `g_ao=`, and the info panel lists RT AO. Frame rates were always right.
+
+Check: after a benchmark, "AO ms" is about 0.4 and 0 in the "RT Ambient Occlusion off" row.
+
+## 0.62.0 - 2026-12-22
+
+**RT Ambient Occlusion has an On / Off switch** in OSF Settings and Gameplay Options (on by default). It needs Bounce Lighting or RT Lamps. The benchmark's test step for it is now a normal step. No preview pictures and no release key for it.
+
+**AMD and other non-NVIDIA cards start with Bounce Lighting and RT Lamps on** (owner). `bNonNvidiaSafeStart` now defaults to 0; set it to 1 for the old safe start. The slowness seen on an RX 7700 XT (0.53.4) has not been measured since the 0.53.7 rework. The slow-frame guard still switches GI, then lamps, off after 8 s under 4 fps.
+
+Check in game: the menu shows RT Ambient Occlusion and Off removes it (`[AO]` log lines stop); On brings it back; F8 off/on keeps your choice.
+
+## 0.61.4 - 2026-12-22
+
+**Place names are no longer asked for while a place is still being set up** (NOMKAZ, Nexus, 0.49.7: endless loading on a new game, with repeated caught access violations in Starlight reading `0x60`). The soak monitor's place lookup now checks that the cell, location and worldspace are ready, and does not look at all on a loading screen. The errors were caught, so this may not be what stopped their load.
+
+Check in game: `PLACE` lines in the soak log still name where you are after a load.
+
+## 0.61.3 - 2026-12-22
+
+**Camera tracks no longer freeze the world** (owner: frozen people look staged). Playback types `tfc` instead of `tfc 1`, so people keep moving. The camera still matches between the two takes; people will not.
+
+## 0.61.2 - 2026-12-22
+
+**Camera tracks:** the "console commands will disable achievements" box is dismissed with E after the console closes (only while a message box is open).
+
+## 0.61.1 - 2026-12-22
+
+**Camera tracks:** Alt+Page Down pressed while still recording did nothing. It now ends and saves the recording; press it again to play. A too-short recording no longer hides the saved track.
+
+## 0.61.0 - 2026-12-22
+
+**Walking bob on camera track playback** (development copy): a small lift per step and sway per stride, following the distance walked, none while standing. Both takes move exactly alike, so they still line up.
+
+To check: does it feel like walking, or is it too strong or too weak?
+
+## 0.60.0 - 2026-12-22
+
+**Camera track playback does the setup itself** (development copy). Alt+Page Down now opens the console, runs `tfc 1` (free camera, world and NPCs frozen) and `tm` (no HUD or menus), closes it, plays both takes, then types `tm` and `tfc` to put everything back. Stopping early also puts it back.
+It types like a player would (English keyboard layout, game in front); nothing is typed unless the console is open. Do not touch keyboard or mouse while it sets up.
+
+To check: the console opens and closes by itself at both ends, HUD gone during the takes, NPCs still, everything normal afterwards.
+
+## 0.59.0 - 2026-12-22
+
+**Camera tracks for before/after videos** (development copy only). Walk a path as you normally play, then have the free camera replay it twice: ray tracing off, then on, with identical timing.
+- **Alt+Page Up**: start recording; again to stop. The track is saved (`Starlight Logs\campath.txt`). Head bob is smoothed out.
+- Open the console, `tfc`, close it, then **Alt+Page Down**: each take holds 4 s, plays the path, holds 2 s. Press again to stop.
+- On-screen messages are off while it plays. Ray tracing is left on afterwards.
+The 0.58.0 camera logging is removed.
+
+To check: the replay follows the path you walked (height and look direction too), and does not stick on walls or floors. The log says how far off the camera was.
+
+## 0.58.0 - 2026-12-22
+
+**Camera tracks, step 1 (test tool).** For the video: record a free camera path once and replay it with RT off and on. This version only finds where the free camera keeps its position and angles: while the free camera is active it logs `[campath]` samples (two a second, 80 at most). Nothing is recorded or moved yet.
+
+To do: in game, open the console, `tfc`, fly and look around for 40 seconds (move on its own, then turn left/right on its own, then look up/down on its own), `tfc` again.
+
+## 0.57.8 - 2026-12-21
+
+**Insane traces half as many bounce light rays** (owner): 2 per pixel, was 4. Still every pixel. The bounce pass on Insane (about 179 ms a frame in the owner's last run) should drop to roughly half; not measured.
+Other levels unchanged.
+
+## 0.57.7 - 2026-12-21
+
+**Safety net for the menu hang: no ray tracing GPU work as DLSS switches off.** A tester's GPU hung (0.53.4) when a menu switched DLSS off and Starlight rebuilt about 1 GB of buffers at the new render size.
+Now, when the game switches DLSS off, the plugin records nothing until it is back on, or for 3 seconds at most (so turning DLSS off in the settings keeps ray tracing). This covers menus missing from the pause list or noticed late. Not confirmed to fix the report.
+
+To check: open and close every menu many times, photo mode, alt-tab, and turning DLSS off in the settings (ray tracing returns after about 3 s). The log says `DLSS switched off` / `DLSS back on`.
+
+## 0.57.6 - 2026-12-21
+
+**Medium now traces bounce light with 2 rays, as High does** (owner: still splotchy with the 0.57.5 smoothing). Medium therefore no longer uses the 1-ray smoothing; Low keeps it.
+It costs frame rate on Medium, the default level. Not measured: run the benchmark (Alt+F11). To check: the splotchy spot on Medium.
+
+## 0.57.5 - 2026-12-21
+
+**Smoother bounce light on Low and Medium.** The owner found them splotchy and High and up fine; the difference is 1 ray per cell against 2. With 1 ray the reuse history is now 32 frames (was 16), the filter 1.5x wider with 28 taps (was 16). High and above are unchanged.
+Costs a little GPU time (not measured), and bounce light reacts more slowly on Low and Medium when lights change. Also: 0.57.4 removed the dots behind people (owner).
+
+## 0.57.4 - 2026-12-21
+
+**Bright dots on people and behind them with Bounce Lighting (owner, recording).** A spot with no history showed its raw result from 1-2 rays, so a ray that caught a floor lamp became a bright dot.
+This frame's result is now capped against the cells around it (2x for a new spot, 8x with history). Skin, hair and clothing pixels are also treated as character pixels when our ray-traced copy lags behind a walking person.
+0.53.4 showed the dots too, so this is an old fault. Not yet seen in game.
+
+To check: walking people at night (New Atlantis floor lamps); bounce light near small lamps should not look noticeably darker.
+
+## 0.57.3 - 2026-12-21
+
+**RT ambient occlusion strength 1.6 by default** (owner's choice; was 1.3).
+
+## 0.57.2 - 2026-12-21
+
+**RT ambient occlusion on clothes and hair** (owner). Skin, faces and eyes still get none: our ray-traced copy has no facial morphs.
+Eyes share a material type with clothes, so such a pixel counts as an eye when the game's baked occlusion on it is near zero or there is skin within 3 cm.
+On clothes and hair, hits on a character within 8 cm are looked past (our copy sits a little off the drawn one), and the smoothing history is shorter because they move.
+
+To check in game: eyes close up in a conversation (no grey or dark whites), collars and cuffs, hair (not muddy or flickering), moving NPCs (no trails or patches).
+
+## 0.57.1 - 2026-12-21
+
+**RT ambient occlusion a step stronger.** The owner tested 0.57.0: looks good, could be a little stronger. The default strength is now 1.3 (was 1.0), and Alt+Numpad - steps 0.5, 1, 1.3, 1.6, 2.
+From that run's log: AO cost 0.77-0.84 ms of GPU time, and 10-16% of rays hit something within 1 m.
+
+## 0.57.0 - 2026-12-21
+
+**Ray-traced ambient occlusion (P60).** Shadows and dark spots were weak. Each 2x2 block of pixels now sends 2 short rays (1 m); what they hit darkens that spot, smoothed over 16 frames and a small edge-aware blur.
+It darkens bounce light and RT lamp light together, on top of the game's own occlusion. Not characters (our copy has no facial morphs) and not sunlight or reflections. It runs while Bounce Lighting or RT Lamps is on.
+On by default (`[RT] bRTAO=1`). Development copy keys: Alt+Numpad / on/off, Alt+Numpad * the occlusion alone on grey, Alt+Numpad - strength (0.5, 1, 1.5, 2), Alt+Numpad + radius (0.5, 1, 2 m).
+The benchmark has an "RT AO off" step. The log reports every 10 s how many rays hit something (`[AO]`). The 0.56.0 switches are removed: the owner saw no difference with them.
+
+To check in game: corners, under furniture and vehicles, feet of crates, pipes against walls. Look for rings or bands around the camera on floors, dirty-looking open floors, grain or trails behind moving objects, and the frame rate.
+
+## 0.56.0 - 2026-12-21
+
+**Test switches for missing dark spots.** Shadows and dark corners are weak. Four switches, all off, each undo one thing in bounce light that may fill them in. Development copy keys, or the ini:
+
+- Alt+Numpad / (`bGITightReuse`): reused bounce samples are checked from close to the surface. The check used to ignore anything within about 20 cm at 5 m.
+- Alt+Numpad * (`bGITightBlur`): the bounce light is blurred over about a third of the width.
+- Alt+Numpad - (`bGILessFill`): a quarter of the flat ambient light on surfaces the bounce rays hit. It only matters where the light cache has nothing for that spot.
+- Alt+Numpad + (`bGIHitShadows`): more than one lamp (two by default) casts a shadow at a bounce ray's hit. Costs frame time.
+
+The benchmark (development copy) has a picture and a frame time for each switch and for all four. To check in game: look at corners, feet, furniture and creases with each switch; then look for more grain or flicker.
+
+## 0.55.2 - 2026-12-21
+
+**Test: no Starlight GPU work in full-screen menus.** A tester reports the game closing every time the pause menu opens. The pause menu now pauses ray tracing like the star map and inventory do, and in all of these
+menus Starlight also stops its scene build and lamp copy. Menus are now noticed within a frame instead of up to 20. Not confirmed to fix the report.
+
+To check in game: open and close the pause menu, inventory, data menu and star map many times, then after a load and after alt-tab. The scene behind the pause menu now shows without ray tracing.
+
+## 0.55.1 - 2026-12-21
+
+**Ghosting on characters in reflections.** Seen up close and in photo mode. The reflection history judged movement from the camera alone, so a character moving under a still view kept most of the old frame. Character
+pixels now keep little of it, and do not reuse old ray samples. Suits are recognised up to 12 m from the camera.
+
+To check in game: zoom in on a moving character, and take a shot in photo mode. Look for less trailing and for new grain on faces and suits. The reflection shaders changed, so also watch for any crash or freeze.
+
+## 0.55.0 - 2026-12-21
+
+**Bounce light on characters.** Characters were left with the game's own ambient light, because random bounce rays showed as a dot grid on faces. They now get bounce light from 8 rays in fixed directions, the same every
+frame, so there is no noise to average out. The eyes keep the game's light. `[RT] bGICharacters=0` turns it off. The log counts the character cells traced (`[gicache]`).
+
+To check in game: faces, hair and suits next to a brightly lit coloured wall. Look for patches or bands that move as a head turns, faces that come out too dark, and a drop in frame rate with a face close up.
+
+## 0.54.0 - 2026-12-21
+
+**Skin shading in RT Lamps.** Skin was lit like any painted surface. It now gets the two highlights and the lower reflectance that the game's own lamp shader uses for skin, read from that shader.
+Not copied yet: the deeper colour in creases, the red light through shadow edges and the separate eye shading. `[RT] bRTLampSkin=0` turns it off.
+
+To check in game: faces with RT Lamps on against off. Point the screen centre at a cheek and press the probe key; the log should say `skin shading there: used`.
+
+## 0.53.11 - 2026-12-21
+
+**The slow-frame guard no longer fires during start-up.** On an RTX 5080 the game stalled for 12.6 s at the main menu and the guard switched Bounce Lighting and RT Lamps off. It now waits until a save is in the
+world, and holds at the main menu, on loading screens and in full-screen menus. A crawl or stall during play still counts, as before.
+
+To check in game: start the game and load a save; both effects should still be on, with no `[slow frames]` line in the log.
+
+## 0.53.10 - 2026-12-21
+
+**Lamp light on skin and eyes.** With RT Lamps on, eye whites were dimmer and skin redder than with RT off. RT Lamps added its diffuse light into a buffer the game's composite multiplies by ambient occlusion; the
+game's own lamp light is not darkened like that. On character pixels the diffuse light now goes into the other buffer, which is added as it is. This is a likely cause from the notes on the composite shader, not yet
+seen fixed in game. It does not add the game's skin shading (soft light through skin), which RT Lamps still lacks.
+
+To check in game: faces and eyes with RT Lamps on against RT Lamps off, indoors and in daylight. Faces may now be brighter in creases.
+
+## 0.53.9 - 2026-12-21
+
+**Black eyes with Bounce Lighting on, fixed.** Eyes turned solid black, and faces and suits looked harsher and darker than with RT off. Characters are meant to keep the game's own indirect light, but the bounce pass
+rebuilt it from the surface colour and baked ambient occlusion. Eyes store an occlusion near zero (0.024 at the probed point), so they came out black. Character pixels (material types 1, 3, 4 and 8: skin, face,
+eyes and clothes, hair) now keep the game's value untouched. Only the bounce resolve shader changed.
+
+To check in game: eyes and faces with Bounce Lighting on should match Bounce Lighting off; anything that is not a character should look as before.
+
+## 0.53.8 - 2026-12-21
+
+**Lamp shadows on your character in third person and photo mode.** With RT Lamps on, a lamp within 1.5 m of a character, or within 2 m of the camera, cast no shadow from them, so lamps placed up close left
+the character looking flat (reported by AleGR93 on Nexus). Those two rules were added for flicker while shooting in first person; they now apply only outside third person and photo mode. Self-shadows closer than
+20 cm are still skipped (they made faces blotchy). Reflections and bounce hits are unchanged. The log says which rule set is active (`[camera]`).
+
+To check in game: place a light close to your character in third person (shadows should appear); shoot a robot in third person and watch the walls for a large flickering shadow, which these rules used to hide.
+
+## 0.53.7 - 2026-12-21
+
+**Bounce Lighting's trace shader is much smaller, aimed at the AMD slowness.** Measured with AMD's Radeon GPU Analyzer (compiled for the RX 7700 XT), the GI trace shader needed 15,648 bytes of scratch memory
+per thread: it had spilled out of the card's registers. The routine that lights what a ray hits (`ShadeHit`, six ray queries) had been compiled into it six times. It is now compiled in once, and every
+surface the shader needs lit (the hit, extra bounces, the light cache's learning ray, on-screen glow learning) goes through that one call. Scratch 15,648 -> 4,240 bytes, shader code 804 -> 150 KB, inline ray
+queries 42 -> 17. The lighting is meant to be identical. No other shader changed. Not yet run in the game, and the speed gain on an AMD card is not measured.
+
+Check: bounce light looks as before (indoors, neon signs and video screens, Insane for the extra bounces); the `[gicache]` log line still shows sensible figures; compare the benchmark's bounce ms on
+NVIDIA. AMD: Bounce Lighting on, send the log. Non-NVIDIA cards still start with it off.
+
+## 0.53.6 - 2026-12-21
+
+**Slow-frame guard: the mod switches off what is choking the game.** The AMD logs showed the game frozen for minutes after a load while Bounce Lighting took 0.3 to 0.9 s a frame. A small thread now
+counts game frames every second; if the game stays under 4 frames a second for 8 seconds in a row (game window in front, not loading, benchmark not running, Bounce Lighting or RT Lamps on), Bounce
+Lighting is switched off, and after 8 more slow seconds RT Lamps. A message on screen and a `[slow frames]` log line say what was switched off; the effect's key turns it back on. It runs off the render
+thread, so it works while frames crawl. Every card gets it (an NVIDIA card at under 4 fps is unplayable too). `bSlowFrameGuard=0` in Starlight.ini turns it off.
+
+Check: on a slow card, `[slow frames]` in the log and a recovered frame rate instead of a minutes-long freeze; no false trigger on a load screen or the pause menu.
+
+## 0.53.5 - 2026-12-21
+
+**Safe start on cards that are not NVIDIA: Bounce Lighting and RT Lamps start off.** The first AMD logs (RX 7700 XT 12 GB, Medium, 0.53.4) showed 340 to 900 ms of GPU time per frame, about 310 ms of it Bounce
+Lighting (GI) and about 110 ms RT Lamps (roughly 100 times an RTX 5080), and the game sat frozen for minutes after a load until both were switched off in OSF Settings. With them off the same card ran
+10 to 53 fps. Until the slow path is found, a card whose vendor is not NVIDIA starts with those two off (log line `[safe start]` and a message on screen); their keys, or Off then On in the menu, turn
+them back on. `bNonNvidiaSafeStart=0` in Starlight.ini keeps them on. NVIDIA cards are not affected.
+
+Check (AMD owners): the log shows `[safe start]` and no 300 ms frames; try GI with its key and send the timings.
+
 ## 0.53.4 - 2026-12-20
 
 **Medium is the default Ray Tracing Quality for new users** (was Ultra). It runs much faster on most cards, and Ultra is one menu choice away. The OSF Settings page, the Gameplay

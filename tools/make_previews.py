@@ -38,6 +38,8 @@ AMOUNT_SHOT = {"l1": "Reflection amount Less", "l2": "Reflection amount level 2"
                "l4": "Reflection amount level 4", "l5": "Reflection amount Maximum"}
 
 def caption_for(key, value):
+    if key == "ambientOcclusion":
+        return "On" if value == "true" else "Off"
     if key == "quality":
         return "%s - about %d fps" % (value.capitalize(), round(FPS[value]))
     if key == "reflectionAmount":
@@ -76,6 +78,10 @@ PLAN = {
     "glassReflections": ("glass", [at("seaweed", (0.38, 0.75, 0.5)), at("eye", (0.25, 0.64, 0.5))]),
     "glassRefraction": ("refraction", [place("ryujin", "Ryujin Lobby - through the glass", "@refraction", (0.47, 0.5, 1.0)),
                                        place("eye", "The Eye - tunnel glass", "@refraction", (0.55, 0.5, 1.0))]),
+    # 0.64.2: the owner's own pairs; no AO step in the runs above, so the captions carry no frame rate
+    "ambientOcclusion": ("ao", [place("benches", "New Atlantis - benches", "@ao", (0.40, 0.62, 0.62)),
+                                place("ship", "Ship engineering", "@ao", (0.68, 0.60, 0.60)),
+                                place("boxes", "Storage boxes", "@ao", (0.54, 0.54, 0.65))]),
     "waterReflections": ("water", [place("night", "Water at night", "@water", (0.5, 0.55, 1.0))]),
     "rayReconstruction": ("rr", [at("lodge", (0.25, 0.31, 0.35), "The Lodge - bookshelf"), at("astral", (0.47, 0.58, 0.35), "Astral Lounge - floor")]),
 }
@@ -116,11 +122,11 @@ VALUES = {"quality": ["low", "medium", "high", "ultra"], "reflectionAmount": ["l
 # 0.46.5 (owner): a performance-impact badge (top left) on the pictures of the settings that cost frame rate, from the ten-place
 # benchmark at Ultra: High = 15 fps or more, Medium = 5-12 fps (about +23-29% when off), Low = 3 fps or less.
 IMPACT = {"rayTracing": "High", "reflections": "Medium", "bounceLight": "Medium", "rtLamps": "Medium", "sunShadows": "Low",
-          "glassReflections": "Low", "rayReconstruction": "Low", "glassRefraction": "Low", "waterReflections": "Low"}
+          "glassReflections": "Low", "rayReconstruction": "Low", "ambientOcclusion": "Low", "glassRefraction": "Low", "waterReflections": "Low"}
 IMPACT_COLOUR = {"Low": (34, 139, 34), "Medium": (214, 140, 0), "High": (190, 40, 40)}
 
 
-EXTERNAL = {"@refraction": "Glass refraction", "@water": "Water reflections"}
+EXTERNAL = {"@refraction": "Glass refraction", "@water": "Water reflections", "@ao": "Ambient Occlusion"}
 
 
 def make(shot, run, crop, caption, impact=None):

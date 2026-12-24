@@ -15,6 +15,8 @@
 #include <SFSE/SFSE.h>
 #include <RE/C/CreationRenderer.h>
 #include <RE/T/TESGlobal.h>
+#include <RE/P/PlayerCamera.h>     // 0.53.8: first or third person
+#include "CamPath.h"             // 0.59.0: camera tracks
 #include <RE/P/PlayerCharacter.h>  // 0.5.156: in-world check for start-up warnings
 #include <RE/U/UI.h>               // 0.5.208: menus for the soak monitor
 #include <RE/U/UIMessageQueue.h>   // 0.43.0: the benchmark hides the HUD
@@ -196,10 +198,13 @@ namespace
     // textures or vertex buffers at ray hits (no alpha cutouts, flat grey hits), to test whether a crash comes from them.
     bool g_hitNoGameBuffers = false;
     bool g_verboseLog = false;  // 0.5.156: [Debug] bVerboseLog: the R1/G1/cube binding surveys (thousands of log lines)
+    bool g_slowFrameGuard = true;                     // [RT] bSlowFrameGuard: 0.53.6 slow for 8 s with RT on (0.62.11: under 10 fps): Bounce Lighting, then RT Lamps, switch off
+    bool g_safeStartNonNvidia = true;                 // [RT] bNonNvidiaSafeStart: 0.53.5 start Bounce Lighting and RT Lamps off on a card that is not NVIDIA; 0.62.0: off by default; 0.62.11: on again (owner)
     bool g_onScreenMessages = true;                   // [RT] bOnScreenMessages: 0.3.1 hotkeys show what they switched on the HUD
     int g_rtLampKey = VK_NUMPAD2;                     // [RT] iRTLampKey: 0.4.0 RT lamps on / off (game lamps)
     int g_giKey = VK_NUMPAD1;                         // [RT] iGIKey: 0.3.0 RT GI on -> debug -> off
     int g_localLightKey = VK_NUMPAD5;                 // [RT] iLocalLightKey: 0.2.58 game lights in reflections on/off
+    int g_aoKey = VK_DIVIDE;                          // [RT] iAOKey: 0.63.0 RT ambient occlusion on / off
     int g_thinGlassKey = VK_NUMPAD4;                  // [RT] iThinGlassKey: 0.2.51 thin-glass RT reflections on/off         // [RT] iGlassSeparateKey: 0.2.44 glass on/off for shadow and reflection rays
     int g_litTestKey = 0;         // [Debug] iLitTestKey: 0.2.4 lit test (RT forced to lit, game sun shadows off); 0.4.1: no default key
     int g_skipCycleKey = 0;       // [Debug] iSkipPassKey: 0.2.5 cycles which shadow-map pass has its draws dropped; 0.4.1: no default key
@@ -413,15 +418,23 @@ namespace
         }
     }
 
+    // 0.61.4: a place that is still being set up (seen on a new game) has no vtable yet, and asking for its name read
+    // address 0x60 (GetFullName's slot) on every poll.
+    const char* NameGuarded(const RE::TESFullName* named)
+    {
+        if (!named || !*reinterpret_cast<const void* const*>(named)) return nullptr;
+        return named->GetFullName();
+    }
+
     // 0.5.210: the player's location (the game's own function), cell and worldspace names; SEH-guarded (raw pointers only)
     bool PlaceGuarded(RE::PlayerCharacter* player, const char** loc, const char** cell, const char** world, bool* interior)
     {
         __try {
-            if (RE::BGSLocation* l = player->GetCurrentLocation()) *loc = l->GetFullName();
+            if (RE::BGSLocation* l = player->GetCurrentLocation()) *loc = NameGuarded(l);
             if (RE::TESObjectCELL* c = player->parentCell) {
-                *cell = c->GetFullName();
+                *cell = NameGuarded(c);
                 *interior = c->IsInterior();
-                if (c->cellWorldspace) *world = c->cellWorldspace->GetFullName();
+                if (c->cellWorldspace) *world = NameGuarded(c->cellWorldspace);
             }
             return true;
         } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -439,16 +452,6 @@ namespace
         if (!tasks) { g_gameStateQueued = false; return; }
         tasks->AddTask([] {
             rt::soak::GameState g;
-            if (auto* player = RE::PlayerCharacter::GetSingleton()) {
-                const char *loc = nullptr, *cell = nullptr, *world = nullptr;
-                bool interior = false;
-                if (PlaceGuarded(player, &loc, &cell, &world, &interior)) {
-                    if (loc && *loc) g.location = loc;
-                    if (cell && *cell) g.cell = cell;
-                    else if (world && *world) g.cell = world;
-                    g.interior = interior;
-                }
-            }
             if (!g_menuCheckBroken.load()) {
                 static const char* const kMenus[] = { "PauseMenu", "PhotoModeMenu", "LoadingMenu", "DataMenu", "InventoryMenu", "GalaxyStarMapMenu",
                     "Console", "DialogueMenu", "ContainerMenu", "BarterMenu", "SpaceshipEditorMenu", "MainMenu", "LevelUpMenu", "SkillsMenu",
@@ -465,6 +468,29 @@ namespace
                         if (open) g.menus += (g.menus.empty() ? "" : ", ") + std::string(kMenus[i]);
                     }
                 }
+            }
+            // 0.61.4: menus first, so places aren't asked for on a loading screen (they are half set up there); the last
+            // place read is kept until it closes.
+            static std::string lastLocation, lastCellName;
+            static bool lastWasInterior = false;
+            if (g.menus.find("LoadingMenu") == std::string::npos) {
+                if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+                    const char *loc = nullptr, *cell = nullptr, *world = nullptr;
+                    bool interior = false;
+                    if (PlaceGuarded(player, &loc, &cell, &world, &interior)) {
+                        if (loc && *loc) g.location = loc;
+                        if (cell && *cell) g.cell = cell;
+                        else if (world && *world) g.cell = world;
+                        g.interior = interior;
+                    }
+                }
+                lastLocation = g.location;
+                lastCellName = g.cell;
+                lastWasInterior = g.interior;
+            } else {
+                g.location = lastLocation;
+                g.cell = lastCellName;
+                g.interior = lastWasInterior;
             }
             rt::soak::NoteGameState(g);
             g_gameStateQueued = false;
@@ -515,6 +541,9 @@ namespace
     bool g_resetOnLoad = true;
     bool g_dropLeftovers = true;  // 0.37.20: [RT] bDropLeftoversIndoors
     std::atomic<bool> g_loadPollQueued{ false };
+    // 0.53.11: the slow-frame guard holds while this is set: at start-up until a save is in the world, at the main menu, on
+    // loading screens and in full-screen menus. Left at its last value while the game sends no frames.
+    std::atomic<bool> g_guardHold{ true };
     bool CellGuarded(RE::PlayerCharacter* player, const void** cell, bool* interior)
     {
         __try {
@@ -527,6 +556,50 @@ namespace
             return false;
         }
     }
+    // 0.53.8: does the camera see the player from outside? -1 = couldn't read. Only the plainly third-person states count;
+    // every other state keeps the first-person lamp rules.
+    int ThirdPersonGuarded()
+    {
+        __try {
+            const auto* cam = RE::PlayerCamera::GetSingleton();
+            if (!cam) return -1;
+            using S = RE::CameraState;
+            for (const S s : { S::kThirdPerson, S::kPhotoMode, S::kFurniture, S::kFreeWalk, S::kAutoVanity })
+                if (cam->QCameraEquals(s)) return 1;
+            return 0;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return -1;
+        }
+    }
+    // 0.55.2: full-screen menus, asked every frame (on the main thread): the pause menu and the screens with their own scene.
+    // While one is open the plugin records no GPU work. A menu hang was seen right as the game freed its DLSS viewports there,
+    // and the 20-frame load poll would see the menu too late.
+    std::atomic<bool> g_menuPollQueued{ false };
+    void PollMenuPause()
+    {
+        if (g_menuCheckBroken.load() || g_menuPollQueued.exchange(true)) return;
+        const auto* tasks = SFSE::GetTaskInterface();
+        if (!tasks) { g_menuPollQueued = false; return; }
+        tasks->AddTask([] {
+            static const RE::BSFixedString menus[] = { RE::BSFixedString("PauseMenu"), RE::BSFixedString("GalaxyStarMapMenu"),
+                RE::BSFixedString("DataMenu"), RE::BSFixedString("InventoryMenu"), RE::BSFixedString("SkillsMenu"),
+                RE::BSFixedString("BSMissionMenu") };
+            bool map = false;
+            if (const auto* ui = RE::UI::GetSingleton()) {
+                for (const auto& name : menus) {
+                    bool one = false;
+                    if (!MenuOpenGuarded(ui, &name, one)) { g_menuCheckBroken = true; map = false; break; }
+                    map = map || one;
+                }
+            }
+            if (map != g_starMapOpen.exchange(map)) {  // 0.37.4; 0.37.6: the whole of RT pauses there
+                rt::SetStarMapOpen(map);
+                REX::INFO("Starlight: full-screen menu {}: ray tracing {}", map ? "opened" : "closed", map ? "paused" : "back on");
+            }
+            g_menuPollQueued = false;
+        });
+    }
+
     void PollLoadReset()
     {
         if (g_loadPollQueued.exchange(true)) return;
@@ -541,25 +614,34 @@ namespace
             static const RE::BSFixedString loadingMenu("LoadingMenu");
             // 0.37.27: menus that draw their own scene over an empty backdrop (the star map, and the character menu with its
             // pages): the passes drew the live city into it (owner: odd shapes behind the character)
-            static const RE::BSFixedString ownScene[] = { RE::BSFixedString("GalaxyStarMapMenu"), RE::BSFixedString("DataMenu"),
-                RE::BSFixedString("InventoryMenu"), RE::BSFixedString("SkillsMenu"), RE::BSFixedString("BSMissionMenu") };
-            bool open = false, map = false;
+            static int lastThird = -2;
+            if (const int third = ThirdPersonGuarded(); third != lastThird) {
+                lastThird = third;
+                rt::SetThirdPersonView(third == 1);
+                REX::INFO("Starlight: [camera] {}", third == 1 ? "third person: characters shadow close lamps" :
+                    third == 0 ? "first person or other: close lamps skip characters" : "state unreadable: first-person lamp rules");
+            }
+            bool open = false;
+            const bool map = g_starMapOpen.load();  // 0.55.2: PollMenuPause
             if (!g_menuCheckBroken.load()) {
-                if (const auto* ui = RE::UI::GetSingleton()) {
+                if (const auto* ui = RE::UI::GetSingleton())
                     if (!MenuOpenGuarded(ui, &loadingMenu, open)) g_menuCheckBroken = true;
-                    else {
-                        for (const auto& name : ownScene) {
-                            bool one = false;
-                            if (!MenuOpenGuarded(ui, &name, one)) { g_menuCheckBroken = true; break; }
-                            map = map || one;
-                        }
-                    }
-                }
             }
-            if (map != g_starMapOpen.exchange(map)) {  // 0.37.4; 0.37.6: the whole of RT pauses there
-                rt::SetStarMapOpen(map);
-                REX::INFO("Starlight: full-screen menu {}: ray tracing {}", map ? "opened" : "closed", map ? "paused" : "back on");
+            static const RE::BSFixedString mainMenu("MainMenu");
+            static bool seenWorld = false;
+            bool atMain = false;
+            if (!g_menuCheckBroken.load()) {
+                if (const auto* ui = RE::UI::GetSingleton())
+                    if (!MenuOpenGuarded(ui, &mainMenu, atMain)) g_menuCheckBroken = true;
             }
+            if (atMain) seenWorld = false;
+            else if (!open && !seenWorld) {
+                const void* c = nullptr;
+                bool in = false;
+                auto* pl = RE::PlayerCharacter::GetSingleton();
+                seenWorld = pl && CellGuarded(pl, &c, &in) && c;
+            }
+            g_guardHold = !seenWorld || open || map;
             const bool opened = open && !wasLoading, closed = wasLoading && !open;
             if (open) rt::SetWorldState(false, false);  // 0.37.21: nothing is noted as outdoors while a loading screen is up
             const char* why = closed ? "after a loading screen" : nullptr;
@@ -663,13 +745,13 @@ namespace
     // 0.6.42: per-effect On/Off in Gameplay Options (Starlight.esm globals SFRT_Reflections .. SFRT_RayReconstruction).
     // Off keeps that effect off under the master Ray Tracing switch, F8 and quality changes; On puts it back to its normal
     // on state. While everything is off (menu Ray Tracing Off or F8) a change is remembered and applied when RT comes back.
-    enum MenuEffect { kMeRefl, kMeGi, kMeLamps, kMeSun, kMeGlass, kMeRr, kMeWater, kMeCount };  // 0.31.0: + water
+    enum MenuEffect { kMeRefl, kMeGi, kMeLamps, kMeSun, kMeGlass, kMeRr, kMeWater, kMeAo, kMeCount };  // 0.31.0: + water; 0.62.0: + ambient occlusion
     constexpr const char* kMeGlobal[kMeCount] = { "SFRT_Reflections", "SFRT_BounceLight", "SFRT_LampShadows", "SFRT_SunShadows",
-        "SFRT_GlassReflections", "SFRT_RayReconstruction", "SFRT_WaterReflections" };
+        "SFRT_GlassReflections", "SFRT_RayReconstruction", "SFRT_WaterReflections", "SFRT_AmbientOcclusion" };
     constexpr const char* kMeName[kMeCount] = { "Reflections", "Bounce Lighting", "RT Lamps", "Sun Shadows", "Glass Reflections",
-        "Ray Reconstruction", "Water Reflections" };
+        "Ray Reconstruction", "Water Reflections", "RT Ambient Occlusion" };
     std::atomic<RE::TESGlobal*> g_optEffect[kMeCount]{};
-    std::atomic<bool> g_menuEffectOn[kMeCount]{ true, true, true, true, true, true, true };
+    std::atomic<bool> g_menuEffectOn[kMeCount]{ true, true, true, true, true, true, true, true };
     struct { bool hide = true, sharp = true, skip = true, saved = false; } g_glassTweaks;  // the glass tweaks before Glass Off
 
     void SetMenuEffect(int e, bool on)
@@ -702,6 +784,7 @@ namespace
             g_waterRtPass = on && g_baseRefl.waterReflections;
             rt::SetWaterReflections(g_waterRtPass);
             break;
+        case kMeAo: rt::SetAoMenuOff(!on); break;  // 0.62.0: the ini's bRTAO=0 stays off
         default: break;
         }
     }
@@ -758,7 +841,7 @@ namespace
             refl.hitShadows = reflQuality >= 3;  // 0.5.92: High, Ultra (and Insane) only (was Medium too)
             // 0.4.8: GI and RT lamps follow the reflection level too. Ultra = everything at full quality.
             constexpr int kGiScale[6] = { 2, 4, 2, 2, 2, 1 };  // 0.6.87: insane full-res GI (owner)        // 0.5.88: ultra 1 -> 2 (23 ms of the 66); 0.5.92: low/medium 4x4; 0.5.93: medium back to 2x2 (4x4 saved ~1 ms but looked blotchy and crawled)
-            constexpr int kGiRays[6] = { 1, 1, 1, 2, 2, 4 };  /* 0.26.4: ultra 3 -> 2, a trial (about 2 ms of an 8.7 ms pass) */  // insane 4       // 0.5.89: more rays per cell (noise); GI was 2.5 ms on Ultra; 0.6.41: ultra 4 -> 3 (ReSTIR GI reuses samples; GI 7-8.5 ms in the New Atlantis plaza)
+            constexpr int kGiRays[6] = { 1, 1, 2, 2, 2, 2 };  /* 0.57.8: insane 4 -> 2 (owner; still a cell per pixel) */  /* 0.57.6: medium 1 -> 2 (splotchy, owner) */  /* 0.26.4: ultra 3 -> 2, a trial (about 2 ms of an 8.7 ms pass) */  // insane 4       // 0.5.89: more rays per cell (noise); GI was 2.5 ms on Ultra; 0.6.41: ultra 4 -> 3 (ReSTIR GI reuses samples; GI 7-8.5 ms in the New Atlantis plaza)
             constexpr int kLampShadows[6] = { 2, 1, 2, 4, 8, 8 };  /* 0.5.92: medium 4 -> 2, low 2 -> 1 */    // 0.5.88: 16 -> 8 (the lamp pass caps at 8 anyway)
             refl.giTraceScale = kGiScale[reflQuality];
             refl.giRays = kGiRays[reflQuality];
@@ -881,7 +964,7 @@ namespace
         if (frame % 30 != 0) return;
         // 0.6.125: the choices come from OSF Settings when it has our page, else from Starlight.esm's globals.
         // -1 = no such value.
-        int rtValue = -1, qualityValue = -1, amountValue = -1, refractionValue = -1, effectValue[kMeCount]{ -1, -1, -1, -1, -1, -1, -1 };
+        int rtValue = -1, qualityValue = -1, amountValue = -1, refractionValue = -1, effectValue[kMeCount]{ -1, -1, -1, -1, -1, -1, -1, -1 };
         const char* source = "OSF Settings";
         static_assert(kMeCount == std::size(rt::osf::Values{}.effect));
         if (rt::osf::Values osf; rt::osf::Read(osf)) {
@@ -897,7 +980,8 @@ namespace
                 { &g_masterKey, VK_F8 }, { nullptr, VK_F7 }, { &g_benchKey, VK_F11 }, { &g_giKey, VK_NUMPAD1 }, { &g_rtLampKey, VK_NUMPAD2 },
                 { &g_sunToggleKey, VK_NUMPAD3 }, { &g_thinGlassKey, VK_NUMPAD4 }, { &g_localLightKey, VK_NUMPAD5 }, { &g_thickGlassKey, VK_NUMPAD6 },
                 { &g_glassSeparateKey, VK_NUMPAD7 }, { &g_glassReflKey, VK_NUMPAD8 }, { &g_sharpGlassKey, VK_NUMPAD9 },
-                { &g_reflectDebugKey, VK_NUMPAD0 }, { &g_probeKey, VK_DECIMAL }, { &g_pixCaptureKey, 0 }, { &g_litTestKey, 0 }, { &g_skipCycleKey, 0 } };
+                { &g_reflectDebugKey, VK_NUMPAD0 }, { &g_probeKey, VK_DECIMAL }, { &g_pixCaptureKey, 0 }, { &g_litTestKey, 0 }, { &g_skipCycleKey, 0 },
+                { &g_aoKey, VK_DIVIDE } };
             static int iniKey[rt::osf::kKeyCount];
             static int lastKey[rt::osf::kKeyCount];
             static bool keysInit = false;
@@ -999,7 +1083,7 @@ namespace
         }
         // 0.6.42: per-effect On/Off. Acted on when a value changes (first read: only an Off does something, so the ini's
         // choices stand until the menu says otherwise).
-        static int lastEffect[kMeCount]{ 1, 1, 1, 1, 1, 1, 1 };
+        static int lastEffect[kMeCount]{ 1, 1, 1, 1, 1, 1, 1, 1 };
         for (int e = 0; e < kMeCount; ++e) {
             const int eon = effectValue[e];
             if (eon < 0 || eon == lastEffect[e]) continue;
@@ -1029,6 +1113,7 @@ namespace
                     break;
                 case kMeRr: m.rrPaused = !eon; break;
                 case kMeWater: SetMenuEffect(e, eon != 0); break;  // F8 turns water off through thin glass
+                case kMeAo: SetMenuEffect(e, eon != 0); break;     // AO only runs after GI or RT lamps, which F8 has off
                 default: break;
                 }
             }
@@ -1120,7 +1205,7 @@ namespace
         rt::BlasSettings blas;
         blas.enabled = GetPrivateProfileIntW(L"RT", L"bEnableBLAS", 1, ini.c_str()) != 0;
         blas.buildsPerFrame = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iBlasBuildsPerFrame", 128, ini.c_str()));
-        blas.buildsAfterLoad = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iBlasBuildsAfterLoad", 0, ini.c_str()));  // 0.49.2
+        blas.buildsAfterLoad = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iBlasBuildsAfterLoad", 32, ini.c_str()));  // 0.49.2; 0.63.1: 32
         blas.skinGuard = GetPrivateProfileIntW(L"RT", L"bCharacterShadowGuard", 1, ini.c_str()) != 0;  // 0.5.215
         blas.holdScene = GetPrivateProfileIntW(L"RT", L"bHoldSceneChanges", 1, ini.c_str()) != 0;  // 0.5.216
         g_dropLeftovers = GetPrivateProfileIntW(L"RT", L"bDropLeftoversIndoors", 1, ini.c_str()) != 0;  // 0.37.20
@@ -1145,10 +1230,16 @@ namespace
         }
         {  // 0.5.106: after-load timing
             wchar_t a[32]{}, b[32]{};
-            GetPrivateProfileStringW(L"RT", L"fRtSettleSeconds", L"0", a, 32, ini.c_str());
+            GetPrivateProfileStringW(L"RT", L"fRtSettleSeconds", L"3", a, 32, ini.c_str());
             GetPrivateProfileStringW(L"RT", L"fRtFadeSeconds", L"1", b, 32, ini.c_str());
             rt::SetLoadTiming(static_cast<float>(_wtof(a)), static_cast<float>(_wtof(b)));
-            rt::SetFastReturn(GetPrivateProfileIntW(L"RT", L"bRtFastReturn", 1, ini.c_str()) != 0);  // 0.42.0; 0.48.7: off (load hangs); 0.49.6: on again (owner)
+            rt::SetFastReturn(GetPrivateProfileIntW(L"RT", L"bRtFastReturn", 0, ini.c_str()) != 0);  // 0.42.0; 0.48.7: off (load hangs); 0.49.6: on; 0.63.1: off again (load hangs)
+            const bool staged = GetPrivateProfileIntW(L"RT", L"bRtStagedReturn", 1, ini.c_str()) != 0;  // 0.62.14
+            rt::SetStagedReturn(staged);
+            const bool nearFirst = GetPrivateProfileIntW(L"RT", L"bRtNearFirst", 1, ini.c_str()) != 0;  // 0.64.0
+            rt::SetNearFirst(nearFirst);
+            REX::INFO("Starlight: after a load: near meshes first {} (only used without fast return)", nearFirst ? "on" : "off");
+            REX::INFO("Starlight: after a load: staged return {} (only used without fast return)", staged ? "on" : "off");
             REX::INFO("Starlight: after a load: wait {} s once the scene is ready, then fade in over {} s", static_cast<float>(_wtof(a)), static_cast<float>(_wtof(b)));
         }
         blas.alphaTest = GetPrivateProfileIntW(L"RT", L"bAlphaTest", 1, ini.c_str()) != 0;
@@ -1220,7 +1311,7 @@ namespace
             soak.lightStep = std::clamp(static_cast<float>(_wtof(sbuf)), 0.25f, 4.0f);
             soak.pictureGapSeconds = static_cast<int>(GetPrivateProfileIntW(L"Soak", L"iSoakPictureGapSeconds", -1, ini.c_str()));
             soak.maxPictures = static_cast<int>(GetPrivateProfileIntW(L"Soak", L"iSoakMaxPictures", 400, ini.c_str()));
-            soak.thumbnails = GetPrivateProfileIntW(L"Soak", L"bSoakThumbnails", 1, ini.c_str()) != 0;  // 0.5.209
+            soak.thumbnails = GetPrivateProfileIntW(L"Soak", L"bSoakThumbnails", 0, ini.c_str()) != 0;  // 0.5.209; 0.62.12: off unless the ini asks (last pass in several load hangs)
             soak.characterSizes = GetPrivateProfileIntW(L"Soak", L"bSoakCharacterSizes", 1, ini.c_str()) != 0;
             soak.gameState = GetPrivateProfileIntW(L"Soak", L"bSoakGameState", 1, ini.c_str()) != 0;
             REX::INFO("Starlight: settings [Soak] bSoakMonitor={} iSoakSweepSeconds={} iSoakProbeGapSeconds={} fSoakPopStep={:.2f}",
@@ -1314,6 +1405,7 @@ namespace
             refl.localLightScale = static_cast<float>(_wtof(buf));
             refl.localShadowRays = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iReflectionLocalShadowRays", 4, ini.c_str()));
             g_localLightKey = ReadKey(L"RT", L"iLocalLightKey", VK_NUMPAD5, ini);
+            g_aoKey = ReadKey(L"RT", L"iAOKey", VK_DIVIDE, ini);  // 0.63.0
             // 0.3.0: RT diffuse GI
             refl.giMode = (std::clamp)(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGI", 1, ini.c_str())), 0, 2);
             GetPrivateProfileStringW(L"RT", L"fGIStrength", L"0.85", buf, 32, ini.c_str());
@@ -1331,6 +1423,17 @@ namespace
             refl.giTraceScale = (std::clamp)(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGITraceScale", 2, ini.c_str())), 1, 4);  // 0.5.92: 4 allowed
             refl.giRays = (std::clamp)(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGIRays", 1, ini.c_str())), 1, 8);  // 0.4.8
             g_giKey = ReadKey(L"RT", L"iGIKey", VK_NUMPAD1, ini);
+            refl.giCharacters = GetPrivateProfileIntW(L"RT", L"bGICharacters", 1, ini.c_str()) != 0;  // 0.55.0
+            refl.rtao = GetPrivateProfileIntW(L"RT", L"bRTAO", 1, ini.c_str()) != 0;  // 0.57.0
+            {
+                wchar_t ao[32]{};
+                GetPrivateProfileStringW(L"RT", L"fRTAORadius", L"1.0", ao, 32, ini.c_str());
+                refl.aoRadius = (std::clamp)(static_cast<float>(_wtof(ao)), 0.05f, 10.0f);
+                GetPrivateProfileStringW(L"RT", L"fRTAOStrength", L"1.6", ao, 32, ini.c_str());
+                refl.aoStrength = (std::clamp)(static_cast<float>(_wtof(ao)), 0.0f, 2.0f);
+            }
+            refl.aoRays = (std::clamp)(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iRTAORays", 2, ini.c_str())), 1, 8);
+            refl.aoTraceScale = (std::clamp)(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iRTAOTraceScale", 2, ini.c_str())), 1, 4);
             refl.giSkyLight = GetPrivateProfileIntW(L"RT", L"bGISkyLight", 1, ini.c_str()) != 0;  // 0.6.1
             rt::SetFillLamps(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGameFillLamps", 0, ini.c_str())));  // 0.6.101; 0.6.130: default 0
             refl.giLightCache = GetPrivateProfileIntW(L"RT", L"bGILightCache", 1, ini.c_str()) != 0;  // 0.6.3
@@ -1347,12 +1450,15 @@ namespace
             refl.screenLightStrength = std::clamp(static_cast<float>(_wtof(buf)), 0.0f, 8.0f);
             g_refractionIni = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGlassRefraction", 1, ini.c_str()));  // 0.6.137; 0.32.1: thin pane on
             rt::SetGlassRefraction(g_refractionIni);
+            refl.rtLampSkin = GetPrivateProfileIntW(L"RT", L"bRTLampSkin", 1, ini.c_str()) != 0;  // 0.54.0
             refl.terminatorFix = GetPrivateProfileIntW(L"RT", L"bRTShadowTerminatorFix", 1, ini.c_str()) != 0;  // 0.6.5
             GetPrivateProfileStringW(L"RT", L"fGIScreenLight", L"1.0", buf, 32, ini.c_str());  // 0.3.3
             refl.giScreenLight = static_cast<float>(_wtof(buf));
             GetPrivateProfileStringW(L"RT", L"fScreenGlowBoost", L"2.0", buf, 32, ini.c_str());  // 0.5.144
             refl.screenGlowBoost = static_cast<float>(_wtof(buf));
             g_onScreenMessages = GetPrivateProfileIntW(L"RT", L"bOnScreenMessages", 1, ini.c_str()) != 0;  // 0.3.1
+            g_slowFrameGuard = GetPrivateProfileIntW(L"RT", L"bSlowFrameGuard", 1, ini.c_str()) != 0;  // 0.53.6
+            g_safeStartNonNvidia = GetPrivateProfileIntW(L"RT", L"bNonNvidiaSafeStart", 1, ini.c_str()) != 0;  // 0.53.5; 0.62.11: default 1
             refl.rtLamps = GetPrivateProfileIntW(L"RT", L"bRTLamps", 1, ini.c_str()) != 0;  // 0.4.0
             refl.hitLampShadowRays = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iHitLampShadowRays", 2, ini.c_str()));  // 0.4.5; 0.5.191: default 2
             refl.giLampShadowRays = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGILampShadowRays", 2, ini.c_str()));  // 0.5.136
@@ -1379,7 +1485,7 @@ namespace
             refl.rtLampAlphaRadius = static_cast<float>(_wtof(buf));
             refl.rtLampSampling = GetPrivateProfileIntW(L"RT", L"bRTLampSampling", 1, ini.c_str()) != 0;  // 0.5.286
             refl.rtLampReuse = GetPrivateProfileIntW(L"RT", L"bRTLampReuse", 1, ini.c_str()) != 0;  // 0.5.287
-            GetPrivateProfileStringW(L"RT", L"fFireFlicker", L"1.0", buf, 32, ini.c_str());  // 0.6.60
+            GetPrivateProfileStringW(L"RT", L"fFireFlicker", L"0.0", buf, 32, ini.c_str());  // 0.6.60
             refl.fireFlicker = static_cast<float>(_wtof(buf));
             GetPrivateProfileStringW(L"RT", L"fFireBrightness", L"1.6", buf, 32, ini.c_str());  // 0.6.61
             refl.fireBrightness = static_cast<float>(_wtof(buf));
@@ -2218,7 +2324,7 @@ namespace
         rt::soak::Event("KEY", std::format("{} -> {}", what, state));  // 0.5.205
         rt::overlay::Notify(what == "Warning" ? "WARN" : "KEY", std::format("{}: {}", what, state));  // 0.5.206
         rt::overlay::NoteState(what, state);
-        if (g_quietMessages.load() || (!g_onScreenMessages && !always)) return;
+        if (g_quietMessages.load() || campath::Playing() || (!g_onScreenMessages && !always)) return;  // 0.59.0: none in takes
         const auto* tasks = SFSE::GetTaskInterface();
         if (!tasks) return;
         std::string text = std::format("Starlight - {}: {}", what, state);  // 0.5.263: the mod's name (owner, 2026-12-02)
@@ -3058,6 +3164,7 @@ namespace
             { "Water reflections off", "Water Reflections off", kMeWater },
             { "Glass refraction off", "Glass Refraction off", -1, 4, 1, false, true },  // 0.44.2
             { "Ray Reconstruction off", "Ray Reconstruction off", kMeRr },
+            { "RT ambient occlusion off", "RT Ambient Occlusion off", kMeAo },  // 0.62.0
             { "Reflection amount Less", "Reflection Amount level 1 (lowest)", -1, 4, 0, false, false, true },  // 0.46.0: every level, short steps
             { "Reflection amount level 2", "Reflection Amount level 2", -1, 4, 1, false, false, true },
             { "Reflection amount level 3", "Reflection Amount level 3 (default)", -1, 4, 2, false, false, true },
@@ -3073,7 +3180,7 @@ namespace
         };
         // The first picture also stands for these: the same settings, so no second wait.
         constexpr const char* kSameAsFirst[] = { "Reflections on", "Bounce lighting on", "RT lamps on", "Sun shadows on", "Glass reflections on", "Water reflections on",
-            "Ray Reconstruction on", "Glass refraction on", "Reflection amount Medium", "Quality Ultra" };
+            "Ray Reconstruction on", "RT ambient occlusion on", "Glass refraction on", "Reflection amount Medium", "Quality Ultra" };
         constexpr int kCount = static_cast<int>(std::size(kSteps));
         // The first wait covers the holster animation and the HUD leaving.
         constexpr std::uint64_t kFirstMs = 8000, kSettleMs = 5000, kInsaneMs = 10000, kMeasureMs = 10000;
@@ -3325,6 +3432,10 @@ namespace
             RestoreHud();
         }
 
+        // 0.62.11: the benchmark leaves Bounce Lighting and RT Lamps off on a card that is not NVIDIA: it forced them on at
+        // Ultra and an RX 7700 XT's GPU hung within half a second, twice, taking the PC with it (Boscorodac, 0.53.7).
+        static bool TooHeavyForCard(int e) { return (e == kMeGi || e == kMeLamps) && rt::report::NotNvidia(); }
+
         void Begin(int step)
         {
             if (g_step >= 0 && kSteps[g_step].allOff) UndoAllOff();
@@ -3333,7 +3444,7 @@ namespace
             // Back to everything on at this step's level, then the one thing it changes.
             ApplyQuality(s.level, s.level, "benchmark");
             for (int e = 0; e < kMeCount; ++e)
-                if (e != kMeGlass || s.level != 1) SetMenuEffect(e, true);
+                if (e != kMeGlass || s.level != 1) SetMenuEffect(e, !TooHeavyForCard(e));
             float gloss = 0.0f, strength = 0.0f;
             ReflLevelLook(s.amount, gloss, strength);  // 0.45.0: 10 levels
             rt::SetReflectionLook(gloss, strength);
@@ -3399,7 +3510,7 @@ namespace
                 if (g_csv)
                     std::fprintf(g_csv, "step,setting,picture,fps,frame ms,worst frame ms,RT ms,bounce ms,reflections ms,lamps ms,sun ms,glass ms,scene ms,"
                                         "video memory MB,place,position,p50 ms,p95 ms,p99 ms,frames,"
-                                        "core MHz,lowest core MHz,memory MHz,watts,GPU temp C,GPU load %%\n");
+                                        "core MHz,lowest core MHz,memory MHz,watts,GPU temp C,GPU load %%,AO ms\n");
             }
             REX::INFO("Starlight: [bench] start: quality was {} / {} at \"{}\" {}, {} steps, results in {}", g_refl, g_shadow, place, where,
                 kCount, rt::report::NoUser(g_dir.string()));
@@ -3408,8 +3519,10 @@ namespace
             Announce("Benchmark", std::format("about {} minutes: hands off", (kFirstMs - kSettleMs + kInsaneMs - kSettleMs + (kCount - 5 - (g_devCopy ? 0 : 1)) * (kSettleMs + kMeasureMs) + 5 * (kBriefSettleMs + kBriefMeasureMs) + 30000) / 60000), true);
             for (int e = 0; e < kMeCount; ++e) {
                 g_effects[e] = g_menuEffectOn[e].load();
-                g_menuEffectOn[e] = true;
+                g_menuEffectOn[e] = !TooHeavyForCard(e);
             }
+            if (rt::report::NotNvidia())
+                REX::INFO("Starlight: [bench] not an NVIDIA card: Bounce Lighting and RT Lamps stay off for the whole run");
             HoldIdleCamera(true);
             rt::overlay::HoldHidden(true);
             g_quietMessages = true;
@@ -3448,10 +3561,10 @@ namespace
                 const std::string place = rt::soak::Enabled() ? rt::soak::GetSummary().place : std::string();
                 float cam[3]{};
                 rt::soak::CameraPosition(cam);
-                const std::string line = std::format("{},\"{}\",{},{:.2f},{:.2f},{:.1f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{},\"{}\",{:.0f} {:.0f} {:.0f},{:.2f},{:.2f},{:.2f},{},{:.0f},{},{:.0f},{:.1f},{},{:.0f}\n",
+                const std::string line = std::format("{},\"{}\",{},{:.2f},{:.2f},{:.1f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{},\"{}\",{:.0f} {:.0f} {:.0f},{:.2f},{:.2f},{:.2f},{},{:.0f},{},{:.0f},{:.1f},{},{:.0f},{:.2f}\n",
                     g_rows.size(), label, s.shot, 1000.0 / frameMs, frameMs, g_worstMs, total, bounce, refl, lamps, sun, glass, scene,
                     mb, place, cam[0], cam[1], cam[2], p50, p95, p99, sorted.size(),
-                    g_card.core / samples, g_card.lowCore, g_card.mem / samples, g_card.watts / samples, g_card.temp, g_card.load / samples);
+                    g_card.core / samples, g_card.lowCore, g_card.mem / samples, g_card.watts / samples, g_card.temp, g_card.load / samples, ms[rt::soak::kGpuAo]);
                 std::fputs(line.c_str(), g_csv);
                 std::fflush(g_csv);
             }
@@ -4285,6 +4398,8 @@ namespace
                     // 0.2.59: like the main reflection pass, never trace while the scene is loading: BLASes are freed and
                     // rebuilt then, and the last TLAS can still point at them (0.2.58 hung the GPU on a save load here).
                     outcome = "skipped: scene loading";
+                } else if (!rt::ReturnStageOpen(rt::kReturnGlass)) {  // 0.62.14
+                    outcome = "paused: starting after a load";
                 } else if (!rt::LookupRtv(t_state.rtvs[0].ptr, target, fmt) || !target) {
                     outcome = "skipped: HDR target not tracked";
                 } else if (base == UINT32_MAX || !rt::LookupGpuTableAny(t3, 0, dv) || !dv.texture || !rt::LookupGpuTableAny(t3, 2, mv) ||
@@ -4333,7 +4448,7 @@ namespace
             t_particleLighting = true;
             const auto r = original(self, ctx, resources);
             t_particleLighting = false;
-            if (g_listHooksReady && rt::GetTlasAddress() && !rt::SceneSettling() && rt::AirShadowsWanted())
+            if (g_listHooksReady && rt::GetTlasAddress() && !rt::SceneSettling() && rt::ReturnStageOpen(rt::kReturnLamps) && rt::AirShadowsWanted())
                 ShadowSteam(g_particleLevel[I] - 1);
             return r;
         }
@@ -4341,7 +4456,7 @@ namespace
             const auto r = original(self, ctx, resources);
             // 0.6.110: RT lamp shadows in the volume the pass just wrote. Only with its bindings exactly as logged by 0.6.109:
             // table 4 +1 = the 256x192x96 output, +8 = the 256-byte fog constants; table 3 +0 = PerScene.
-            if (rt::AirShadowsWanted() && g_listHooksReady && t_state.list && rt::GetTlasAddress() && !rt::SceneSettling()) {
+            if (rt::AirShadowsWanted() && g_listHooksReady && t_state.list && rt::GetTlasAddress() && !rt::SceneSettling() && rt::ReturnStageOpen(rt::kReturnLamps)) {
                 const auto t3 = t_state.computeTables[3], t4 = t_state.computeTables[4];
                 rt::BufferView out{}, data{}, scene{};
                 const char* result = "skipped: the fog pass's bindings differ";
@@ -4475,7 +4590,9 @@ namespace
                         if (tf != now && g_rtStaleRuns.fetch_add(1) < 20) {
                             REX::INFO("Starlight: [flicker] frame {}: ran on the TLAS from frame {} (same command list) instead of skipping", now, tf);
                         }
-                        if (rt::ReflectionDebugMode() != 0) {
+                        if (rt::ReflectionDebugMode() != 0 && !rt::ReturnStageOpen(rt::kReturnReflections)) {  // 0.62.14
+                            outcome = "paused: starting after a load";
+                        } else if (rt::ReflectionDebugMode() != 0) {
                             {
                                 rt::soak::CpuScope cpuRefl(rt::soak::kCpuRefl);  // 0.5.208
                                 outcome = rt::RecordReflectionDebug(GetEngineDevice(), list, in);
@@ -4494,7 +4611,7 @@ namespace
                         const char* gi = nullptr;
                         {
                             rt::soak::CpuScope cpuGi(rt::soak::kCpuGi);  // 0.5.208
-                            gi = rt::RecordGi(GetEngineDevice(), list, in, rt0);
+                            gi = rt::ReturnStageOpen(rt::kReturnGi) ? rt::RecordGi(GetEngineDevice(), list, in, rt0) : "paused: starting after a load";
                         }
                         rt::PassTimerEnd(0, list, std::string_view(gi).starts_with("applied"));
                         if (std::string_view(gi).starts_with("applied")) {
@@ -4506,12 +4623,24 @@ namespace
                         const char* lamps = nullptr;
                         {
                             rt::soak::CpuScope cpuLamps(rt::soak::kCpuLamps);  // 0.5.208
-                            lamps = rt::RecordDirectLights(GetEngineDevice(), list, in, rt0, in.target);
+                            lamps = rt::ReturnStageOpen(rt::kReturnLamps) ? rt::RecordDirectLights(GetEngineDevice(), list, in, rt0, in.target) : "paused: starting after a load";
                         }
                         rt::PassTimerEnd(1, list, std::string_view(lamps).starts_with("applied"));
                         if (std::string_view(lamps).starts_with("applied")) rt::MarkRecorded(list, rt::kMarkLamps, g_frameCounter.load());  // 0.5.203
+                        // 0.57.0: ray-traced ambient occlusion over what GI and the RT lamps just wrote into RT0.
+                        if (rt0 && rt::ReturnStageOpen(rt::kReturnLamps) && (std::string_view(gi).starts_with("applied") || std::string_view(lamps).starts_with("applied"))) {
+                            rt::PassTimerBegin(12, GetEngineDevice(), list);
+                            const char* ao = rt::RecordAo(GetEngineDevice(), list, in, rt0);
+                            rt::PassTimerEnd(12, list, std::string_view(ao) == "applied");
+                            if (std::string_view(ao) == "applied") RestoreComputeState(list, t_state);
+                            static const char* aoLast = nullptr;
+                            if (ao != aoLast) {
+                                aoLast = ao;
+                                REX::INFO("Starlight: [AO] ray-traced ambient occlusion: {}", ao);
+                            }
+                        }
                         // 0.5.0: guide images for DLSS Ray Reconstruction; 0.5.4: only while the game is actually running DLSS
-                        if (rt::RayReconstructionWanted() && rt0 && rt::DlssRunning()) {
+                        if (rt::RayReconstructionWanted() && rt0 && rt::DlssRunning() && rt::ReturnStageOpen(rt::kReturnRr)) {
                             const D3D12_RESOURCE_DESC rd = rt0->GetDesc();
                             rt::PassTimerBegin(4, GetEngineDevice(), list);
                             const char* rr = rt::RecordRrGuides(GetEngineDevice(), list, in, static_cast<UINT>(rd.Width), rd.Height);
@@ -4682,8 +4811,27 @@ namespace
                 static std::once_flag s_overlayOnce;  // 0.5.206: the overlay window, once the game renders
                 std::call_once(s_overlayOnce, [] { rt::overlay::Start(g_overlaySettings, OverlayLive, OverlayKeys); });
             }
+            PollMenuPause();  // 0.55.2
+            if (g_devCopy)  // 0.59.0: camera tracks
+                campath::Poll([](const char* state) { Announce("Camera track", state, true); });
             if (g_frameCounter.load() % 20 == 0) PollLoadReset();  // 0.6.65; 0.6.92: always (the load signal), resets only with bResetOnLoad
             rt::report::FrameTick(rt::SceneLoading() || rt::SceneSettling());  // 0.6.68
+            if (g_frameCounter.load() == 30 && g_safeStartNonNvidia && rt::report::NotNvidia() && !g_masterOff.load() && !g_baselineOff.load()) {
+                // 0.53.5: the first AMD logs (RX 7700 XT, 12 GB, 0.53.4, Medium) took 340-900 ms of GPU time per frame, ~310 ms of it Bounce
+                // Lighting and ~110 ms RT Lamps (about 100x an RTX 5080), and froze the game for minutes after a load. Until the slow path is
+                // found those two could start off on a card that is not NVIDIA. 0.62.0 (owner): only with bNonNvidiaSafeStart=1; the slow-frame guard
+                // (bSlowFrameGuard) still switches them off. 0.62.11 (owner): on again by default.
+                g_menuEffectOn[kMeGi] = false;
+                g_menuEffectOn[kMeLamps] = false;
+                SetMenuEffect(kMeGi, false);
+                SetMenuEffect(kMeLamps, false);
+                g_masterSaved.gi = 0;
+                g_masterSaved.lamps = 0;
+                REX::INFO("Starlight: [safe start] this card is not NVIDIA: Bounce Lighting and RT Lamps start off (very slow on the AMD cards tested so far); "
+                          "switch them on with their keys, or Off then On in the menu; bNonNvidiaSafeStart=0 in Starlight.ini keeps them on");
+                rt::soak::Event("SAFE", "not an NVIDIA card: Bounce Lighting and RT Lamps start off");
+                Announce("Safe start", "Bounce Lighting and RT Lamps are off on this card (slow); use their keys to try them", true);
+            }
             if (g_frameCounter.load() == 600) rt::report::LogModules();  // 0.6.68: by then overlays and injectors are in
             if (rt::soak::Enabled() && rt::soak::GetSettings().gameState && g_frameCounter.load() % 60 == 0) PollGameState();  // 0.5.208; 0.5.209: + switch
             if (rt::soak::Enabled()) {  // 0.5.205
@@ -4717,6 +4865,36 @@ namespace
                     }
                 }).detach();
                 REX::INFO("Starlight: GPU crash watchdog started");
+            });
+            // 0.53.6: slow-frame guard. The first AMD logs froze the game for minutes after a load with Bounce Lighting taking 0.3 to 0.9 s a frame.
+            // A thread counts game frames each second; under 10 a second (0.62.11; was 4) for 8 seconds in a row (game in front, no load, no benchmark) switches
+            // Bounce Lighting off, and 8 more slow seconds RT Lamps. It runs off the render thread, so it works while frames crawl.
+            static std::once_flag guardOnce;
+            if (g_slowFrameGuard) std::call_once(guardOnce, [] {
+                std::thread([] {
+                    std::uint64_t last = g_frameCounter.load();
+                    int slow = 0;
+                    for (;;) {
+                        Sleep(1000);
+                        const std::uint64_t cur = g_frameCounter.load();
+                        const std::uint64_t frames = cur - last;
+                        last = cur;
+                        DWORD pid = 0;
+                        GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+                        const bool skip = pid != GetCurrentProcessId() || g_guardHold.load() || rt::SceneLoading() || rt::SceneSettling() || g_quietMessages.load() ||
+                                          g_masterOff.load() || g_baselineOff.load() || (rt::GiMode() == 0 && rt::DirectLightsMode() == 0);
+                        if (skip || frames >= 10) { slow = 0; continue; }  // 0.62.11: was 4; an RX 7700 XT sat at 4.1 for 7 minutes
+                        if (++slow < 8) continue;
+                        slow = 0;
+                        const int e = rt::GiMode() != 0 ? kMeGi : kMeLamps;
+                        g_menuEffectOn[e] = false;
+                        SetMenuEffect(e, false);
+                        REX::WARN("Starlight: [slow frames] under 10 frames a second for 8 s: {} switched off (bSlowFrameGuard=0 in Starlight.ini turns this guard off)", kMeName[e]);
+                        rt::soak::Event("SAFE", std::format("under 10 fps for 8 s: {} switched off", kMeName[e]));
+                        Announce("Slow frames", std::format("{} switched off; use its key to try it again", kMeName[e]), true);
+                    }
+                }).detach();
+                REX::INFO("Starlight: slow-frame guard started");
             });
             static bool toggleWasDown = false;  // live RT sun shadow on/off for same-view comparisons
             const bool toggleDown = g_sunToggleKey && (KeyState(g_sunToggleKey) & 0x8000) != 0;
@@ -4769,8 +4947,11 @@ namespace
                     { VK_SUBTRACT, 8, "Steam and fog shadows", "off", "on", true } };  // 0.6.110: Ctrl+Numpad - (0.6.114: three settings)
                 static bool featWasDown[8]{};
                 const bool ctrl = DevMod(VK_CONTROL);
+                const bool alt = DevMod(VK_MENU);  // 0.57.0: Alt + these keys are the RT AO keys below
                 for (int i = 0; i < 8 && g_devCopy; ++i) {  // 0.6.116: developers only (testers and users can't hit them)
-                    const bool down = (KeyState(kFeat[i].vk) & 0x8000) != 0 && ctrl == kFeat[i].ctrl;
+                    // 0.63.0: the plain ambient occlusion key wins over a developer test on the same key (Numpad /)
+                    const bool down = (KeyState(kFeat[i].vk) & 0x8000) != 0 && ctrl == kFeat[i].ctrl && !alt &&
+                                      (kFeat[i].ctrl || kFeat[i].vk != g_aoKey);
                     if (down && !featWasDown[i] && kFeat[i].bit == 6) {  // 0.6.100: three settings
                         static constexpr const char* kFill[3] = { "all on", "off, spot lamps stay (default)", "all off (test)" };
                         const char* state = kFill[rt::CycleFillLamps()];
@@ -4788,10 +4969,37 @@ namespace
                     }
                     featWasDown[i] = down;
                 }
+                // 0.57.0: Alt+Numpad / = RT AO on/off, * = AO view, - = strength, + = radius
+                static constexpr int kAoKeys[4] = { VK_DIVIDE, VK_MULTIPLY, VK_SUBTRACT, VK_ADD };
+                static bool aoWasDown[4]{};
+                for (int i = 0; i < 4 && g_devCopy; ++i) {
+                    const bool down = alt && !ctrl && (KeyState(kAoKeys[i]) & 0x8000) != 0;
+                    if (down && !aoWasDown[i]) {
+                        const char* name = "RT ambient occlusion";
+                        std::string state;
+                        if (i == 0) state = rt::ToggleAo() ? "on" : "off";
+                        else if (i == 1) { name = "RT AO view"; state = rt::ToggleAoView() ? "on (occlusion alone, on grey)" : "off"; }
+                        else if (i == 2) { name = "RT AO strength"; state = std::format("{:.1f}", rt::CycleAoStrength()); }
+                        else { name = "RT AO radius"; state = std::format("{:.1f} m", rt::CycleAoRadius()); }
+                        REX::INFO("Starlight: {} -> {}", name, state);
+                        Announce(name, state.c_str());
+                    }
+                    aoWasDown[i] = down;
+                }
             }
             static bool masterWasDown = false;  // 0.5.77: F8 = every RT effect off / back on
             const bool masterDown = g_masterKey && (KeyState(g_masterKey) & 0x8000) != 0;
-            const int menuReq = g_menuRtRequest.exchange(-1);  // 0.5.92: Gameplay Options On/Off
+            const int trackReq = campath::TakeRtRequest();  // 0.59.0: a camera track plays with RT off, then on
+            const int menuReq = trackReq >= 0 ? trackReq : g_menuRtRequest.exchange(-1);  // 0.5.92: Gameplay Options On/Off
+            if (g_devCopy) {  // 0.59.0: Alt+Page Up records a camera track, Alt+Page Down plays it
+                static bool recWas = false, playWas = false;
+                const bool alt = (KeyState(VK_MENU) & 0x8000) != 0;
+                const bool rec = alt && (KeyState(VK_PRIOR) & 0x8000) != 0, play = alt && (KeyState(VK_NEXT) & 0x8000) != 0;
+                if (rec && !recWas) campath::ToggleRecord();
+                if (play && !playWas) campath::TogglePlay();
+                recWas = rec;
+                playWas = play;
+            }
             const bool rtIsOff = g_masterOff.load() || g_baselineOff.load();
             // 0.6.66: Ctrl+F8 = wipe the ray-traced scene (0.6.65 used Ctrl+Alt+Numpad ., which Windows takes as Ctrl+Alt+Del)
             const bool resetPress = masterDown && !masterWasDown && DevMod(VK_CONTROL);
@@ -4925,6 +5133,10 @@ namespace
             }
             if (thickDown && !thickWasDown && !kCtrl && !kAlt) HotEffect(kMeWater);  // 0.46.7: Numpad 6 = Water Reflections
             thickWasDown = thickDown;
+            static bool aoKeyWasDown = false;  // 0.63.0: RT ambient occlusion on / off
+            const bool aoKeyDown = g_aoKey && (KeyState(g_aoKey) & 0x8000) != 0;
+            if (aoKeyDown && !aoKeyWasDown && !kCtrl && !kAlt) HotEffect(kMeAo);
+            aoKeyWasDown = aoKeyDown;
             static bool lampWasDown = false;  // 0.4.0: RT lamps on / off
             const bool lampDown = g_rtLampKey && (KeyState(g_rtLampKey) & 0x8000) != 0;
             if (lampDown && !lampWasDown) {
@@ -4982,6 +5194,13 @@ namespace
             sepWasDown = sepDown;
             static bool thinWasDown = false;  // 0.2.51 (G3): thin-glass RT reflections on/off
             const bool thinDown = g_thinGlassKey && (KeyState(g_thinGlassKey) & 0x8000) != 0;
+            if (thinDown && !thinWasDown && kAlt && kCtrl && g_devCopy) {  // 0.62.9: first-person reflection test
+                static constexpr const char* k[4] = { "off (normal)", "1 of 3: your FIRST-PERSON body", "2 of 3: your THIRD-PERSON body",
+                    "3 of 3: third-person body, LAST POSE HELD (visit third person once)" };
+                const char* state = k[rt::CyclePlayerReflectTest()];
+                REX::INFO("Starlight: First-person reflection test -> {}", state);
+                Announce("First-person reflection test", state, true);
+            }
             if (thinDown && !thinWasDown && kAlt && !kCtrl && g_devCopy) {  // 0.6.120: Alt+Numpad 4 = settings benchmark
                 hunt::Stop("stopped");
                 bench::Toggle();
@@ -5003,6 +5222,13 @@ namespace
                 g_waterRtOnly = only;
                 REX::INFO("Starlight: water reflections -> {}", only ? "RT only" : "RT + the game's");
                 Announce("Water reflections", only ? "ray traced only" : "ray traced + the game's");
+            }
+            if (glassDown && !waterWasDown && kCtrl && kAlt && g_devCopy) {  // 0.62.3: which character parts shadow characters
+                static constexpr const char* k[4] = { "normal (full character shadows)", "1 of 3: other parts 4 to 20 cm only",
+                    "2 of 3: NO CHARACTER SHADOWS ON CHARACTERS", "3 of 3: NO CHARACTER SHADOWS AT ALL (floors too)" };
+                const char* state = k[rt::CycleCharCasters()];
+                REX::INFO("Starlight: Character lamp shadow test -> {}", state);
+                Announce("Character lamp shadow test", state, true);
             }
             waterWasDown = glassDown;
             g_waterRtOnlyNow = g_waterRtOnly.load() && g_waterRtPass && rt::ThinGlassMode() != 0;
@@ -5055,7 +5281,7 @@ namespace
             // 0.1.10: once per frame, build BLASes/TLAS on this command list.
             // 0.1.13: then trace the sun shadow into the contact mask on the same list.
             const std::uint64_t frame = g_frameCounter.load();
-            if (t_state.list && sceneTable.ptr && g_lastRtFrame.exchange(frame) != frame) {
+            if (t_state.list && sceneTable.ptr && !rt::MenuPaused() && g_lastRtFrame.exchange(frame) != frame) {  // 0.55.2: not in menus
                 t_injecting = true;
                 LARGE_INTEGER cpuStart, cpuEnd, qpf;
                 QueryPerformanceCounter(&cpuStart);
@@ -5307,7 +5533,7 @@ namespace
         if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc)))
             r.push_back({ "RAM", std::format("{:.2f} GB in use by the game ({:.2f} GB committed)", pmc.WorkingSetSize / 1073741824.0, pmc.PrivateUsage / 1073741824.0) });
         {
-            static const char* const kNames[] = { "BLAS", "TLAS", "sun", "soft", "reflections", "GI", "lamps", "glass", "capture", "RR guides" };
+            static const char* const kNames[] = { "BLAS", "TLAS", "sun", "soft", "reflections", "GI", "lamps", "glass", "capture", "RR guides", "RT AO" };
             double total = 0;
             std::string parts;
             for (std::uint32_t c = 0; c < rt::soak::kGpuChannels; ++c) {
@@ -5362,6 +5588,7 @@ namespace
         row(n0, "RT reflections: off / RT / debug views", rt::ReflectionDebugName(rt::ReflectionDebugMode()));
         row(n5 + " / Ctrl+" + n0, "DLSS Ray Reconstruction on / off", rt::RrPaused() ? "off (plain DLSS)" : (rt::RayReconstructionRunning() ? "on (running)" : "on (not running now)"));
         head("Global illumination and lamps");
+        row(VkName(g_aoKey), "RT ambient occlusion on / off", on(g_menuEffectOn[kMeAo].load()));
         row(n1, "Bounce lighting (GI) on / off", rt::GiModeName(rt::GiMode()));
         row("Ctrl+" + n5, "GI debug view (GI light alone) on / off", rt::GiMode() == 2 ? "on" : "-");
         row("Alt+" + n1, "Stable scene detail (no shadow pops from detail swaps)", on(rt::RigidLod1()));

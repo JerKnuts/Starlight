@@ -22,6 +22,9 @@
 #include "generated/RtGiRestirTCS.h"
 #include "generated/RtGiRestirSCS.h"
 #include "generated/RtGiResolveCS.h"
+#include "generated/RtAoTraceCS.h"
+#include "generated/RtAoTemporalCS.h"
+#include "generated/RtAoApplyCS.h"
 #include "generated/RtScreenReflCS.h"  // 0.6.106
 #include "generated/RtCoverCheckCS.h"  // 0.24.13
 #include "generated/RtScreenGiCS.h"
@@ -168,6 +171,13 @@ namespace rt
         ComPtr<ID3D12PipelineState> g_giCapturePso;   // 0.3.3: last frame's lit image for GI
         ComPtr<ID3D12PipelineState> g_reflTemporalPso;  // 0.3.4: temporal accumulation of RT reflections
         ComPtr<ID3D12PipelineState> g_dlCullPso, g_dlShadePso;  // 0.4.0: RT direct lighting from the game's lamps
+        ComPtr<ID3D12PipelineState> g_aoTracePso, g_aoTemporalPso, g_aoApplyPso;  // 0.57.0: ray-traced ambient occlusion
+        ComPtr<ID3D12Resource>      g_aoBuf, g_aoIo, g_aoRb;  // history and counters; a copy of RT0; counter readback
+        std::uint64_t               g_aoBufBytes = 0, g_aoIoBytes = 0, g_aoMs = 0, g_aoLogMs = 0;
+        UINT                        g_aoW = 0, g_aoH = 0, g_aoTs = 0, g_aoFrame = 0;
+        std::uint32_t               g_aoCount[3]{};
+        std::atomic<bool>           g_aoFlip{ false }, g_aoView{ false }, g_aoMenuOff{ false };
+        std::atomic<float>          g_aoStrengthKey{ 0.0f }, g_aoRadiusKey{ 0.0f };  // 0 = the ini value
         ComPtr<ID3D12PipelineState> g_lightCopyPso;  // 0.4.3: GPU copy of the game's lamp list
         std::atomic<std::uint64_t> g_loadSkips{ 0 };  // 0.45.2: thumbnail / light-copy passes skipped while a save loads (logged when the scene is ready)
         // 0.5.0: DLSS Ray Reconstruction guide images (diffuse albedo, specular albedo, normal+roughness, hit distance)
@@ -200,6 +210,9 @@ namespace rt
         std::atomic<bool>           g_dlNoTerminator{ false };  // 0.6.5: debug, Ctrl+Alt+Numpad 3
         std::atomic<bool>           g_dlNoSampling{ false };  // 0.5.286: debug, Ctrl+Alt+Numpad 2
         std::atomic<bool>           g_dlAllLampsFlip{ false };  // 0.6.74: Ctrl+Numpad 2 flips bRTAllLampShadows
+        std::atomic<int>            g_playerReflTest{ 0 };  // 0.62.9: dev, Ctrl+Alt+Numpad 4
+        std::atomic<int>            g_dlCharCasters{ 0 };  // 0.62.3: dev, Ctrl+Alt+Numpad 8: which character parts shadow characters
+        std::atomic<bool>           g_thirdPersonView{ false };  // 0.53.8: the camera sees the player from outside
         std::atomic<int>            g_dlTestView{ 0 };  // 0.29.0: Ctrl+Numpad 6: lamp test views
         std::atomic<bool>           g_giNoSky{ false };  // 0.6.1: debug, Ctrl+Alt+Numpad 1
         std::atomic<int>            g_giBouncesKey{ 0 };  // 0.6.142: 0 = the settings' value, else 1..3 (Alt+Numpad 5)
@@ -366,13 +379,13 @@ namespace rt
         {
             if (!g_giCacheRb) return;
             void* m = nullptr;
-            const D3D12_RANGE r{ 0, 48 };
+            const D3D12_RANGE r{ 0, 52 };
             if (FAILED(g_giCacheRb->Map(0, &r, &m)) || !m) return;
-            std::uint32_t c[12];  // 0.6.11: + 32 epoch, 36 emitters that qualified
+            std::uint32_t c[13];  // 0.6.11: + 32 epoch, 36 emitters that qualified; 0.55.0: 48 character cells
             std::memcpy(c, m, sizeof(c));
             const D3D12_RANGE none{ 0, 0 };
             g_giCacheRb->Unmap(0, &none);
-            static std::uint32_t lc[12]{};
+            static std::uint32_t lc[13]{};
             static auto lastLog = std::chrono::steady_clock::now();
             const auto now = std::chrono::steady_clock::now();
             if (now - lastLog < std::chrono::seconds(10)) return;
@@ -385,7 +398,9 @@ namespace rt
             bool reset = c[7] < lc[7];
             for (int k = 0; k < 7; ++k) reset |= c[k] - lc[k] > 0x80000000u;
             for (int k = 0; k < 8; ++k) d[k] = reset ? c[k] : c[k] - lc[k];
+            const std::uint32_t charCells = reset || c[12] < lc[12] ? c[12] : c[12] - lc[12];  // 0.55.0
             std::memcpy(lc, c, sizeof(c));
+            if (charCells) REX::INFO("Starlight: [gicache] last 10 s: {} character cells traced with fixed rays", charCells);
             if (d[0] == 0 && d[2] == 0 && d[4] == 0) return;
             const bool emOn = GetTickCount64() - g_emDlMs < 2000;
             REX::INFO("Starlight: [gicache] last 10 s: bounce rays hitting off screen {} (cache answered {:.0f}%), off-screen reflection hits {} "
@@ -544,6 +559,8 @@ namespace rt
                       "albedo ({:.3f}, {:.3f}, {:.3f}) f0 ({:.3f}, {:.3f}, {:.3f}) rough {:.3f} metal {:.3f} type {}",
                 v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18],
                 v[19], v[20], v[21], v[22], v[23], v[24], v[25], v[26], static_cast<int>(v[27]));
+            REX::INFO("Starlight: [lamps]   skin shading there: {} (albedo alpha {}, highlight roughness {:.3f} and {:.3f})",
+                v[28] > 0.5f ? "used" : "not used", static_cast<int>(v[29]), v[30], v[31]);  // 0.54.0
             REX::INFO("Starlight: [lamps]   flashlight terms there: E ({:.4g}, {:.4g}, {:.4g}) D {:.4g} F ({:.4g}, {:.4g}, {:.4g}) vis {:.4g} "
                       "specular ({:.4g}, {:.4g}, {:.4g}) att {:.4g} diffuse ({:.4g}, {:.4g}, {:.4g}) N.L {:.3f}",
                 w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15]);
@@ -1003,6 +1020,9 @@ namespace rt
                 { "indoor leftover scan", g_RtPhantomScanCS, sizeof(g_RtPhantomScanCS), &g_phantomScanPso },
                 { "GI temporal", g_RtGiTemporalCS, sizeof(g_RtGiTemporalCS), &g_giTemporalPso },
                 { "GI resolve", g_RtGiResolveCS, sizeof(g_RtGiResolveCS), &g_giResolvePso },
+                { "AO trace", g_RtAoTraceCS, sizeof(g_RtAoTraceCS), &g_aoTracePso },  // 0.57.0
+                { "AO temporal", g_RtAoTemporalCS, sizeof(g_RtAoTemporalCS), &g_aoTemporalPso },
+                { "AO apply", g_RtAoApplyCS, sizeof(g_RtAoApplyCS), &g_aoApplyPso },
                 { "ReSTIR GI temporal", g_RtGiRestirTCS, sizeof(g_RtGiRestirTCS), &g_giRestirTPso },
                 { "ReSTIR GI spatial", g_RtGiRestirSCS, sizeof(g_RtGiRestirSCS), &g_giRestirSPso },
                 { "GI capture", g_RtGiCaptureCS, sizeof(g_RtGiCaptureCS), &g_giCapturePso },
@@ -1361,6 +1381,7 @@ namespace rt
         list->SetComputeRootSignature(g_sig.Get());
         list->SetPipelineState(composite ? g_tracePso.Get() : g_pso.Get());  // 0.37.41
         c.flags |= BindLocalLights(list, in.perScene, in.tlas);  // 0.2.58
+        if (rt::PlayerReflectTest() != 0) c.flags |= 32768u;    // 0.62.9: test: reflections may hit the player
         // 0.2.65: F8 dump of the screen-centre pixel (resolve pass), read back a few passes later
         if (g_mainDumpPending > 0 && --g_mainDumpPending == 0 && g_mainDumpReadback) {
             void* m = nullptr;
@@ -1680,9 +1701,11 @@ namespace rt
              g_settings.sunIntensity, g_settings.ambient,
              (std::max)(g_settings.giRayLength, 1.0f),
              // 0.6.14: ReSTIR GI's cells are clean enough for a shorter history: GI reacts faster to lights and motion
-             (std::max)(restir ? (std::min)(g_settings.giRestirHistory, g_settings.giHistory) : g_settings.giHistory, 1.0f), g_settings.probeAmbient,
+             // 0.57.5: with 1 ray per cell (Low, Medium) twice the reuse history: 2+ rays looked fine, 1 ray splotchy (owner)
+             (std::max)(restir ? (std::min)(g_settings.giRestirHistory * (g_settings.giRays <= 1 ? 2.0f : 1.0f), g_settings.giHistory) : g_settings.giHistory, 1.0f), g_settings.probeAmbient,
              (std::clamp)(g_settings.screenGlowBoost, 0.0f, 8.0f),  // 0.5.144: MinWeight slot = GiGlowBoost in the GI pass
-             static_cast<UINT>(g_giFrame), raw ? 0.0f : (std::max)(g_settings.giRadius, 0.0f), ts,
+             // 0.57.5: and a 1.5x wider filter (GiResolve also takes more taps then)
+             static_cast<UINT>(g_giFrame), raw ? 0.0f : (std::max)(g_settings.giRadius, 0.0f) * (g_settings.giRays <= 1 ? 1.5f : 1.0f), ts,
              histWrite, (std::max)(g_settings.giScreenLight, 0.0f),
              records && in.vegMaterials ? in.vegMaterialCount : 0u, records && in.alphaParams ? in.alphaParamsCount : 0u,
              traceOff, histRead, (std::max)(g_settings.giStrength, 0.0f), (std::max)(g_settings.giBounce, 0.0f),
@@ -1697,6 +1720,7 @@ namespace rt
         c.flags |= BindLocalLights(list, in.perScene, in.tlas);
         if (g_testOld.load() & kOldBounce) c.flags |= 1u << 30;  // 0.49.12
         if (g_testOld.load() & kOldShare) c.flags |= 1u << 31;   // 0.50.0
+        if (g_settings.giCharacters) c.flags |= 1u << 14;         // 0.55.0: bounce light on characters
         {
             const int key = g_giBouncesKey.load();
             const int bounces = (std::clamp)(key ? key : g_settings.giBounces, 1, 3);
@@ -1793,7 +1817,7 @@ namespace rt
             if (g_giCacheRb) {
                 const D3D12_RESOURCE_BARRIER b = Transition(g_giBuf.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
                 list->ResourceBarrier(1, &b);
-                list->CopyBufferRegion(g_giCacheRb.Get(), 0, g_giBuf.Get(), cacheOff + (std::uint64_t(1) << 18) * 16, 48);  // 0.6.11: 48
+                list->CopyBufferRegion(g_giCacheRb.Get(), 0, g_giBuf.Get(), cacheOff + (std::uint64_t(1) << 18) * 16, 52);  // 0.6.11: 48
                 const D3D12_RESOURCE_BARRIER b2 = Transition(g_giBuf.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 list->ResourceBarrier(1, &b2);
             }
@@ -2088,7 +2112,7 @@ namespace rt
         if (!device || !list || !lightCb || !counts) return nullptr;
         std::call_once(g_once, [device] { StartPipelineBuild(device); });
         if (!g_ready || !g_lightCopyPso) return nullptr;
-        if (SceneLoading()) { ++g_loadSkips; return nullptr; }  // 0.45.2: no light-copy dispatch during a load (see RecordSoakThumb)
+        if (SceneLoading() || MenuPaused()) { ++g_loadSkips; return nullptr; }  // 0.45.2: no light-copy dispatch during a load (see RecordSoakThumb); 0.55.2: nor in a full-screen menu
         std::lock_guard lock(g_lightLock);
         // 0.5.37: copy on every capture. The game rotates its lamp buffers (A, B, B, A, B, B... in the 0.5.36 log), and a
         // capture from the same address as last time was skipped, so every third frame the RT lamps used last frame's copy
@@ -2547,6 +2571,12 @@ namespace rt
     bool ToggleCacheOffscreen() { const bool off = !g_giNoOffscreenLearn.load(); g_giNoOffscreenLearn = off; g_giCacheRestart = true; return !off && g_settings.giLightCache && g_settings.giCacheOffscreen; }  // 0.6.8
     bool ToggleTerminatorFix() { const bool off = !g_dlNoTerminator.load(); g_dlNoTerminator = off; return !off && g_settings.terminatorFix; }  // 0.6.5
     bool ToggleLampSampling() { const bool off = !g_dlNoSampling.load(); g_dlNoSampling = off; return !off && g_settings.rtLampSampling; }  // 0.5.286
+    void SetThirdPersonView(bool third) { g_thirdPersonView = third; }
+    bool ThirdPersonView() { return g_thirdPersonView.load(); }  // 0.62.5
+    int PlayerReflectTest() { return g_thirdPersonView.load() ? 0 : g_playerReflTest.load(); }  // 0.62.9: first person only
+    int PlayerReflectRaw() { return g_playerReflTest.load(); }  // 0.62.10: whatever the view
+    int CyclePlayerReflectTest() { const int v = (g_playerReflTest.load() + 1) % 4; g_playerReflTest = v; return v; }
+    int CycleCharCasters() { const int v = (g_dlCharCasters.load() + 1) % 4; g_dlCharCasters = v; return v; }  // 0.62.3
     int CycleLampTestView() { const int v = (g_dlTestView.load() + 1) & 3; g_dlTestView = v; return v; }  // 0.29.0
     bool ToggleAllLampShadows() { const bool flip = !g_dlAllLampsFlip.load(); g_dlAllLampsFlip = flip; return g_settings.rtAllLampShadows != flip; }  // 0.6.74
     bool ToggleSkipFlashlight() { const bool v = !g_dlSkipFlashlight.load(); g_dlSkipFlashlight = v; return v; }  // 0.5.254
@@ -2677,6 +2707,8 @@ namespace rt
         list->SetComputeRootShaderResourceView(18, lampCounts);
         c.flags |= 16u;
         if (VerboseLog()) c.flags |= 1u;  // 0.48.15: the lamp shader's log counters (character shadows, reservoir reuse)
+        if (g_thirdPersonView.load()) c.flags |= 1u << 9;  // 0.53.8: characters shadow close lamps too
+        if (!g_settings.rtLampSkin) c.flags |= 1u << 10;    // 0.54.0: skin shading off
         if (g_dlSkipFlashlight.load()) c.flags |= 1u << 23;  // 0.5.254: debug: no RT flashlight (Alt+Numpad 2)
         if (!g_settings.terminatorFix || g_dlNoTerminator.load()) c.flags |= 1u << 19;  // 0.6.5: shadow terminator fix off
         if (g_mode.load() == 5) c.flags |= 1u << 22;  // 0.6.57: RT reflections on: fade lamp highlights on mirror-like surfaces
@@ -2724,6 +2756,7 @@ namespace rt
 
         if (g_testOld.load() & kOldSigns) c.flags |= 1u << 30;  // 0.49.13
         if (g_testOld.load() & kOldLamps) c.flags |= 1u << 31;  // 0.50.0
+        c.fadeStart = static_cast<float>(g_dlCharCasters.load());  // 0.62.3: unused by the lamp shader otherwise
         PushConstants(list, c);
         { static int last = -1; LogTestBits("lamp", c.flags, last); }
 
@@ -2787,6 +2820,208 @@ namespace rt
         return "applied";
     }
 
+    bool ToggleAo() { const bool flip = !g_aoFlip.load(); g_aoFlip = flip; return g_settings.rtao != flip; }
+    bool ToggleAoView() { const bool v = !g_aoView.load(); g_aoView = v; return v; }
+    float CycleAoStrength()
+    {
+        const float now = g_aoStrengthKey.load() > 0.0f ? g_aoStrengthKey.load() : g_settings.aoStrength;
+        const float next = now < 0.75f ? 1.0f : now < 1.15f ? 1.3f : now < 1.45f ? 1.6f : now < 1.8f ? 2.0f : 0.5f;
+        g_aoStrengthKey = next;
+        return next;
+    }
+    float CycleAoRadius()
+    {
+        const float now = g_aoRadiusKey.load() > 0.0f ? g_aoRadiusKey.load() : g_settings.aoRadius;
+        const float next = now < 0.75f ? 1.0f : now < 1.5f ? 2.0f : 0.5f;
+        g_aoRadiusKey = next;
+        return next;
+    }
+    void SetAoMenuOff(bool off) { g_aoMenuOff = off; }
+
+    // 0.57.0: ray-traced ambient occlusion. Runs after GI and the RT lamps have written RT0 (still RENDER_TARGET after).
+    const char* RecordAo(ID3D12Device* device, ID3D12GraphicsCommandList* list, const ReflectionInputs& in, ID3D12Resource* rt0)
+    {
+        if (g_settings.rtao == g_aoFlip.load() || g_aoMenuOff.load()) return "off";
+        if (!in.tlas || !in.perScene || !in.gbufferTable.ptr || !rt0) return "skipped: missing inputs";
+        if (!in.instances || !in.lods || !in.meshes || !in.tints || !in.indexPool || !in.materials || !in.textureSets)
+            return "skipped: scene records incomplete";
+        const D3D12_RESOURCE_DESC td = rt0->GetDesc();
+        if (td.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || td.Format != DXGI_FORMAT_R11G11B10_FLOAT || td.SampleDesc.Count != 1)
+            return "skipped: target is not an R11G11B10 2D texture";
+        std::lock_guard lock(g_lock);
+        if (!g_ready || !g_aoTracePso || !g_aoTemporalPso || !g_aoApplyPso) return "skipped: pipeline unavailable";
+
+        const UINT width = static_cast<UINT>(td.Width), height = td.Height;
+        const UINT ts = static_cast<UINT>((std::clamp)(g_settings.aoTraceScale, 1, 4));
+        const UINT tw = (width + ts - 1) / ts, th = (height + ts - 1) / ts;
+        const UINT pitch = (width * 4 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+        const std::uint64_t need = std::uint64_t(pitch) * height, cellBytes = std::uint64_t(tw) * th * 16;
+        // trace, history A, history B, then 512 B of camera rows and the counters
+        const std::uint64_t prevOff = cellBytes * 3, countOff = prevOff + 512, bufNeed = countOff + 256;
+        const bool resized = width != g_aoW || height != g_aoH || ts != g_aoTs;
+        if (resized && !SizeChangeAllowed(width, height, g_aoW, g_aoH) && (width != g_reflAllocW || height != g_reflAllocH))
+            return "skipped: render size changing";
+        if (resized || !g_aoBuf || !g_aoIo) {
+            Retire(std::move(g_aoBuf));
+            Retire(std::move(g_aoIo));
+            if (!CreateBuffer(device, bufNeed, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, g_aoBuf) ||
+                !CreateBuffer(device, need, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, g_aoIo)) {
+                g_aoBuf.Reset();
+                g_aoIo.Reset();
+                g_aoW = g_aoH = 0;
+                return "skipped: buffer allocation failed";
+            }
+            g_aoBufBytes = bufNeed;
+            g_aoIoBytes = need;
+            g_aoW = width;
+            g_aoH = height;
+            g_aoTs = ts;
+            g_aoMs = 0;
+            std::memset(g_aoCount, 0, sizeof(g_aoCount));
+            REX::INFO("Starlight: [AO] buffers {}x{}, trace grid {}x{} ({:.1f} MB)", width, height, tw, th, (bufNeed + need) / 1048576.0);
+        }
+        if (!g_aoRb) {
+            D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
+            D3D12_RESOURCE_DESC bd{};
+            bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            bd.Width = 256;
+            bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+            bd.SampleDesc.Count = 1;
+            bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_aoRb));
+        }
+        const std::uint64_t ms = GetTickCount64();
+        const bool history = g_aoMs != 0 && ms - g_aoMs < 250;
+        g_aoMs = ms;
+        ++g_aoFrame;
+        const bool odd = (g_aoFrame & 1) != 0;
+        const UINT histA = static_cast<UINT>(cellBytes), histB = static_cast<UINT>(cellBytes * 2);
+        const UINT histRead = odd ? histB : histA, histWrite = odd ? histA : histB;
+        const float radius = g_aoRadiusKey.load() > 0.0f ? g_aoRadiusKey.load() : g_settings.aoRadius;
+        const float strength = g_aoStrengthKey.load() > 0.0f ? g_aoStrengthKey.load() : g_settings.aoStrength;
+
+        // The same constants and root slots as the GI pass (RecordGi); the AO entries read them under its names.
+        struct {
+            UINT w, h, mode, pitch; float maxDist, scale; UINT materialCount, flags; float sun, ambient;
+            float fadeStart, fadeEnd, probeAmbient, minWeight; UINT frame; float blurPx; UINT traceScale;
+            UINT smoothTypes; float glassRoughScale; UINT vegCount, alphaParamsCount;
+            UINT glassDepth, glassMoments; float glassStrength, glassMinCoverage; float localScale; UINT localShadows;
+        } c{ width, height, static_cast<UINT>(prevOff), pitch, g_settings.maxDistance, static_cast<float>((std::clamp)(g_settings.aoRays, 1, 8)),
+             in.materialCount,
+             (in.contactData ? 1u : 0u) | (history ? 64u : 0u) | (g_aoView.load() ? 128u : 0u),
+             g_settings.sunIntensity, g_settings.ambient,
+             (std::clamp)(radius, 0.05f, 10.0f), 16.0f, g_settings.probeAmbient, (std::clamp)(strength, 0.0f, 2.0f),
+             g_aoFrame, 0.0f, ts, histWrite, 0.0f,
+             in.vegMaterials ? in.vegMaterialCount : 0u, in.alphaParams ? in.alphaParamsCount : 0u,
+             0u, histRead, 1.0f, 0.0f, 1.0f, 0u };
+        static_assert(sizeof(c) == 108);
+
+        D3D12_TEXTURE_COPY_LOCATION tex{};
+        tex.pResource = rt0;
+        tex.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        D3D12_TEXTURE_COPY_LOCATION foot{};
+        foot.pResource = g_aoIo.Get();
+        foot.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        foot.PlacedFootprint = { 0, { DXGI_FORMAT_R11G11B10_FLOAT, width, height, 1, pitch } };
+        {
+            const D3D12_RESOURCE_BARRIER b[2] = {
+                Transition(rt0, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                Transition(g_aoIo.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST),
+            };
+            list->ResourceBarrier(2, b);
+        }
+        list->CopyTextureRegion(&foot, 0, 0, 0, &tex, nullptr);
+        {
+            const D3D12_RESOURCE_BARRIER b = Transition(g_aoIo.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            list->ResourceBarrier(1, &b);
+        }
+
+        list->SetComputeRootSignature(g_sig.Get());
+        c.flags |= BindLocalLights(list, in.perScene, in.tlas);
+        PushConstants(list, c);
+        list->SetComputeRootConstantBufferView(1, in.perScene);
+        list->SetComputeRootShaderResourceView(2, in.tlas);
+        list->SetComputeRootDescriptorTable(3, in.gbufferTable);
+        list->SetComputeRootUnorderedAccessView(4, g_aoIo->GetGPUVirtualAddress());
+        const D3D12_GPU_VIRTUAL_ADDRESS srvs[7] = { in.instances, in.lods, in.meshes, in.tints, in.indexPool, in.materials, in.textureSets };
+        for (UINT i = 0; i < 7; ++i) list->SetComputeRootShaderResourceView(5 + i, srvs[i]);
+        list->SetComputeRootConstantBufferView(12, in.contactData ? in.contactData : in.perScene);
+        list->SetComputeRootShaderResourceView(13, in.tlas);
+        list->SetComputeRootUnorderedAccessView(14, g_aoBuf->GetGPUVirtualAddress());
+        list->SetComputeRootShaderResourceView(15, in.vegMaterials ? in.vegMaterials : in.tlas);
+        list->SetComputeRootShaderResourceView(16, in.alphaParams ? in.alphaParams : in.tlas);
+        list->SetComputeRootShaderResourceView(19, in.tlas);
+        list->SetComputeRootUnorderedAccessView(20, g_aoBuf->GetGPUVirtualAddress());
+
+        D3D12_RESOURCE_BARRIER uav{};
+        uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        uav.UAV.pResource = g_aoBuf.Get();
+        list->SetPipelineState(g_aoTracePso.Get());
+        rt::DredMark(list, L"SFRT AO trace");
+        list->Dispatch((tw + 7) / 8, (th + 7) / 8, 1);
+        list->ResourceBarrier(1, &uav);
+        list->SetPipelineState(g_aoTemporalPso.Get());
+        rt::DredMark(list, L"SFRT AO temporal");
+        list->Dispatch((tw + 7) / 8, (th + 7) / 8, 1);
+        list->ResourceBarrier(1, &uav);
+        list->SetPipelineState(g_aoApplyPso.Get());
+        rt::DredMark(list, L"SFRT AO apply");
+        list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+
+        {
+            const D3D12_RESOURCE_BARRIER b[2] = {
+                Transition(g_aoIo.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                Transition(rt0, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
+            };
+            list->ResourceBarrier(2, b);
+        }
+        list->CopyTextureRegion(&tex, 0, 0, 0, &foot, nullptr);
+        {
+            const D3D12_RESOURCE_BARRIER b[2] = {
+                Transition(g_aoIo.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+                Transition(rt0, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET),
+            };
+            list->ResourceBarrier(2, b);
+        }
+
+        // This frame's camera (PerScene rows 0..16) for next frame's reprojection.
+        std::uint64_t psOff = 0;
+        ID3D12Resource* ps = FindUploadBuffer(in.perScene, psOff);
+        if (ps && psOff + 272 <= ps->GetDesc().Width) {
+            const D3D12_RESOURCE_BARRIER b = Transition(g_aoBuf.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+            list->ResourceBarrier(1, &b);
+            list->CopyBufferRegion(g_aoBuf.Get(), prevOff, ps, psOff, 272);
+            const D3D12_RESOURCE_BARRIER b2 = Transition(g_aoBuf.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            list->ResourceBarrier(1, &b2);
+        }
+        // [AO] log: proof that the pass runs and its rays hit something. Read an earlier copy, then queue the next one.
+        if (g_aoRb && (g_aoFrame & 63) == 0) {
+            if (g_aoLogMs != 0 && ms - g_aoLogMs >= 10000) {
+                void* mapped = nullptr;
+                const D3D12_RANGE range{ 0, 12 };
+                if (SUCCEEDED(g_aoRb->Map(0, &range, &mapped))) {
+                    std::uint32_t now[3];
+                    std::memcpy(now, mapped, sizeof(now));
+                    const D3D12_RANGE none{ 0, 0 };
+                    g_aoRb->Unmap(0, &none);
+                    const std::uint32_t cells = now[0] - g_aoCount[0], rays = now[1] - g_aoCount[1], hits = now[2] - g_aoCount[2];
+                    std::memcpy(g_aoCount, now, sizeof(now));
+                    REX::INFO("Starlight: [AO] last 10 s: {} cells, {} rays, {:.1f}% hit something within {:.2f} m (strength {:.2f})",
+                        cells, rays, rays ? 100.0 * hits / rays : 0.0, radius, strength);
+                }
+                g_aoLogMs = ms;
+            } else if (g_aoLogMs == 0) {
+                g_aoLogMs = ms;
+            }
+            const D3D12_RESOURCE_BARRIER b = Transition(g_aoBuf.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            list->ResourceBarrier(1, &b);
+            list->CopyBufferRegion(g_aoRb.Get(), 0, g_aoBuf.Get(), countOff, 12);
+            const D3D12_RESOURCE_BARRIER b2 = Transition(g_aoBuf.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            list->ResourceBarrier(1, &b2);
+        }
+        return "applied";
+    }
+
     void RequestGlassDump()
     {
         g_glassDumpRequested = true;
@@ -2808,12 +3043,12 @@ namespace rt
             double                  sum = 0.0;
             std::uint32_t           n = 0;
         };
-        constexpr int kPassTimers = 12;  // 0.25.8: 10 and 11 split the GI pass
+        constexpr int kPassTimers = 13;  // 0.25.8: 10 and 11 split the GI pass; 0.57.0: 12 = RT AO
         PassTimer g_passTimers[kPassTimers];
         std::mutex g_passTimerLock;
         const char* const kPassTimerNames[kPassTimers] = { "GI", "RT lamps", "thin glass", "last-frame image capture", "RR guide images",
             "steam shadows (8 px puffs)", "steam shadows (16 px)", "steam shadows (32 px)", "steam shadows (64 px)", "fog shadows", 
-            "GI rays only", "GI filters only" };
+            "GI rays only", "GI filters only", "RT AO" };
     }
 
     void PassTimerBegin(int ch, ID3D12Device* device, ID3D12GraphicsCommandList* list)
@@ -2852,6 +3087,7 @@ namespace rt
                 t.sum += ms;
                 ++t.n;
                 if (ch < 5) soak::GpuMs(static_cast<soak::GpuChannel>(soak::kGpuGi + ch), ms);  // 0.5.205 (0.6.115: air timers log only)
+                if (ch == 12) soak::GpuMs(soak::kGpuAo, ms);  // 0.62.1: RT AO counts in the RT total
                 static GpuUsual usual[kPassTimers];
                 NoteGpuSlow(usual[ch], kPassTimerNames[ch], ms);
             }

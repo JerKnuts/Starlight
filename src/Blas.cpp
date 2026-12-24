@@ -104,6 +104,29 @@ namespace rt
         // 2026-12-19 19:29: GPU hung in the TLAS build 2.3 s after the screen, 20527 builds queued, RT passes still waiting).
         bool g_afterLoad = false;
         std::uint64_t g_afterLoadFrom = 0;
+        // 0.64.0 (bRtNearFirst, only without fast return): after a load the queued meshes near the camera are built first and
+        // ray tracing returns once they are done; the far ones follow at the same after-load rate while it runs.
+        // Wanted: screen closed. Reading: the distance pass is on the GPU. Ordered: queue sorted, far meshes marked.
+        enum class Near { Off, Wanted, Reading, Ordered };
+        std::atomic<bool>      g_nearFirst{ true };
+        Near                   g_near = Near::Off;
+        std::uint64_t          g_nearRecorded = 0;
+        std::uint32_t          g_nearMeshes = 0;   // entries in the recorded pass
+        std::uint32_t          g_nearCapacity = 0;
+        ComPtr<ID3D12Resource> g_nearBuf, g_nearRead;
+        std::vector<bool>      g_isFar;            // by mesh index, only while Ordered
+        bool                   g_nearDone = false; // 0.64.1: the near-done line was written
+        constexpr float        kNearMetres = 40.0f;
+        constexpr std::uint64_t kNearDelayFrames = 10;  // let the camera and the record table settle after the screen
+
+        // Queued meshes that still hold ray tracing back.
+        std::size_t Backlog()
+        {
+            if (g_near != Near::Ordered) return g_queue.size();
+            std::size_t n = 0;
+            for (const auto mi : g_queue) n += !(mi < g_isFar.size() && g_isFar[mi]);
+            return n;
+        }
         bool                               g_budgetWarned = false;
         // 0.1.27: mesh statistics from the last scan (logged with the BLAS summary).
         struct ScanStats { std::uint32_t used = 0, inPool = 0, outOfPool = 0, skinned = 0, tooBig = 0, settling = 0; } g_scanStats;
@@ -511,7 +534,7 @@ namespace rt
                 for (std::uint32_t i = 0; i < kCompactRing && !batch; ++i)
                     if (!g_compact[i].frame) { batch = &g_compact[i]; batchSlot = i; }
             }
-            const auto perFrame = g_afterLoad ? (std::min)(g_settings.buildsAfterLoad, g_settings.buildsPerFrame) : g_settings.buildsPerFrame;
+            const auto perFrame = (g_afterLoad || (g_near == Near::Ordered && g_settings.buildsAfterLoad > 0)) ? (std::min)(g_settings.buildsAfterLoad, g_settings.buildsPerFrame) : g_settings.buildsPerFrame;
             while (!g_queue.empty() && builds < perFrame) {
                 const std::uint32_t mi = g_queue.front();
                 g_queue.pop_front();
@@ -786,6 +809,8 @@ namespace rt
     // ---------------------------------------------------------------- TLAS
     namespace
     {
+        bool CreateInstancePipeline(ID3D12Device* device);
+
         constexpr std::uint32_t kTableInstances = 2;  // t0 space2, 96 B
         constexpr std::uint32_t kTableLods = 4;       // t2 space2, 20 B
         constexpr std::uint32_t kTableMaterials = 11; // t9 space2, CommonMaterialEntry 288 B (0.1.23)
@@ -850,6 +875,10 @@ namespace rt
         std::atomic<bool>          g_screenOpen{ false }, g_quickBack{ false };
         std::atomic<std::uint64_t> g_screenClosedMs{ 0 }, g_rrHoldUntilMs{ 0 };
         float g_fadeSeconds = 3.0f;    // 0.5.106: ini fRtFadeSeconds; 0.48.8: 3 s (was 0.5) to soften the longer wait
+        // 0.62.14 (bRtStagedReturn, only without bRtFastReturn): the wait after a load ends once the scene has been ready for
+        // kReadyFrames instead of after a fixed time, and the effects then start kStageFrames apart (ReturnStageOpen).
+        std::atomic<bool>          g_stagedReturn{ true };
+        constexpr std::uint64_t    kReadyFrames = 20, kStageFrames = 6;
         std::atomic<long long> g_settleEndNs{ 0 };  // 0.5.104: steady_clock time when settling last ended (0 = still settling)
         std::uint64_t WaitFrames(std::uint64_t oldFrames, float seconds, std::uint64_t floorFrames)
         {
@@ -865,7 +894,7 @@ namespace rt
         constexpr std::uint32_t kSkinSlotsMax = 256;    // SkinSlots table layout: 256 ids, then 256 addresses at +1024 (0.6.86: was 128)
         constexpr std::uint32_t kSkinAddrOffset = kSkinSlotsMax * 4;  // must match BuildInstances.hlsl
         constexpr std::uint32_t kSkinCandidates = 4096;  // must match BuildInstances.hlsl; 0.42.8: 2048 filled, cut off in GPU order before the nearest-first sort
-        constexpr std::uint64_t kSkinCandBytes = 16 + kSkinCandidates * 16;
+        constexpr std::uint64_t kSkinCandBytes = 16 + kSkinCandidates * 32;  // 0.62.7: + the part's shape
         constexpr std::uint64_t kSkinStaleFrames = 30;  // a slot whose instance stopped being a candidate is freed after this
 
         struct SkinSlot
@@ -1346,41 +1375,29 @@ namespace rt
             // Candidates recorded kRing frames ago (instance, mesh, distance), nearest first.
             // 0.6.54: dist is the slot rank (distance, divided by half size / 2 m for skinned props over 2 m: BuildInstances);
             // real is the true distance, for the log.
-            struct Cand { std::uint32_t instance, mesh; float dist, real; };
+            struct Cand { std::uint32_t instance, mesh; float dist, real; std::uint32_t icount, first, vcount; };
             std::vector<Cand> cands;
             if (g_skin.frames >= kRing && g_skin.candsMapped[ring]) {
                 const std::uint32_t* c = g_skin.candsMapped[ring];
                 const std::uint32_t n = (std::min)(c[0], kSkinCandidates);
                 cands.reserve(n);
                 for (std::uint32_t i = 0; i < n; ++i) {
-                    const std::uint32_t* e = c + 4 + i * 4;
+                    const std::uint32_t* e = c + 4 + i * 8;
                     float d, r;
                     std::memcpy(&d, &e[2], 4);
                     std::memcpy(&r, &e[3], 4);
-                    cands.push_back({ e[0], e[1], d, r });
+                    cands.push_back({ e[0], e[1], d, r, e[4], e[5], e[6] });
                 }
                 std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.dist < b.dist; });
             }
 
-            // Mesh records are in an upload heap: read the fields the BLAS needs on the CPU.
-            void* mapped = nullptr;
-            const std::uint64_t offset = meshes.gpuva - meshes.resource->GetGPUVirtualAddress();
-            const D3D12_RANGE readRange{ static_cast<SIZE_T>(offset), static_cast<SIZE_T>(offset + meshes.sizeBytes) };
-            if (FAILED(meshes.resource->Map(0, &readRange, &mapped)) || !mapped) {
-                writeTable();
-                return;
-            }
-            const std::uint8_t* recs = static_cast<const std::uint8_t*>(mapped) + offset;
-            auto geometry = [&](std::uint32_t mesh, SkinSlot& s) {
-                if (mesh >= meshCount) return false;
-                const std::uint8_t* r = recs + std::uint64_t(mesh) * kMeshStride;
-                std::uint32_t icount, first, vcount;
-                std::memcpy(&icount, r + 32, 4);
-                std::memcpy(&first, r + 36, 4);
-                std::memcpy(&vcount, r + 44, 4);
-                if (!icount || icount % 3 || !vcount || vcount > 65536) return false;
+            // 0.62.7: the shape comes with the candidate (BuildInstances read it in the same frame as the mesh number). Reading
+            // the mesh table now, kRing frames later, could return another part's: its copy flickered (SkinVertices).
+            auto geometry = [&](const Cand& c, SkinSlot& s) {
+                const std::uint32_t icount = c.icount, first = c.first, vcount = c.vcount;
+                if (c.mesh >= meshCount || !icount || icount % 3 || !vcount || vcount > 65536) return false;
                 if ((std::uint64_t(first) + icount) * 2 > pool.sizeBytes) return false;
-                s.mesh = mesh;
+                s.mesh = c.mesh;
                 s.icount = icount;
                 s.firstIndex = first;
                 s.vcount = vcount;
@@ -1436,9 +1453,9 @@ namespace rt
                     ++over;
                     continue;
                 }
-                const std::uint32_t oldMesh = hit->mesh;
+                const std::uint32_t oldMesh = hit->mesh, oldVerts = hit->vcount, oldIndices = hit->icount;
                 const std::uint32_t slotIdx = static_cast<std::uint32_t>(hit - g_skin.slots);
-                if (!geometry(c.mesh, *hit)) {
+                if (!geometry(c, *hit)) {
                     ++g_charStats.badMesh;
                     soak::CharEvent(soak::kCharBad, c.dist);  // 0.5.205; 0.5.207: + distance
                     NoteChar(frame, std::format("instance {} (mesh {}, {:.1f} m): unusable mesh record, no shadow copy{}", c.instance, c.mesh, c.dist,
@@ -1458,7 +1475,7 @@ namespace rt
                         NoteChar(frame, std::format("slot {}: instance {} (mesh {}, {} verts, {:.1f} m) gets a shadow copy", slotIdx, c.instance,
                             hit->mesh, hit->vcount, c.dist));
                     }
-                } else if (oldMesh != hit->mesh) {
+                } else if (oldMesh != hit->mesh && (oldVerts != hit->vcount || oldIndices != hit->icount)) {  // 0.62.6: a new number for the same shape is not a change
                     ++g_charStats.meshChanges;
                     soak::CharEvent(soak::kCharMesh, c.dist, c.instance, oldMesh, hit->mesh);  // 0.5.205; 0.5.207: + distance; 0.5.210: + who
                     NoteChar(frame, std::format("slot {}: instance {} mesh {} -> {} ({} verts, {:.1f} m)", slotIdx, c.instance, oldMesh, hit->mesh,
@@ -1469,8 +1486,6 @@ namespace rt
                 hit->lastSeen = frame;
                 hit->dist = c.real;
             }
-            const D3D12_RANGE noWrite{ 0, 0 };
-            meshes.resource->Unmap(0, &noWrite);
             if (over) ++g_charStats.overCapFrames;
             if (over != g_charLastOver) {  // 0.5.185: only when the number changes
                 NoteChar(frame, over ? std::format("{} character(s) beyond the {} slots get no shadow copy (nearest {:.1f} m)", over, slotCount, overNearest)
@@ -1505,6 +1520,7 @@ namespace rt
                 if (vbNeed > s.vbBytes) {
                     if (s.vb) g_graveyard.emplace_back(frame, std::move(s.vb));
                     s.vb = CreateGpuBuffer(device5, (vbNeed + 65535) & ~65535ull, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                    s.builtInstance = ~0u;  // 0.62.10: a new buffer holds no pose yet
                     s.vbBytes = s.vb ? ((vbNeed + 65535) & ~65535ull) : 0;
                 }
                 const std::uint64_t ibNeed = std::uint64_t(s.icount) * 4;
@@ -1635,7 +1651,7 @@ namespace rt
                 if (s->builtInstance != s->instance || frame - s->builtFrame == 1) continue;
                 const UINT slot = static_cast<UINT>(s - g_skin.slots);
                 UINT c[16] = { s->instance, s->mesh, s->vcount, transformCount, s->icount, s->firstIndex, slot,
-                               static_cast<UINT>(frame + 1), 2u };
+                               static_cast<UINT>(frame + 1), 2u | (meshCount << 8) };
                 list4->SetComputeRoot32BitConstants(0, 16, c, 0);
                 list4->SetComputeRootUnorderedAccessView(6, s->vb->GetGPUVirtualAddress());
                 list4->SetComputeRootUnorderedAccessView(7, s->ib->GetGPUVirtualAddress());
@@ -1651,7 +1667,9 @@ namespace rt
                 const UINT slot = static_cast<UINT>(s - g_skin.slots);
                 const bool isFar = farSkip && s->dist > kFarCharDist;
                 UINT c[16] = { s->instance, s->mesh, s->vcount, transformCount, s->icount, s->firstIndex, slot,
-                               static_cast<UINT>(frame + 1), (dumpNow ? 1u : 0u) | (isFar ? 4u : 0u) };  // 0.5.51: frame never 0; 0.5.53: dump; 0.48.0: far
+                               static_cast<UINT>(frame + 1), (dumpNow ? 1u : 0u) | (isFar ? 4u : 0u) | (rt::PlayerReflectRaw() >= 2 ? 8u : 0u) |  // 0.62.9: 8 = never collapse an unmoving body
+                    (rt::PlayerReflectRaw() == 3 && s->builtInstance == s->instance && s->builtVcount == s->vcount ? 16u : 0u) |  // 0.62.10: 16 = may hold its pose
+                    (meshCount << 8) };  // 0.5.51: frame never 0; 0.5.53: dump; 0.48.0: far
                 if (g_settings.skinGuard) c[9] = 1u;  // 0.5.215; 0.5.217: the shader takes the box from the mesh's bind-pose size
                 if (g_settings.skinGuard) GuardConstants(s->instance, GuardKey(s->vcount, s->icount), frame, c);  // 0.5.275/0.5.276
                 list4->SetComputeRoot32BitConstants(0, 16, c, 0);
@@ -1670,7 +1688,7 @@ namespace rt
                 for (auto* s : active) {
                     const UINT slot = static_cast<UINT>(s - g_skin.slots);
                     UINT c[16] = { s->instance, s->mesh, s->vcount, transformCount, s->icount, s->firstIndex, slot,
-                                   static_cast<UINT>(frame + 1), 0u, 1u };
+                                   static_cast<UINT>(frame + 1), meshCount << 8, 1u };
                     GuardConstants(s->instance, GuardKey(s->vcount, s->icount), frame, c);  // 0.5.275/0.5.276: learned normal size, hold
                     list4->SetComputeRoot32BitConstants(0, 16, c, 0);
                     list4->SetComputeRootUnorderedAccessView(6, s->vb->GetGPUVirtualAddress());
@@ -1942,6 +1960,143 @@ namespace rt
             return true;
         }
 
+        // 0.64.0: records the distance pass once after a load, and sorts the queue when its result is back.
+        bool NearStep(ID3D12Device5* device5, ID3D12GraphicsCommandList4* list4, D3D12_GPU_DESCRIPTOR_HANDLE table,
+            const BufferView& meshes, D3D12_GPU_VIRTUAL_ADDRESS perScene, std::uint64_t frame)
+        {
+            if (g_near == Near::Ordered) {
+                // 0.64.1: meshes queued after the sort went to the back, behind every far one, and held ray tracing until the
+                // whole queue was built (11 of 13 loads on 0.64.0). Keep everything that isn't far ahead of the far ones.
+                const auto isNear = [](std::uint32_t mi) { return !(mi < g_isFar.size() && g_isFar[mi]); };
+                std::stable_partition(g_queue.begin(), g_queue.end(), isNear);
+                if (!g_nearDone && Backlog() < 200) {
+                    g_nearDone = true;
+                    REX::INFO("Starlight: [load] near first: near meshes built {} frames after the screen ({} far builds left, {} records "
+                              "settling)", frame - g_afterLoadFrom, g_queue.size() - Backlog(), g_scanStats.settling);
+                }
+                if (!g_afterLoad && Backlog() == g_queue.size()) {  // no far mesh left in the queue
+                    REX::INFO("Starlight: [load] near first: far meshes built, {} frames after the screen", frame - g_afterLoadFrom);
+                    g_near = Near::Off;
+                    g_isFar.clear();
+                }
+                return false;
+            }
+            if (g_near == Near::Reading) {
+                if (frame < g_nearRecorded + 3 || !FrameDone(g_nearRecorded)) return false;
+                void* mapped = nullptr;
+                const D3D12_RANGE range{ 0, std::size_t(g_nearMeshes) * 4 };
+                if (FAILED(g_nearRead->Map(0, &range, &mapped)) || !mapped) { g_near = Near::Off; return false; }
+                std::vector<float> dist(g_nearMeshes);
+                std::size_t used = 0;
+                for (std::uint32_t i = 0; i < g_nearMeshes; ++i) {
+                    float d = 0.0f;
+                    std::memcpy(&d, static_cast<const std::uint32_t*>(mapped) + i, 4);
+                    const bool has = static_cast<const std::uint32_t*>(mapped)[i] != ~0u && std::isfinite(d);
+                    dist[i] = has ? d : 1.0e9f;  // no record uses it: last
+                    used += has;
+                }
+                const D3D12_RANGE none{ 0, 0 };
+                g_nearRead->Unmap(0, &none);
+                const auto of = [&](std::uint32_t mi) { return mi < dist.size() ? dist[mi] : 1.0e9f; };
+                std::size_t nearCount = 0;
+                for (const auto mi : g_queue) nearCount += of(mi) <= kNearMetres;
+                if (nearCount < 50) {  // a failed read or a camera that isn't in the scene yet: keep the old order and wait for all
+                    REX::INFO("Starlight: [load] near first: not used ({} of {} queued meshes within {:.0f} m, {} meshes in use)",
+                        nearCount, g_queue.size(), kNearMetres, used);
+                    g_near = Near::Off;
+                    return false;
+                }
+                std::stable_sort(g_queue.begin(), g_queue.end(), [&](std::uint32_t a, std::uint32_t b) { return of(a) < of(b); });
+                g_isFar.assign(dist.size(), false);
+                for (const auto mi : g_queue)
+                    if (mi < dist.size() && dist[mi] > kNearMetres) g_isFar[mi] = true;
+                g_near = Near::Ordered;
+                g_nearDone = false;
+                REX::INFO("Starlight: [load] near first: {} of {} queued meshes within {:.0f} m built first ({} meshes in use; sorted {} frames "
+                          "after the screen)", nearCount, g_queue.size(), kNearMetres, used, frame - g_afterLoadFrom);
+                return false;
+            }
+            if (g_near != Near::Wanted || frame < g_afterLoadFrom + kNearDelayFrames) return false;
+            BufferView inst{}, lods{}, bounds{};
+            const std::uint32_t meshCount = static_cast<std::uint32_t>(meshes.sizeBytes / kMeshStride);
+            if (!perScene || !meshCount || !LookupGpuTable(table, kTableInstances, inst) || !LookupGpuTable(table, kTableLods, lods) ||
+                inst.stride != 96 || lods.stride != 20) {
+                if (frame > g_afterLoadFrom + 120) {
+                    g_near = Near::Off;
+                    REX::INFO("Starlight: [load] near first: not used (no camera or record table)");
+                }
+                return false;
+            }
+            if (!g_tlas.pso && !g_tlas.pipelineFailed) g_tlas.pipelineFailed = !CreateInstancePipeline(device5);
+            if (!g_tlas.pso) { g_near = Near::Off; return false; }
+            if (meshCount > g_nearCapacity) {
+                const std::uint32_t cap = (meshCount + 16383) & ~16383u;
+                auto buf = CreateGpuBuffer(device5, std::uint64_t(cap) * 4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
+                D3D12_RESOURCE_DESC bd{};
+                bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+                bd.Width = std::uint64_t(cap) * 4;
+                bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+                bd.SampleDesc.Count = 1;
+                bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                ComPtr<ID3D12Resource> read;
+                if (!buf || FAILED(device5->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                        IID_PPV_ARGS(&read)))) {
+                    g_near = Near::Off;
+                    return false;
+                }
+                if (g_nearBuf) g_graveyard.emplace_back(frame, std::move(g_nearBuf));
+                if (g_nearRead) g_graveyard.emplace_back(frame, std::move(g_nearRead));
+                g_nearBuf = std::move(buf);
+                g_nearRead = std::move(read);
+                g_nearCapacity = cap;
+            }
+            const std::uint32_t records = static_cast<std::uint32_t>(inst.sizeBytes / 96);
+            UINT consts[20]{ records, records, static_cast<UINT>(lods.sizeBytes / 20), meshCount };
+            consts[6] = RigidLod1() ? 4u : 0u;
+            consts[8] = 3;
+            const bool haveBounds = LookupGpuTable(table, 3, bounds) && bounds.resource && bounds.stride == 32 && bounds.sizeBytes / 32 >= records;
+            if (haveBounds) consts[6] |= 0x2000u;
+            const D3D12_GPU_VIRTUAL_ADDRESS spare = g_tlas.counter->GetGPUVirtualAddress();  // never read or written by passes 3 and 4
+            list4->SetComputeRootSignature(g_tlas.rootSig.Get());
+            list4->SetPipelineState(g_tlas.pso.Get());
+            list4->SetComputeRoot32BitConstants(0, 20, consts, 0);
+            list4->SetComputeRootShaderResourceView(1, inst.gpuva);
+            list4->SetComputeRootShaderResourceView(2, lods.gpuva);
+            list4->SetComputeRootShaderResourceView(3, meshes.gpuva);
+            list4->SetComputeRootShaderResourceView(4, inst.gpuva);
+            list4->SetComputeRootUnorderedAccessView(5, g_nearBuf->GetGPUVirtualAddress());
+            list4->SetComputeRootShaderResourceView(6, lods.gpuva);
+            list4->SetComputeRootShaderResourceView(7, lods.gpuva);
+            list4->SetComputeRootUnorderedAccessView(8, spare);
+            list4->SetComputeRootConstantBufferView(9, perScene);
+            list4->SetComputeRootShaderResourceView(10, lods.gpuva);
+            for (UINT k = 11; k <= 15; ++k) list4->SetComputeRootUnorderedAccessView(k, spare);
+            list4->SetComputeRootShaderResourceView(16, haveBounds ? bounds.gpuva : inst.gpuva);
+            rt::DredMark(list4, L"SFRT Blas near clear");
+            list4->Dispatch((meshCount + 63) / 64, 1, 1);
+            D3D12_RESOURCE_BARRIER uav{};
+            uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+            uav.UAV.pResource = g_nearBuf.Get();
+            list4->ResourceBarrier(1, &uav);
+            consts[8] = 4;
+            list4->SetComputeRoot32BitConstants(0, 1, &consts[8], 8);
+            rt::DredMark(list4, L"SFRT Blas near distances");
+            list4->Dispatch((records + 63) / 64, 1, 1);
+            D3D12_RESOURCE_BARRIER b{};
+            b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            b.Transition = { g_nearBuf.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_COPY_SOURCE };
+            list4->ResourceBarrier(1, &b);
+            list4->CopyBufferRegion(g_nearRead.Get(), 0, g_nearBuf.Get(), 0, std::uint64_t(meshCount) * 4);
+            std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+            list4->ResourceBarrier(1, &b);
+            g_nearMeshes = meshCount;
+            g_nearRecorded = frame;
+            g_near = Near::Reading;
+            return true;
+        }
+
         // Records: BLAS address table, instance-descriptor dispatch, TLAS build. Caller restores compute state.
         bool BuildTlas(ID3D12Device5* device5, ID3D12GraphicsCommandList4* list4, D3D12_GPU_DESCRIPTOR_HANDLE table,
             const BufferView& meshes, D3D12_GPU_VIRTUAL_ADDRESS perScene, std::uint64_t frame)
@@ -2178,7 +2333,7 @@ namespace rt
             const float cull = perScene ? static_cast<float>((std::max)(g_settings.tlasCullDistance, 0)) : 0.0f;
             UINT consts[20]{ instances, records, static_cast<UINT>(lods.sizeBytes / 20), meshCount, 0, materialCount,
                 (g_settings.alphaTest ? 1u : 0u) | (g_settings.glassSeparate ? 2u : 0u) | (RigidLod1() ? 4u : 0u) |
-                    (diag && g_tlas.lodPrev ? 8u : 0u) | (journal && g_tlas.lodPrev ? 32u : 0u) | (hold && g_tlas.lodPrev ? 64u : 0u) | (SceneLeaveOut() << 7), vegCount, 0u, limit, 0u, 0u,
+                    (diag && g_tlas.lodPrev ? 8u : 0u) | (journal && g_tlas.lodPrev ? 32u : 0u) | (hold && g_tlas.lodPrev ? 64u : 0u) | (SceneLeaveOut() << 7) | (rt::ThirdPersonView() ? 0x80000000u : static_cast<UINT>(rt::PlayerReflectTest()) << 29), vegCount, 0u, limit, 0u, 0u,
                 skinOn ? (std::min)(static_cast<UINT>((std::max)(g_settings.skinSlots, 0)), static_cast<UINT>(kSkinSlotsMax)) : 0u };
             std::memcpy(&consts[10], &cull, 4);
             const float skinRadius = skinOn ? g_settings.skinRadius : 0.0f;
@@ -2655,9 +2810,20 @@ namespace rt
     // waits out a load waits this out too.
     namespace { std::atomic<bool> g_mapOpen{ false }; }
     void SetStarMapOpen(bool open) { g_mapOpen = open; }
+    bool MenuPaused() { return g_mapOpen.load() || DlssJustSwitchedOff(); }  // 0.55.2; 0.57.7: and as DLSS goes off
     void SetWorldState(bool outdoors, bool dropLeftovers) { g_outdoors = outdoors; g_dropLeftovers = dropLeftovers; }  // 0.37.20
     std::uint64_t LeftoverBits() { return g_dropLeftovers.load() && g_leftBits ? g_leftBits->GetGPUVirtualAddress() : 0; }
     void SetFastReturn(bool on) { g_fastReturn = on; }
+    void SetNearFirst(bool on) { g_nearFirst = on; }
+    void SetStagedReturn(bool on) { g_stagedReturn = on; }
+    // Counted from the frame the wait ended. g_lastFrame stands still while the GPU is behind (BlasFrameUpdate returns early),
+    // so the next effect also waits for the GPU. A menu pause leaves g_quietUntil alone: nothing is staggered after a menu.
+    bool ReturnStageOpen(int stage)  // 0.62.14
+    {
+        if (!g_stagedReturn.load() || g_fastReturn.load()) return true;
+        const std::uint64_t until = g_quietUntil.load();
+        return until == 0 || g_lastFrame.load() >= until + kStageFrames * static_cast<std::uint64_t>(stage);
+    }
     bool RrHeldAfterReturn() { return GetTickCount64() < g_rrHoldUntilMs.load(); }
     void NoteLoadPoll(bool works, bool loadSeen, bool screenOpen)  // 0.6.92
     {
@@ -2665,7 +2831,7 @@ namespace rt
         g_loadPollWorks = works;
         if (loadSeen) g_loadSignalMs = GetTickCount64();
     }
-    bool SceneSettling() { return g_sceneLoading.load() || g_mapOpen.load() || g_lastFrame.load() < g_quietUntil.load(); }
+    bool SceneSettling() { return g_sceneLoading.load() || MenuPaused() || g_lastFrame.load() < g_quietUntil.load(); }
 
     void MarkCharacterEvents() { g_charMarkRequested = true; }  // 0.5.185
 
@@ -2693,6 +2859,8 @@ namespace rt
                     e.skipped = false;
                 }
                 g_queue.clear();
+                g_near = Near::Off;  // 0.64.0
+                g_isFar.clear();
             }
             if (g_tlas.lodPrev) g_graveyard.emplace_back(frame, std::move(g_tlas.lodPrev));  // made again by BuildTlas
             if (g_skin.slotState) {
@@ -2887,10 +3055,13 @@ namespace rt
                     g_afterLoad = true;
                     g_afterLoadFrom = frame;
                     REX::INFO("Starlight: [load] until the wait ends: {} BLAS builds a frame, no scene (TLAS) build", g_settings.buildsAfterLoad);
+                    g_near = g_nearFirst.load() && !g_fastReturn.load() ? Near::Wanted : Near::Off;  // 0.64.0
+                    g_isFar.clear();
                 }
             }
         }
         if (!hold) recorded |= CompactReady(device5.Get(), list4.Get(), frame);  // 0.25.0: before this frame's builds and TLAS
+        if (!hold) recorded |= NearStep(device5.Get(), list4.Get(), table, meshes, perScene, frame);  // 0.64.0
         if (!hold && !g_queue.empty()) {
             void* mapped = nullptr;
             const std::uint64_t offset = meshes.gpuva - meshes.resource->GetGPUVirtualAddress();
@@ -2927,7 +3098,12 @@ namespace rt
                 if (settling && !s_wasSettling) s_sawLoad = false;
                 if (settling && (g_sceneLoading.load() || frame < g_quietUntil.load())) s_sawLoad = true;
                 if (!settling && s_wasSettling) g_menuOnly = g_quickBack.exchange(false) || !s_sawLoad;  // 0.42.0
-                if (settling) g_settleEndNs = 0;  // 0.5.104
+                static bool s_staging = false;  // 0.62.14
+                const bool staging = !settling && !ReturnStageOpen(kReturnLast);
+                if (s_staging && !staging && !settling)
+                    REX::INFO("Starlight: [resume] every effect has started; fading in ({} BLAS builds queued)", g_queue.size());
+                s_staging = staging;
+                if (settling || staging) g_settleEndNs = 0;  // 0.5.104; 0.62.14: the fade starts with the last effect
                 else if (s_wasSettling || g_settleEndNs.load() == 0)
                     g_settleEndNs = (std::max)(1ll, static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count()));
                 if (!settling && s_wasSettling)
@@ -2941,7 +3117,8 @@ namespace rt
             // when it is huge. Walking through a big dungeon (Lair of the Mantis, 0.6.91 log 20:37-20:41) the game streamed
             // 1000-1800 mesh changes every 10-20 s with no loading screen, and RT went off for 5-11 s each time (14 times in
             // 4 minutes). Real loads open the loading screen within a second and climb to ~20000 settling records.
-            const std::size_t streaming = (std::max)(static_cast<std::size_t>(g_scanStats.settling), g_queue.size());
+            const std::size_t backlog = Backlog();  // 0.64.0: far meshes after a load don't count
+            const std::size_t streaming = (std::max)(static_cast<std::size_t>(g_scanStats.settling), backlog);
             const bool loadSignal = !g_loadPollWorks.load() || GetTickCount64() - g_loadSignalMs.load() < 3000;
             // 0.42.0: for 15 s after a loading screen lifts, only a huge burst still counts as loading
             const bool afterScreen = g_fastReturn.load() && g_loadPollWorks.load() && !g_screenOpen.load() &&
@@ -2953,7 +3130,7 @@ namespace rt
                 if (burst && !s_inBurst) ++g_streamBursts;
                 s_inBurst = burst;
             }
-            const bool calm = g_queue.size() < 200 && g_scanStats.settling < 200 && g_tlas.capacity == s_lastCapacity;
+            const bool calm = backlog < 200 && g_scanStats.settling < 200 && g_tlas.capacity == s_lastCapacity;
             s_lastCapacity = g_tlas.capacity;
             if (!calm) s_calmSince = frame;
             bool loading = g_sceneLoading.load();
@@ -2979,6 +3156,14 @@ namespace rt
                     REX::INFO("Starlight: [resume] the scene looks ready {} frames before the fixed wait ends ({} builds queued, {} records settling, "
                               "{:.0f} fps); nothing changes (log only)", until - frame, g_queue.size(), g_scanStats.settling, g_fps);
                 }
+            }
+            // 0.62.14: end the wait as soon as the scene is ready. "Ready" is what the line above has logged since 0.49.0, held for
+            // kReadyFrames: in 13 loads it came at the very start of the 180-frame wait.
+            if (g_stagedReturn.load() && !g_fastReturn.load() && !loading && !g_sceneLoading.load() && frame < g_quietUntil.load() &&
+                calm && frame - s_calmSince >= kReadyFrames && frame >= kRing && FrameDone(frame - kRing)) {
+                REX::INFO("Starlight: [resume] scene ready: the wait ends {} frames early; effects start {} frames apart",
+                    g_quietUntil.load() - frame, kStageFrames);
+                g_quietUntil = frame;
             }
             g_lastFrame = frame;
             if (afterScreen && !loading && !g_sceneLoading.load() && frame < g_quietUntil.load()) {

@@ -68,12 +68,31 @@ uint LoadU16(ByteAddressBuffer b, uint byteAddr)
     return (byteAddr & 2u) ? (w >> 16) : (w & 0xFFFFu);
 }
 
+// 0.62.7: the game renumbers skinned parts' meshes (the player's alternated every frame), and the CPU's number (Mesh) is
+// frames old: a copy then took another part's weights and positions and its shadow flickered. So use the number the record
+// has now (entry 1 or entry 0 of the Lods table), accepted only if it has this copy's shape. Dump >> 8 = mesh count.
+static uint g_mesh = 0u;
+void ResolveMesh()
+{
+    g_mesh = Mesh;
+    [unroll] for (uint k = 0; k < 2u; ++k)
+    {
+        const uint m = Lods.Load(Instance * 80 + (k == 0u ? 24 : 4));
+        if (m < (Dump >> 8) && Meshes.Load(m * 52 + 32) == IndexCount && Meshes.Load(m * 52 + 36) == FirstIndex &&
+            Meshes.Load(m * 52 + 44) == VertexCount)
+        {
+            g_mesh = m;
+            return;
+        }
+    }
+}
 float3 SkinVertex(uint v);
 float3 BindPosition(uint v, out bool preSkinned);
 
 [numthreads(64, 1, 1)]
 void main(uint3 tid : SV_DispatchThreadID)
 {
+    ResolveMesh();
     const uint v = tid.x;
     if (Dump & 2u)  // 0.48.0: reset this frame's bounds bank only (a copy that was not updated for a frame or more)
     {
@@ -108,7 +127,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     // player's unused body never has the bit (RT_FINDINGS). Mannequins are drawn but never move, so while NPCs walked
     // around them they were collapsed after 60 frames: no mannequin in reflections or shadows (soak test, Neon).
     const bool gameSkinned = (Lods.Load(Instance * 80 + 8) & 0x40000000u) != 0;
-    const bool frozen = !gameSkinned && history && st.x >= kFrozenFrames && length(t - PerSceneRows[0].xyz) < kFrozenRadius;
+    const bool frozen = (Dump & 8u) == 0u && !gameSkinned && history && st.x >= kFrozenFrames && length(t - PerSceneRows[0].xyz) < kFrozenRadius;
     if ((Dump & 1u) != 0u && v < 44)  // 0.5.53: instance record (24 dwords) then LOD record (20 dwords)
     {
         const uint src = v < 24 ? Instances.Load(Instance * 96 + v * 4) : Lods.Load(Instance * 80 + (v - 24) * 4);
@@ -156,8 +175,8 @@ void main(uint3 tid : SV_DispatchThreadID)
         // 0.5.217: the box is the mesh's own bind-pose extent (every bind position fits in +-scale * 32767), widened by half
         // plus 0.5 m, instead of a size learned on the CPU: that learning also took in frames where a copy had collapsed,
         // learned "usually 0.1 m" for whole bodies, and then squeezed normal characters into it (shadows missing limbs).
-        const uint gh = Lods.Load(Instance * 80 + 4) == Mesh ? Lods.Load(Instance * 80 + 8) : Meshes.Load(Mesh * 52);  // 0.5.219: as SkinVertex
-        float bs = abs(asfloat(Meshes.Load(Mesh * 52 + 48))) * (((gh & 0x40000000u) != 0u) ? 2.0f : 1.0f) * 32767.0f;
+        const uint gh = Lods.Load(Instance * 80 + 4) == g_mesh ? Lods.Load(Instance * 80 + 8) : Meshes.Load(g_mesh * 52);  // 0.5.219: as SkinVertex
+        float bs = abs(asfloat(Meshes.Load(g_mesh * 52 + 48))) * (((gh & 0x40000000u) != 0u) ? 2.0f : 1.0f) * 32767.0f;
         if (!isfinite(bs) || bs > 1.0e3f)
             bs = 1.0e3f;
         const float lim = bs * 1.5f + 0.5f;
@@ -172,7 +191,18 @@ void main(uint3 tid : SV_DispatchThreadID)
     {
         o = 0.0f.xxx;  // 0.5.215: never a NaN into a BLAS build
     }
-    Out.Store3(v * 12, asuint(o));
+    // 0.62.10 (test, Dump 16): keep the pose this buffer already holds. A body the game isn't skinning, upright right at
+    // the camera, is the player's third-person body in first person: it stands in a T-pose there, so its last third-person
+    // pose is kept for reflections. In third person the game skins it (or it is metres away), and it is written again.
+    bool held = false;
+    if ((Dump & 16u) != 0u && !gameSkinned)
+    {
+        const float4 bq = asfloat(Instances.Load4(Instance * 96 + 16));
+        const float3 rel = PerSceneRows[0].xyz - t;
+        held = abs(bq.x) + abs(bq.y) <= 0.03f && length(rel.xy) < 1.2f && rel.z > -0.6f && rel.z < 2.5f;
+    }
+    if (!held)
+        Out.Store3(v * 12, asuint(o));
     if (!frozen && GuardOn != 0u)  // 0.5.272: bind-pose bounds (for the exploded-copy check in CullStretched)
     {
         bool pre;
@@ -213,14 +243,14 @@ void main(uint3 tid : SV_DispatchThreadID)
 
 float3 SkinVertex(uint v)
 {
-    const uint mb = Mesh * 52;
+    const uint mb = g_mesh * 52;
     // 0.5.219: positions from the same mesh as the triangles. Since 0.5.197 a copy uses LOD entry 1's mesh (its index list,
     // vertex count and weights), but the positions still came from entry 0's handle: the level the game draws, which up
     // close is a different, more detailed mesh. Far away both are the same level and the shadow looked right; up close the
     // body came apart (owner: shadows lose arms and legs as you get closer). Entry 0's handle is still used when the copy's
     // mesh is entry 0's (it may be the game's own skinned output, bit 30); otherwise the mesh record's own handle (bind
     // pose, skinned here; its bit 30 means scale x2 only).
-    const bool fromLod = Lods.Load(Instance * 80 + 4) == Mesh;
+    const bool fromLod = Lods.Load(Instance * 80 + 4) == g_mesh;
     const uint posHandle = fromLod ? Lods.Load(Instance * 80 + 8) : Meshes.Load(mb);
     const bool x2 = (posHandle & 0x40000000u) != 0;
     const bool preSkinned = fromLod && x2;
@@ -280,8 +310,8 @@ float3 SkinVertex(uint v)
 // skinned output (nothing to compare against).
 float3 BindPosition(uint v, out bool preSkinned)
 {
-    const uint mb = Mesh * 52;
-    const bool fromLod = Lods.Load(Instance * 80 + 4) == Mesh;
+    const uint mb = g_mesh * 52;
+    const bool fromLod = Lods.Load(Instance * 80 + 4) == g_mesh;
     const uint posHandle = fromLod ? Lods.Load(Instance * 80 + 8) : Meshes.Load(mb);
     const bool x2 = (posHandle & 0x40000000u) != 0;
     preSkinned = fromLod && x2;
@@ -306,6 +336,7 @@ static const float kAwayMargin = 1.0f;  // 0.5.280: m a copy may reach outside i
 [numthreads(64, 1, 1)]
 void CullStretched(uint3 tid : SV_DispatchThreadID)
 {
+    ResolveMesh();
     const uint tri = tid.x;
     if (tri >= IndexCount / 3u || GuardOn == 0u)
         return;
@@ -329,7 +360,7 @@ void CullStretched(uint3 tid : SV_DispatchThreadID)
     // (preSkinned, never tested), which is why the shadow was right there.
     {
         const uint boneCount = Instances.Load(Instance * 96 + 4) >> 24;
-        const float meshHalf = abs(asfloat(Meshes.Load(Mesh * 52 + 48))) * 32767.0f;
+        const float meshHalf = abs(asfloat(Meshes.Load(g_mesh * 52 + 48))) * 32767.0f;
         // 0.6.64: but not one-bone objects. A 16 m one-bone object in The Viewport cafe (mesh 10262, nothing the game draws
         // there) had garbage bone data, and without the tests its shards covered the floor in huge flickering dark shapes
         // (owner video 23:45; the camera ray hit it 0.84 m away, in front of the floor). The banners have 5 bones.
@@ -381,11 +412,11 @@ void CullStretched(uint3 tid : SV_DispatchThreadID)
             const uint4 l0 = SlotState.Load4(kJumpOff + ((Frame + 1u) & 1u) * kBank + Slot * 32u);
             const float3 lc = asfloat(SlotState.Load3(kJumpOff + ((Frame + 1u) & 1u) * kBank + Slot * 32u + 16u));
             const uint gap = Frame - l0.x;  // frames since that record (copies aren't always rebuilt every frame)
-            if (l0.y == Instance && l0.z == Mesh && gap >= 1u && gap <= 3u && all(isfinite(lc)))
+            if (l0.y == Instance && l0.z == VertexCount && gap >= 1u && gap <= 3u && all(isfinite(lc)))
                 jumped = length(c - lc) > kMaxJump * float(gap);
             if (tri == 0u)
             {
-                SlotState.Store4(kJumpOff + (Frame & 1u) * kBank + Slot * 32u, uint4(Frame, Instance, Mesh, jumped ? 1u : 0u));
+                SlotState.Store4(kJumpOff + (Frame & 1u) * kBank + Slot * 32u, uint4(Frame, Instance, VertexCount, jumped ? 1u : 0u));
                 SlotState.Store4(kJumpOff + (Frame & 1u) * kBank + Slot * 32u + 16u, uint4(asuint(c), 0u));
             }
         }
@@ -431,8 +462,8 @@ void CullStretched(uint3 tid : SV_DispatchThreadID)
             // i.e. the position stream held random numbers (a buffer the game freed or reused once the robot broke apart).
             // Random positions make a cube of random triangles: the worst case for ray traversal, and the exploding shadow.
             // A real mesh reaches the end of the range on one axis at most, not on all six faces.
-            const uint mbk = Mesh * 52;
-            const uint ph = Lods.Load(Instance * 80 + 4) == Mesh ? Lods.Load(Instance * 80 + 8) : Meshes.Load(mbk);
+            const uint mbk = g_mesh * 52;
+            const uint ph = Lods.Load(Instance * 80 + 4) == g_mesh ? Lods.Load(Instance * 80 + 8) : Meshes.Load(mbk);
             const float range = abs(asfloat(Meshes.Load(mbk + 48))) * (((ph & 0x40000000u) != 0u) ? 2.0f : 1.0f) * 32767.0f * 100.0f;  // cm
             // 0.5.274: 50% (was 85%). The 0.5.273 fight (soak 21.09): 44 garbage copies left out, but others with bind boxes of
             // 1.9-7.6 m (usual 0.1-1.3 m, posed the same size) were kept: their random data didn't reach 85% of the range on

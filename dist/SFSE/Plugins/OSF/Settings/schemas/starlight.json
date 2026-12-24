@@ -281,6 +281,43 @@
         }
       },
       {
+        "key": "ambientOcclusion",
+        "type": "bool",
+        "label": "RT Ambient Occlusion",
+        "hint": "Ray-traced soft shadows in corners, creases and under objects. Needs Bounce Lighting or RT Lamps. Performance impact: Low (under 1 ms).",
+        "default": true,
+        "preview": {
+          "false": [
+            {
+              "path": "textures/starlight/ao_off_benches.dds",
+              "label": "New Atlantis - benches"
+            },
+            {
+              "path": "textures/starlight/ao_off_ship.dds",
+              "label": "Ship engineering"
+            },
+            {
+              "path": "textures/starlight/ao_off_boxes.dds",
+              "label": "Storage boxes"
+            }
+          ],
+          "true": [
+            {
+              "path": "textures/starlight/ao_on_benches.dds",
+              "label": "New Atlantis - benches"
+            },
+            {
+              "path": "textures/starlight/ao_on_ship.dds",
+              "label": "Ship engineering"
+            },
+            {
+              "path": "textures/starlight/ao_on_boxes.dds",
+              "label": "Storage boxes"
+            }
+          ]
+        }
+      },
+      {
         "key": "sunShadows",
         "type": "bool",
         "label": "Sun Shadows",
@@ -523,6 +560,14 @@
         "label": "Quality key",
         "hint": "Goes to the next Ray Tracing Quality (Low, Medium, High, Ultra, Insane, then back to Low). Default Numpad 9.",
         "default": 105,
+        "allowUnbound": true
+      },
+      {
+        "key": "aoKey",
+        "type": "key",
+        "label": "Ambient Occlusion key",
+        "hint": "RT Ambient Occlusion on / off. Default Numpad /.",
+        "default": 111,
         "allowUnbound": true
       },
       {
