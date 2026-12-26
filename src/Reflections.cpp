@@ -3137,6 +3137,45 @@ namespace rt
         g_glassHaveCam = false;
     }
 
+    void ReleaseRtBuffers()
+    {
+        std::lock_guard lock(g_lock);
+        // Per-resolution RT working buffers (big). Retire for GPU-safe deferred free, then sweep.
+        Retire(std::move(g_out)); Retire(std::move(g_in)); Retire(std::move(g_rad));
+        g_bufBytes = g_radBytes = 0;
+        g_reflAllocW = g_reflAllocH = g_reflW = g_reflH = g_reflTs = 0;
+        g_reflHaveHistory = false; g_reflFrame = 0;
+
+        Retire(std::move(g_giIn)); Retire(std::move(g_giOut)); Retire(std::move(g_giBuf));
+        g_giBytes = g_giBufBytes = 0;
+        g_giAllocW = g_giAllocH = g_giW = g_giH = g_giTs = 0;
+        g_giHaveHistory = false;
+
+        Retire(std::move(g_giPrev)); Retire(std::move(g_giPrevColor));
+        g_giPrevBytes = g_giPrevColorBytes = 0;
+        g_giPrevValid = false; g_giPrevReadable = false; g_giPrevAge = 1000; g_giPrevW = g_giPrevH = 0;
+
+        Retire(std::move(g_aoBuf)); Retire(std::move(g_aoIo));
+        g_aoBufBytes = g_aoIoBytes = 0; g_aoW = g_aoH = g_aoTs = 0; g_aoMs = 0;
+
+        Retire(std::move(g_glassBuf));
+        g_glassBytes = 0; g_glassHaveCam = false;
+
+        Retire(std::move(g_dlDiff)); Retire(std::move(g_dlSpec)); Retire(std::move(g_dlTiles));
+        g_dlBufBytes = g_dlSpecBytes = g_dlTilesBytes = 0; g_dlResFrame = 0xFFFFFFFFu;
+        g_dlResW = g_dlResH = 0; g_dlResMs = 0;
+
+        for (int i = 0; i < 4; ++i) Retire(std::move(g_rrTex[i]));
+        Retire(std::move(g_rrBuf));
+        g_rrBufBytes = 0; g_rrW = g_rrH = 0; g_rrReady = false;
+
+        Retire(std::move(g_solidBits));
+        Retire(std::move(g_thumbBuf)); g_thumbBufBytes = 0;
+
+        g_lastIn = {}; g_lastInAge = 1000;
+        SweepRetired();
+    }
+
     void ForgetReflectionInputs()
     {
         {

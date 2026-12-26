@@ -991,19 +991,20 @@ namespace rt
         // 0.5.100: while local VRAM is nearly full (Jemison soak test: 97% of budget, 90-100 ms frames), shrink the RT scene
         // range and raise the size-on-screen cut, in steps once a second; grow back once there is room again.
         float g_vramScale = 1.0f;
+        float g_vramUsedFracValue = 0.0f;
         float VramPressureScale(ID3D12Device* device, std::uint64_t frame)
         {
             static std::uint64_t last = 0;
             if (frame - last < 60) return g_vramScale;
             last = frame;
-            const float used = VramUsedFraction(device);
+            g_vramUsedFracValue = VramUsedFraction(device);
             const float before = g_vramScale;
-            if (used > 0.90f)
-                g_vramScale = (std::max)(0.4f, g_vramScale * 0.85f);
-            else if (used < 0.82f && g_vramScale < 1.0f)
+            if (g_vramUsedFracValue > 0.88f)
+                g_vramScale = (std::max)(0.35f, g_vramScale * 0.80f);
+            else if (g_vramUsedFracValue < 0.78f && g_vramScale < 1.0f)
                 g_vramScale = (std::min)(1.0f, g_vramScale * 1.1f);
             if (g_vramScale != before)
-                REX::INFO("Starlight: VRAM {:.0f}% of budget: RT scene range x{:.2f} (size cut x{:.2f})", used * 100.0f, g_vramScale,
+                REX::INFO("Starlight: VRAM {:.0f}% of budget: RT scene range x{:.2f} (size cut x{:.2f})", g_vramUsedFracValue * 100.0f, g_vramScale,
                     1.0f / g_vramScale);
             return g_vramScale;
         }
@@ -2937,6 +2938,9 @@ namespace rt
 
     void RequestSkinDump() { g_skinDumpRequested = true; g_nearDumpRequested = true; g_objDumpRequested = true; }  // 0.5.66: + near-camera dump
 
+    namespace { std::atomic<bool> g_buildsPaused{ false }; }
+    void SetBuildsPaused(bool paused) { g_buildsPaused.store(paused); }
+
     void SetBlasSettings(const BlasSettings& s)
     {
         std::lock_guard lock(g_lock);
@@ -2954,6 +2958,23 @@ namespace rt
         std::erase_if(g_graveyard, [frame](const auto& g) { return frame - g.first > kGraveyardFrames && SafeToFree(g.first); });  // 0.5.203
         ReleasePendingFrees(frame);  // 0.2.7: BLAS ranges retired long enough ago go back to their page
         ReleaseEmptyPages(frame);    // 0.25.1
+        VramPressureScale(device, frame);
+        if (g_vramUsedFracValue > 0.88f && (frame % 30 == 0)) {
+            std::size_t evicted = 0;
+            for (auto& e : g_entries) {
+                if (evicted >= 32) break;
+                if (!e.built || e.queued) continue;
+                Retire(e, frame);
+                e.built = false;
+                e.key = {};
+                e.buildKey = {};
+                e.pendingKey = {};
+                e.skipped = false;
+                ++evicted;
+            }
+            if (evicted) REX::INFO("Starlight: [VRAM] evicted {} built BLAS entries under pressure ({:.0f}% budget)", evicted, g_vramUsedFracValue * 100.0f);
+        }
+        if (g_buildsPaused.load(std::memory_order_relaxed)) return false; // F8/master-off: don't queue/build BLAS; let retired memory drain
         // 0.5.203 (audit H1): this frame reuses the ring slots of frame - kRing (TLAS address upload, counter read-back, skin
         // table and candidates). Only once the GPU has finished that frame; otherwise skip the build (last frame's TLAS stays).
         if (frame >= kRing && !FrameDone(frame - kRing)) {

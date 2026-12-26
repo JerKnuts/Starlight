@@ -99,6 +99,7 @@ namespace rt
     // 0.5.185: Alt+Numpad . (mark): log the character events of the last 8 seconds on the next frame.
     // 0.6.65: throw away everything learned about objects (BLASes, per-object state, caches); applied on the next frame.
     void RequestSceneReset(const char* why, bool keepMeshes = false);
+    void SetBuildsPaused(bool paused);  // pause BLAS scanning/build queueing while all RT is off (F8)
     void MarkCharacterEvents();
     // 0.5.174: [Debug] bVerboseLog (defined in main.cpp). The RT03 diagnostics ([mask], [scene], [watch], [sun],
     // [shadowmaps]) only run with it on.

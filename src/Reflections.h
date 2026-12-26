@@ -273,4 +273,5 @@ namespace rt
     // point at are freed and reallocated, and the glass pass must not reuse them on the first frame afterwards).
     void ForgetReflectionInputs();
     void ResetLearnedState();  // 0.6.65: fresh, empty glass scores, caches and histories
+    void ReleaseRtBuffers();   // release per-resolution RT working buffers (F8/master-off VRAM reclaim)
 }

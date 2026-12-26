@@ -1518,7 +1518,16 @@ namespace
         }
         g_iniReflQuality = reflQuality;
         g_iniShadowQuality = shadowQuality;
+        const std::uint64_t vramBytes = rt::DedicatedVideoMemoryBytes(nullptr);
+        if (vramBytes > 0 && vramBytes <= 13ull * 1024ull * 1024ull * 1024ull) {
+            if (blas.budgetMB <= 0 || blas.budgetMB >= 2048) blas.budgetMB = 768;
+            if (blas.tlasMaxInstances >= 524288) blas.tlasMaxInstances = 262144;
+            if (blas.skinSlots >= 32) blas.skinSlots = 16;
+            REX::INFO("Starlight: [VRAM] <=12GB adapter detected ({} MB): BLAS budget {} MB, TLAS max {}, skinned copies {}",
+                static_cast<unsigned>(vramBytes / (1024ull * 1024ull)), blas.budgetMB, blas.tlasMaxInstances, blas.skinSlots);
+        }
         g_baselineOff = GetPrivateProfileIntW(L"RT", L"bStartAllOff", 0, ini.c_str()) != 0;  // 0.5.28
+        if (g_baselineOff) rt::SetBuildsPaused(true);
         g_masterKey = ReadKey(L"RT", L"iMasterToggleKey", VK_F8, ini);  // 0.5.77
         g_benchKey = ReadKey(L"RT", L"iBenchmarkKey", 122, ini);  // 0.6.142
         g_benchPictures = g_devCopy || GetPrivateProfileIntW(L"RT", L"iBenchmarkPictures", 0, ini.c_str()) != 0;  // 0.44.8
@@ -4912,11 +4921,14 @@ namespace
                 g_menuEffectOn[kMeLamps] = false;
                 SetMenuEffect(kMeLamps, false);
                 g_masterSaved.lamps = 0;
+                g_menuEffectOn[kMeGlass] = false;
+                SetMenuEffect(kMeGlass, false);
+                g_masterSaved.glass = 0;
                 ApplyQuality(g_appliedRefl, g_appliedShadow, "non-NVIDIA safe start");
                 REX::INFO("Starlight: [safe start] non-NVIDIA GPU: GI/reflections on with conservative AMD/RDNA budgets (GI capped, reflections keep native sharpness); "
-                          "RT Lamps start OFF by default on AMD (enable via hotkey/OSF/Game option if desired). Slow-frame guard active; bNonNvidiaSafeStart=0 disables AMD caps.");
-                rt::soak::Event("SAFE", "not an NVIDIA card: AMD/RDNA budgets applied; RT Lamps off by default");
-                Announce("Safe start", "Non-NVIDIA GPU: AMD-safe GI/reflections on, RT Lamps off by default (can enable manually)", true);
+                          "RT Lamps and Glass Reflections start OFF by default on AMD (enable via hotkey/OSF/Game option if desired). Slow-frame guard active; bNonNvidiaSafeStart=0 disables AMD caps.");
+                rt::soak::Event("SAFE", "not an NVIDIA card: AMD/RDNA budgets applied; RT Lamps/Glass off by default");
+                Announce("Safe start", "Non-NVIDIA GPU: AMD-safe GI/reflections on, RT Lamps/Glass off by default (can enable manually)", true);
             }
             if (g_frameCounter.load() == 600) rt::report::LogModules();  // 0.6.68: by then overlays and injectors are in
             if (rt::soak::Enabled() && rt::soak::GetSettings().gameState && g_frameCounter.load() % 60 == 0) PollGameState();  // 0.5.208; 0.5.209: + switch
@@ -5122,11 +5134,15 @@ namespace
                         m = MasterState{ 5, 1, 1, g_baseSun.mode ? g_baseSun.mode : 2, 1, false, true, true, true };  // nothing was on: all on next time
                     g_masterOff = true;
                     ApplyBaselineOff("F8");
+                    rt::SetBuildsPaused(true);
+                    rt::ReleaseRtBuffers();   // free per-resolution RT targets while RT is off
+                    rt::ResetSunMemory();     // release sun shadow history
                     Announce("All RT effects", "OFF (the game's own look). F8 turns them back on");
                 } else {
                     const MasterState& m = g_masterSaved;
                     g_masterOff = false;
                     g_baselineOff = false;  // a later Gameplay Options change must not switch everything off again
+                    rt::SetBuildsPaused(false);
                     rt::SetReflectionModeRaw(m.refl);
                     rt::SetGiModeRaw(m.gi);
                     rt::SetDirectLightsRaw(m.lamps);
@@ -5154,6 +5170,9 @@ namespace
             } else if (probeDown && !probeWasDown && DevMod(VK_CONTROL)) {  // 0.5.28: Ctrl+Numpad . = baseline
                 g_baselineOff = true;
                 ApplyBaselineOff("Ctrl+Numpad .");
+                rt::SetBuildsPaused(true);
+                rt::ReleaseRtBuffers();
+                rt::ResetSunMemory();
                 Announce("Baseline", "every RT effect off, game look (turn effects on one at a time with their keys)");
             } else if (probeDown && !probeWasDown) {
                 rt::RequestProbe();
