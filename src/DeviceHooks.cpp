@@ -900,7 +900,10 @@ namespace rt
                 if (device) {
                     factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&g_adapter));
                 } else {
-                    factory->EnumAdapters1(0, g_adapter.ReleaseAndGetAddressOf());
+                    Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter1;
+                    if (SUCCEEDED(factory->EnumAdapters1(0, adapter1.GetAddressOf())) && adapter1) {
+                        adapter1.As(&g_adapter);
+                    }
                 }
             }
         }
