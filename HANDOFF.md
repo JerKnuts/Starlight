@@ -13,6 +13,36 @@ Owner's run on 0.64.2 (2026-12-23, log of 21:57): RT back 0.5-2.5 s after the lo
 
 AO preview pictures added (`Nexus Images/Ambient Occlusion`, `@ao` in tools/make_previews.py); not viewed in game.
 
+## Fork patch status (Sonic1SVK/Starlight, `fix/blocker-vram-photo-leftovers`, 2026-12-26)
+
+**Verified:** Windows Release build (`xmake -y`) on this branch/fork.
+
+### Fixes implemented
+- **Deferred RT resource cleanup / VRAM leak fix:** `SweepRetired()` added across GI, RR guides, direct lights, AO, and glass reflection passes (`src/Reflections.cpp`) so per-size resources are actually released after menu/resolution/size changes.
+- **Photo Mode / Alt+Tab temporal stability:** `PhotoModeMenu` included in pause detection (`PollMenuPause()`), and window focus loss (`GetForegroundWindow()` / process focus + `IsIconic()`) pauses RT passes. On resume/focus restore, call `rt::RequestDlssHistoryReset()` + `rt::ResetSunMemory()` to resync temporal history.
+- **Full scene reset cleanup:** `g_leftBits` is retired on full `ApplySceneReset(..., keepMeshes=false)` (`src/Blas.cpp`).
+- **<=12 GB VRAM adapter budget scaling (startup):** on adapters with `<= 13 GB` dedicated VRAM, default BLAS budget capped to `384 MB`, TLAS max instances to `196608`, and skinned copies to `16` (when defaults/large values are in use). Runtime VRAM pressure threshold lowered to `82%` with stronger scene-range shrink and eviction of up to 64 built non-queued BLAS entries per check.
+- **F8 RT-off VRAM reclaim:** when RT is toggled off (F8/master off / baseline off), pause BLAS build queueing and release per-resolution RT buffers + sun shadow history (`ReleaseRtBuffers()`, `ResetSunMemory()`).
+- **Streamline / OptiScaler RR compatibility:** missing `nvngx_dlssd.dll` no longer hard-blocks RR attempt when `sl.dlss_d.dll` is present (OptiScaler/AMD NR path); mixed Streamline DLL versions warn but do not block. RR evaluate/init failures fall back gracefully to DLSS-SR/built-in denoiser (no crash/spam/forced manual toggle each session).
+- **Non-NVIDIA / AMD RDNA2 safe-start preset caps (`bNonNvidiaSafeStart=1`):** keep RT reflections sharp (native/preset `traceScale`, forced to `1` on Medium+) and RT sun shadows enabled; default GI/RT lamps/Glass Reflections/AO/glass refraction off for AMD/no-RR safety and VRAM/quality (manual hotkey/OSF toggle still possible; next preset apply re-applies safe defaults; `bNonNvidiaSafeStart=0` disables).
+- **Benchmark UX:** live on-screen countdown refreshed every ~2.5s and on step transitions (`Benchmark running (step X/Y, ~Xm YYs left): hands off — ... Alt+F11 to cancel`) + clear finished/cancelled messages. GI is benchmarked with AMD-safe caps when safe-start is active; RT Lamps remain off in AMD safe-start benchmark (RDNA2 cost).
+
+### AMD Radeon RX 6700 XT (RDNA 2, 12 GB VRAM, 2560x1440) real-world test report & remaining findings
+Test context: New Atlantis, 2560x1440, AMD Radeon RX 6700 XT (12 GB, ~10058 MB DXGI budget), no DLSS Ray Reconstruction.
+
+**Measured (benchmark / owner test):**
+- Base (RT off): ~33 FPS.
+- RT Reflections: ~7.1 ms (acceptable, keep sharp at `traceScale 1`).
+- GI (Bounce Lighting): ~7.8 ms (acceptable with AMD-safe caps, but no-RR denoising limits close-up quality).
+- Glass: ~3.7 ms.
+- AO: ~1.2 ms.
+- RT Lamps: ~33.5 ms (361 ms frame-1 spike) — dominant RDNA2 bottleneck; defaulted off in AMD safe-start.
+
+**Remaining AMD DXR 1.1 issues (need owner work / design decision):**
+- **Glass/glossy-wall flicker / black-white triangles in New Atlantis (even with ThinGlass off):** `bHideGameGlassReflections=true` / `[G2] glass swap` swaps probe cubemaps on glass/glossy walls (e.g. The Viewport facade and door frames). On RDNA2 this causes visible flickering and triangular z-fighting when `ThinGlass` is off or during camera movement. Needs an AMD-safe way to hide game cubemaps without G2 swap artifacts (or disable G2 swap by default on non-NVIDIA when ThinGlass is off).
+- **Non-RR denoiser quality (no FSR-RR on RDNA2):** coarse-grid GI and low-res RTAO can smudge close-up NPC skin/faces without DLSS Ray Reconstruction. Current AMD safe-start defaults GI/AO off; long-term fix likely needs a better non-RR denoiser/accumulation path or AMD-specific quality presets.
+- **VRAM pressure in heavy texture modlists:** base game can consume ~9.5 GB before RT; with BLAS/TLAS/RT targets the process hit the 12.0 GB physical ceiling before this patch. The new 384 MB/196608 caps + 82% eviction reduce spillover risk but should be validated in the same heavy modlist.
+
 ## Previous state (0.64.1)
 
 **Near-first queue order fixed, not run in game.** 0.64.0: 13 loads, no hang, but RT ran while meshes were still building on only 2 (the other 11 waited for the whole queue: 3.3 to 7.3 s from screen close). So the risky path is barely load-tested: 0.64.1 needs the 15 loads again.
