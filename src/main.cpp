@@ -3451,9 +3451,69 @@ namespace
             RestoreHud();
         }
 
-        // 0.62.11: the benchmark leaves Bounce Lighting and RT Lamps off on a card that is not NVIDIA: it forced them on at
-        // Ultra and an RX 7700 XT's GPU hung within half a second, twice, taking the PC with it (Boscorodac, 0.53.7).
-        static bool TooHeavyForCard(int e) { return (e == kMeGi || e == kMeLamps) && rt::report::NotNvidia(); }
+        // 0.62.11: the benchmark left Bounce Lighting and RT Lamps off on non-NVIDIA cards (RX 7700 XT hung at Ultra).
+        // When bNonNvidiaSafeStart is active, ApplyQuality() caps AMD/RDNA ray budgets, so GI/lamps are safe to benchmark.
+        static bool TooHeavyForCard(int e) { return (e == kMeGi || e == kMeLamps) && rt::report::NotNvidia() && !g_safeStartNonNvidia; }
+
+        std::uint64_t g_lastAnnounce = 0;
+
+        static std::uint64_t StepSettleMs(int step)
+        {
+            if (step == 0) return kFirstMs;
+            const Step& s = kSteps[step];
+            return s.level == 5 ? kInsaneMs : s.brief ? kBriefSettleMs : kSettleMs;
+        }
+        static std::uint64_t StepMeasureMs(int step) { return kSteps[step].brief ? kBriefMeasureMs : kMeasureMs; }
+        static bool StepRuns(int step) { return !(kSteps[step].devOnly && !g_devCopy); }
+
+        static std::uint64_t RemainingMs(std::uint64_t now)
+        {
+            if (g_step < 0) return 0;
+            std::uint64_t left = 0;
+            const std::uint64_t settle = StepSettleMs(g_step);
+            const std::uint64_t measure = StepMeasureMs(g_step);
+            if (g_measureFrom == 0) {
+                const std::uint64_t settleLeft = (now - g_since < settle) ? (settle - (now - g_since)) : 0;
+                left += settleLeft + measure;
+                if (g_step == 0 && now - g_since >= settle) {
+                    const std::uint64_t calmElapsed = now - g_calmSince;
+                    left += (calmElapsed < kCalmMs) ? (kCalmMs - calmElapsed) : 0;
+                }
+            } else {
+                const std::uint64_t elapsed = now - g_measureFrom;
+                left += (elapsed < measure) ? (measure - elapsed) : 0;
+            }
+            for (int i = g_step + 1; i < kCount; ++i) {
+                if (!StepRuns(i)) continue;
+                left += StepSettleMs(i) + StepMeasureMs(i);
+            }
+            return left;
+        }
+
+        static std::string FormatRemaining(std::uint64_t ms)
+        {
+            const std::uint64_t totalSec = (ms + 999) / 1000;
+            const std::uint64_t min = totalSec / 60;
+            const std::uint64_t sec = totalSec % 60;
+            if (min > 0) return std::format("~{}m {:02}s left", min, sec);
+            return std::format("~{}s left", sec);
+        }
+
+        static void AnnounceProgress(const char* reason)
+        {
+            if (g_step < 0) return;
+            int total = 0, current = 0;
+            for (int i = 0; i < kCount; ++i) {
+                if (!StepRuns(i)) continue;
+                ++total;
+                if (i <= g_step) current = total;
+            }
+            const std::uint64_t now = GetTickCount64();
+            Announce("Benchmark", std::format("running (step {}/{}, {}): hands off — do not move or touch anything (Alt+F11 to cancel)",
+                current, total, FormatRemaining(RemainingMs(now))), true);
+            REX::INFO("Starlight: [bench] progress ({}): step {}/{} \"{}\", {}", reason, current, total, kSteps[g_step].label, FormatRemaining(RemainingMs(now)));
+            g_lastAnnounce = now;
+        }
 
         void Begin(int step)
         {
@@ -3486,13 +3546,14 @@ namespace
             Nudge(kNudge * g_nudgeDir);
             g_nudged = true;
             g_nudgeAt = g_since;
+            AnnounceProgress(step == 0 ? "start" : "step");
         }
 
         void Toggle()
         {
             if (g_step >= 0) {
                 Finish();
-                Announce("Benchmark", "cancelled, settings restored", true);
+                Announce("Benchmark", "Benchmark cancelled. Settings restored.", true);
                 return;
             }
             if (g_appliedRefl < 0 || g_appliedShadow < 0 || g_masterOff.load() || g_baselineOff.load()) {
@@ -3534,14 +3595,14 @@ namespace
             REX::INFO("Starlight: [bench] start: quality was {} / {} at \"{}\" {}, {} steps, results in {}", g_refl, g_shadow, place, where,
                 kCount, rt::report::NoUser(g_dir.string()));
             WriteInfo(place, where);
-            // The one message, before the HUD goes; nothing is shown again until the run ends.
-            Announce("Benchmark", std::format("about {} minutes: hands off", (kFirstMs - kSettleMs + kInsaneMs - kSettleMs + (kCount - 5 - (g_devCopy ? 0 : 1)) * (kSettleMs + kMeasureMs) + 5 * (kBriefSettleMs + kBriefMeasureMs) + 30000) / 60000), true);
             for (int e = 0; e < kMeCount; ++e) {
                 g_effects[e] = g_menuEffectOn[e].load();
                 g_menuEffectOn[e] = !TooHeavyForCard(e);
             }
-            if (rt::report::NotNvidia())
-                REX::INFO("Starlight: [bench] not an NVIDIA card: Bounce Lighting and RT Lamps stay off for the whole run");
+            if (rt::report::NotNvidia() && !g_safeStartNonNvidia)
+                REX::INFO("Starlight: [bench] not an NVIDIA card and bNonNvidiaSafeStart=0: Bounce Lighting and RT Lamps stay off for the whole run");
+            else if (rt::report::NotNvidia())
+                REX::INFO("Starlight: [bench] not an NVIDIA card: Bounce Lighting and RT Lamps use conservative AMD/RDNA budgets (bNonNvidiaSafeStart)");
             HoldIdleCamera(true);
             rt::overlay::HoldHidden(true);
             g_quietMessages = true;
@@ -3610,6 +3671,7 @@ namespace
                 g_nudgeAt = GetTickCount64();
             }
             if (rt::SceneLoading()) { Toggle(); return; }
+            if (GetTickCount64() - g_lastAnnounce >= 2500) AnnounceProgress("countdown");
             float pos[3]{}, fwd[3]{};
             if (g_haveRef && rt::soak::CameraView(pos, fwd)) {
                 const float moved = std::hypot(pos[0] - g_refPos[0], pos[1] - g_refPos[1], pos[2] - g_refPos[2]);
@@ -3619,7 +3681,7 @@ namespace
                 if (moved > kMoveLimit || turn > kTurnLimit) {
                     REX::INFO("Starlight: [bench] cancelled: the view moved {:.2f} and turned {:.1f} degrees", moved, turn);
                     Finish();
-                    Announce("Benchmark", "cancelled because you moved, settings restored", true);
+                    Announce("Benchmark", "Benchmark cancelled because you moved. Settings restored.", true);
                     return;
                 }
             }
@@ -3699,7 +3761,7 @@ namespace
                 else std::fprintf(f, "finished; the camera was not watched (soak monitor off)\n");
                 std::fclose(f);
             }
-            Announce("Benchmark", "finished. Results are in the newest Bench folder in SFSE\\Logs\\Starlight Logs", true);
+            Announce("Benchmark", "Benchmark finished. Results are in the newest Bench folder in SFSE\\Logs\\Starlight Logs.", true);
             CopyLog();  // last, so the finish lines are in it
         }
     }
