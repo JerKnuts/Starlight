@@ -4241,8 +4241,8 @@ namespace
         std::string msg;
         if (g_noDxr) {
             msg = "this GPU or driver has no DXR 1.1 ray tracing, so every RT effect is off";
-        } else if (!rt::report::NotNvidia() && !rt::RayReconstructionBlockedReason().empty()) {  // 0.6.145: NVIDIA only
-            msg = std::format("DLSS Ray Reconstruction is off ({}). Install the complete Streamline 2.14.16 set from the readme",
+        } else if (!rt::RayReconstructionBlockedReason().empty()) {
+            msg = std::format("DLSS Ray Reconstruction is off ({}). NVIDIA: install the complete Streamline 2.14.16 set. AMD/OptiScaler: ensure OptiScaler's DLSS-RR/Streamline files are installed.",
                 rt::RayReconstructionBlockedReason());
         }
         if (msg.empty()) {
