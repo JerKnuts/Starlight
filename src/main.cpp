@@ -879,23 +879,24 @@ namespace
             refl.glossRoughScale = rt::AdjustReflectionGloss(0.0f);     // 0.5.24: and the live gloss / strength
             refl.glossStrength = rt::AdjustReflectionStrength(0.0f);
         }
-        // AMD/RDNA safety: the first AMD logs (RX 7700 XT) showed GI 170-670 ms and lamps 80-240 ms at Medium.
-        // DXR 1.1 inline RayQuery runs on AMD, but these shaders are scratch/occupancy-heavy there. Keep RT on but
-        // cap the most expensive budgets unless bNonNvidiaSafeStart=0.
+        // AMD/RDNA safety: RX 6700 XT (2560x1440) showed reflections ~7.1 ms and GI ~7.8 ms are fine, but RT Lamps
+        // cost ~33.5 ms/frame (361 ms spike) on RDNA2. Keep reflections sharp (native traceScale) and cap GI cheaply;
+        // if RT Lamps are explicitly enabled on AMD, clamp them to minimal shadow rays.
         if (g_safeStartNonNvidia && rt::report::NotNvidia()) {
             blas.skinSlots = (std::min)(blas.skinSlots, 64);
             blas.skinRadius = (std::min)(blas.skinRadius, 40.0f);
-            refl.traceScale = (std::max)(refl.traceScale, 2);   // half/quarter-res trace
-            refl.samples = (std::min)(refl.samples, 2);
-            refl.giTraceScale = (std::max)(refl.giTraceScale, 4); // quarter-res GI cells
+            // Reflections: keep preset-native traceScale (no forced blur). GI: cheap cell/ray budget.
+            refl.giTraceScale = (std::max)(refl.giTraceScale, 3); // AMD-safe GI cells
             refl.giRays = (std::min)(refl.giRays, 1);
-            refl.localShadowRays = (std::min)(refl.localShadowRays, 2);
+            // RT Lamps are very expensive on RDNA2; when enabled manually, keep minimal shadow cost.
+            refl.localShadowRays = (std::min)(refl.localShadowRays, 1);
             if (refl.lampShadowsSampled >= 0) refl.lampShadowsSampled = (std::min)(refl.lampShadowsSampled, 1);
             refl.rtAllLampShadows = false;   // avoid fill-lamp extra rays
             refl.screenLights = false;       // avoid screen-light emitter cost
-            refl.aoTraceScale = (std::max)(refl.aoTraceScale, 2);
-            REX::INFO("Starlight: [AMD] non-NVIDIA budget cap active (GI {}x{}x{} ray, lamps {}, trace {}x, AO scale {}, screen lights off)",
-                refl.giTraceScale, refl.giTraceScale, refl.giRays, refl.rtLampSampling && refl.lampShadowsSampled >= 0 ? (std::min)(refl.localShadowRays, refl.lampShadowsSampled) : refl.localShadowRays, refl.traceScale, refl.aoTraceScale);
+            REX::INFO("Starlight: [AMD] non-NVIDIA budget cap active (GI {}x{}x{} ray, lamps {}/{}, trace {}x native, screen/fill lights off)",
+                refl.giTraceScale, refl.giTraceScale, refl.giRays, refl.localShadowRays,
+                refl.rtLampSampling && refl.lampShadowsSampled >= 0 ? (std::min)(refl.localShadowRays, refl.lampShadowsSampled) : refl.localShadowRays,
+                refl.traceScale);
         }
         if (g_benchTweak) g_benchTweak(blas, sun, refl);
         rt::SetBlasSettings(blas);
@@ -3451,9 +3452,16 @@ namespace
             RestoreHud();
         }
 
-        // 0.62.11: the benchmark left Bounce Lighting and RT Lamps off on non-NVIDIA cards (RX 7700 XT hung at Ultra).
-        // When bNonNvidiaSafeStart is active, ApplyQuality() caps AMD/RDNA ray budgets, so GI/lamps are safe to benchmark.
-        static bool TooHeavyForCard(int e) { return (e == kMeGi || e == kMeLamps) && rt::report::NotNvidia() && !g_safeStartNonNvidia; }
+        // 0.62.11: benchmark left GI/lamps off on non-NVIDIA (RX 7700 XT hung at Ultra).
+        // With bNonNvidiaSafeStart active, GI runs with AMD-safe caps (giTraceScale>=3, giRays<=1) but RT Lamps stay off
+        // by default (RX 6700 XT: ~33.5 ms/frame, 361 ms spike). If safe start is disabled on non-NVIDIA, skip both.
+        static bool TooHeavyForCard(int e)
+        {
+            if (!rt::report::NotNvidia()) return false;
+            if (e == kMeLamps) return g_safeStartNonNvidia; // too expensive on RDNA2; default off in AMD safe-start
+            if (e == kMeGi) return !g_safeStartNonNvidia;    // allowed when AMD budget cap is active
+            return false;
+        }
 
         std::uint64_t g_lastAnnounce = 0;
 
@@ -3602,7 +3610,7 @@ namespace
             if (rt::report::NotNvidia() && !g_safeStartNonNvidia)
                 REX::INFO("Starlight: [bench] not an NVIDIA card and bNonNvidiaSafeStart=0: Bounce Lighting and RT Lamps stay off for the whole run");
             else if (rt::report::NotNvidia())
-                REX::INFO("Starlight: [bench] not an NVIDIA card: Bounce Lighting and RT Lamps use conservative AMD/RDNA budgets (bNonNvidiaSafeStart)");
+                REX::INFO("Starlight: [bench] not an NVIDIA card: GI runs with AMD-safe budgets; RT Lamps stay off by default (too expensive on RDNA)");
             HoldIdleCamera(true);
             rt::overlay::HoldHidden(true);
             g_quietMessages = true;
@@ -4898,16 +4906,17 @@ namespace
             if (g_frameCounter.load() % 20 == 0) PollLoadReset();  // 0.6.65; 0.6.92: always (the load signal), resets only with bResetOnLoad
             rt::report::FrameTick(rt::SceneLoading() || rt::SceneSettling());  // 0.6.68
             if (g_frameCounter.load() == 30 && g_safeStartNonNvidia && rt::report::NotNvidia() && !g_masterOff.load() && !g_baselineOff.load()) {
-                // 0.53.5: the first AMD logs (RX 7700 XT, 12 GB, 0.53.4, Medium) took 340-900 ms of GPU time per frame, ~310 ms of it Bounce
-                // Lighting and ~110 ms RT Lamps (about 100x an RTX 5080), and froze the game for minutes after a load. Until the slow path is
-                // found those two started off on a card that is not NVIDIA. 0.62.0/0.62.11 toggled this policy.
-                // 2026-12-26: keep GI/lamps ON but apply conservative non-NVIDIA budgets (low GI rays/4x4 trace, few lamp rays, no screen/fill extras)
-                // via ApplyQuality, and keep the slow-frame guard as the hard backstop.
+                // 0.53.5: first AMD logs (RX 7700 XT) showed GI 170-670 ms and RT lamps 80-240 ms. RX 6700 XT benchmark (2026):
+                // GI ~7.8 ms and reflections ~7.1 ms are fine on AMD, but RT Lamps cost ~33.5 ms/frame (361 ms spike) and crush FPS.
+                // Keep GI on with AMD-safe budgets, but default RT Lamps OFF on non-NVIDIA unless explicitly enabled by the user.
+                g_menuEffectOn[kMeLamps] = false;
+                SetMenuEffect(kMeLamps, false);
+                g_masterSaved.lamps = 0;
                 ApplyQuality(g_appliedRefl, g_appliedShadow, "non-NVIDIA safe start");
-                REX::INFO("Starlight: [safe start] this card is not NVIDIA: RT is on with conservative AMD/RDNA budgets (cheaper GI/lamps; no screen/fill-lamp extras); "
-                          "slow-frame guard remains active; bNonNvidiaSafeStart=0 in Starlight.ini disables the AMD budget cap");
-                rt::soak::Event("SAFE", "not an NVIDIA card: conservative AMD/RDNA RT budgets applied");
-                Announce("Safe start", "Non-NVIDIA GPU: conservative RT budgets applied (AMD/RDNA safety)", true);
+                REX::INFO("Starlight: [safe start] non-NVIDIA GPU: GI/reflections on with conservative AMD/RDNA budgets (GI capped, reflections keep native sharpness); "
+                          "RT Lamps start OFF by default on AMD (enable via hotkey/OSF/Game option if desired). Slow-frame guard active; bNonNvidiaSafeStart=0 disables AMD caps.");
+                rt::soak::Event("SAFE", "not an NVIDIA card: AMD/RDNA budgets applied; RT Lamps off by default");
+                Announce("Safe start", "Non-NVIDIA GPU: AMD-safe GI/reflections on, RT Lamps off by default (can enable manually)", true);
             }
             if (g_frameCounter.load() == 600) rt::report::LogModules();  // 0.6.68: by then overlays and injectors are in
             if (rt::soak::Enabled() && rt::soak::GetSettings().gameState && g_frameCounter.load() % 60 == 0) PollGameState();  // 0.5.208; 0.5.209: + switch
