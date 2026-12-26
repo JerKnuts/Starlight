@@ -900,7 +900,7 @@ namespace rt
                 if (device) {
                     factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&g_adapter));
                 } else {
-                    factory->EnumAdapters1(0, &g_adapter);
+                    factory->EnumAdapters1(0, g_adapter.ReleaseAndGetAddressOf());
                 }
             }
         }
