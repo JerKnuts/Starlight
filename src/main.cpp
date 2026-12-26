@@ -592,11 +592,24 @@ namespace
                     map = map || one;
                 }
             }
-            if (map != g_starMapOpen.exchange(map)) {  // 0.37.4; 0.37.6: the whole of RT pauses there
-                rt::SetStarMapOpen(map);
-                if (!map) rt::RequestDlssHistoryReset();  // photo/menu pause can desync temporal history; reset on resume
-                REX::INFO("Starlight: full-screen menu {}: ray tracing {}", map ? "opened" : "closed", map ? "paused" : "back on");
+            const HWND fg = GetForegroundWindow();
+            DWORD fgPid = 0;
+            if (fg) GetWindowThreadProcessId(fg, &fgPid);
+            const bool unfocused = !fg || (fgPid != GetCurrentProcessId());
+            const bool iconic = fg && fgPid == GetCurrentProcessId() && IsIconic(fg);
+            const bool pause = map || unfocused || iconic;
+            static bool wasUnfocused = false;
+            if (pause != g_starMapOpen.exchange(pause)) {  // 0.37.4; 0.37.6: the whole of RT pauses there
+                rt::SetStarMapOpen(pause);
+                if (!pause) {
+                    rt::RequestDlssHistoryReset();  // menu/alt-tab pause can desync temporal history; reset on resume
+                    rt::ResetSunMemory();
+                }
+                const char* reason = pause ? ((unfocused || iconic) ? "window focus lost" : "full-screen menu opened")
+                                           : (wasUnfocused ? "window focus restored" : "full-screen menu closed");
+                REX::INFO("Starlight: {}: ray tracing {}", reason, pause ? "paused" : "back on");
             }
+            wasUnfocused = (unfocused || iconic);
             g_menuPollQueued = false;
         });
     }
@@ -879,24 +892,30 @@ namespace
             refl.glossRoughScale = rt::AdjustReflectionGloss(0.0f);     // 0.5.24: and the live gloss / strength
             refl.glossStrength = rt::AdjustReflectionStrength(0.0f);
         }
-        // AMD/RDNA safety: RX 6700 XT (2560x1440) showed reflections ~7.1 ms and GI ~7.8 ms are fine, but RT Lamps
-        // cost ~33.5 ms/frame (361 ms spike) on RDNA2. Keep reflections sharp (native traceScale) and cap GI cheaply;
-        // if RT Lamps are explicitly enabled on AMD, clamp them to minimal shadow rays.
+        // AMD/RDNA safety (no-RR): RX 6700 XT (2560x1440) showed reflections ~7.1 ms are fine and sharp at native traceScale,
+        // sun shadows are fine, but RT Lamps ~33.5 ms/frame (361 ms spike), coarse GI/RTAO smudge NPC faces without RR, and ThinGlass
+        // causes triangle z-fighting on glass buildings while costing VRAM/GPU. Keep reflections+sun shadows; default others off.
         if (g_safeStartNonNvidia && rt::report::NotNvidia()) {
             blas.skinSlots = (std::min)(blas.skinSlots, 64);
             blas.skinRadius = (std::min)(blas.skinRadius, 40.0f);
-            // Reflections: keep preset-native traceScale (no forced blur). GI: cheap cell/ray budget.
-            refl.giTraceScale = (std::max)(refl.giTraceScale, 3); // AMD-safe GI cells
+            // Reflections: keep preset-native traceScale (sharp on Medium+). Sun shadows unchanged.
+            if (reflQuality >= 2) refl.traceScale = (std::min)(refl.traceScale, 1); // crisp reflections on Medium+
+            // Keep GI/RTAO settings cheap in case manually enabled later.
+            refl.giTraceScale = (std::max)(refl.giTraceScale, 3);
             refl.giRays = (std::min)(refl.giRays, 1);
-            // RT Lamps are very expensive on RDNA2; when enabled manually, keep minimal shadow cost.
+            // RT Lamps very expensive on RDNA2; if manually enabled, clamp to minimal shadow cost.
             refl.localShadowRays = (std::min)(refl.localShadowRays, 1);
             if (refl.lampShadowsSampled >= 0) refl.lampShadowsSampled = (std::min)(refl.lampShadowsSampled, 1);
             refl.rtAllLampShadows = false;   // avoid fill-lamp extra rays
             refl.screenLights = false;       // avoid screen-light emitter cost
-            REX::INFO("Starlight: [AMD] non-NVIDIA budget cap active (GI {}x{}x{} ray, lamps {}/{}, trace {}x native, screen/fill lights off)",
-                refl.giTraceScale, refl.giTraceScale, refl.giRays, refl.localShadowRays,
-                refl.rtLampSampling && refl.lampShadowsSampled >= 0 ? (std::min)(refl.localShadowRays, refl.lampShadowsSampled) : refl.localShadowRays,
-                refl.traceScale);
+            // Off by default on AMD/no-RR (manual hotkey/OSF toggle still works until next preset change).
+            g_menuEffectOn[kMeGi] = false;    SetMenuEffect(kMeGi, false);
+            g_menuEffectOn[kMeLamps] = false; SetMenuEffect(kMeLamps, false);
+            g_menuEffectOn[kMeGlass] = false; SetMenuEffect(kMeGlass, false);
+            g_menuEffectOn[kMeAo] = false;    SetMenuEffect(kMeAo, false);
+            rt::SetGlassRefraction(0);
+            REX::INFO("Starlight: [AMD] non-NVIDIA safe profile: reflections (trace {}x) + sun shadows on; GI/lamps/glass/AO/refraction off by default (manual enable possible), GI capped {}x{}x{} ray",
+                refl.traceScale, refl.giTraceScale, refl.giTraceScale, refl.giRays);
         }
         if (g_benchTweak) g_benchTweak(blas, sun, refl);
         rt::SetBlasSettings(blas);
@@ -1520,10 +1539,10 @@ namespace
         g_iniShadowQuality = shadowQuality;
         const std::uint64_t vramBytes = rt::DedicatedVideoMemoryBytes(nullptr);
         if (vramBytes > 0 && vramBytes <= 13ull * 1024ull * 1024ull * 1024ull) {
-            if (blas.budgetMB <= 0 || blas.budgetMB >= 2048) blas.budgetMB = 768;
-            if (blas.tlasMaxInstances >= 524288) blas.tlasMaxInstances = 262144;
+            if (blas.budgetMB <= 0 || blas.budgetMB >= 2048) blas.budgetMB = 384;
+            if (blas.tlasMaxInstances >= 524288) blas.tlasMaxInstances = 196608;
             if (blas.skinSlots >= 32) blas.skinSlots = 16;
-            REX::INFO("Starlight: [VRAM] <=12GB adapter detected ({} MB): BLAS budget {} MB, TLAS max {}, skinned copies {}",
+            REX::INFO("Starlight: [VRAM] <=12GB adapter detected ({} MB): BLAS budget {} MB, TLAS max {}, skinned copies {} (tight 12GB cap)",
                 static_cast<unsigned>(vramBytes / (1024ull * 1024ull)), blas.budgetMB, blas.tlasMaxInstances, blas.skinSlots);
         }
         g_baselineOff = GetPrivateProfileIntW(L"RT", L"bStartAllOff", 0, ini.c_str()) != 0;  // 0.5.28

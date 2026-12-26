@@ -990,6 +990,7 @@ namespace rt
 
         // 0.5.100: while local VRAM is nearly full (Jemison soak test: 97% of budget, 90-100 ms frames), shrink the RT scene
         // range and raise the size-on-screen cut, in steps once a second; grow back once there is room again.
+        // 12GB cards with heavy texture modlists can sit at ~9.5GB before RT; start evicting earlier to avoid RAM spillover.
         float g_vramScale = 1.0f;
         float g_vramUsedFracValue = 0.0f;
         float VramPressureScale(ID3D12Device* device, std::uint64_t frame)
@@ -999,9 +1000,9 @@ namespace rt
             last = frame;
             g_vramUsedFracValue = VramUsedFraction(device);
             const float before = g_vramScale;
-            if (g_vramUsedFracValue > 0.88f)
-                g_vramScale = (std::max)(0.35f, g_vramScale * 0.80f);
-            else if (g_vramUsedFracValue < 0.78f && g_vramScale < 1.0f)
+            if (g_vramUsedFracValue > 0.82f)
+                g_vramScale = (std::max)(0.30f, g_vramScale * 0.75f);
+            else if (g_vramUsedFracValue < 0.72f && g_vramScale < 1.0f)
                 g_vramScale = (std::min)(1.0f, g_vramScale * 1.1f);
             if (g_vramScale != before)
                 REX::INFO("Starlight: VRAM {:.0f}% of budget: RT scene range x{:.2f} (size cut x{:.2f})", g_vramUsedFracValue * 100.0f, g_vramScale,
@@ -2959,10 +2960,10 @@ namespace rt
         ReleasePendingFrees(frame);  // 0.2.7: BLAS ranges retired long enough ago go back to their page
         ReleaseEmptyPages(frame);    // 0.25.1
         VramPressureScale(device, frame);
-        if (g_vramUsedFracValue > 0.88f && (frame % 30 == 0)) {
+        if (g_vramUsedFracValue > 0.82f && (frame % 30 == 0)) {
             std::size_t evicted = 0;
             for (auto& e : g_entries) {
-                if (evicted >= 32) break;
+                if (evicted >= 64) break;
                 if (!e.built || e.queued) continue;
                 Retire(e, frame);
                 e.built = false;
