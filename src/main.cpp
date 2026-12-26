@@ -583,7 +583,7 @@ namespace
         tasks->AddTask([] {
             static const RE::BSFixedString menus[] = { RE::BSFixedString("PauseMenu"), RE::BSFixedString("GalaxyStarMapMenu"),
                 RE::BSFixedString("DataMenu"), RE::BSFixedString("InventoryMenu"), RE::BSFixedString("SkillsMenu"),
-                RE::BSFixedString("BSMissionMenu") };
+                RE::BSFixedString("BSMissionMenu"), RE::BSFixedString("PhotoModeMenu") };
             bool map = false;
             if (const auto* ui = RE::UI::GetSingleton()) {
                 for (const auto& name : menus) {
@@ -594,6 +594,7 @@ namespace
             }
             if (map != g_starMapOpen.exchange(map)) {  // 0.37.4; 0.37.6: the whole of RT pauses there
                 rt::SetStarMapOpen(map);
+                if (!map) rt::RequestDlssHistoryReset();  // photo/menu pause can desync temporal history; reset on resume
                 REX::INFO("Starlight: full-screen menu {}: ray tracing {}", map ? "opened" : "closed", map ? "paused" : "back on");
             }
             g_menuPollQueued = false;
@@ -877,6 +878,24 @@ namespace
             refl.probeAmbient = rt::AdjustReflectionBrightness(1.0f);  // keep PageUp/PageDown changes
             refl.glossRoughScale = rt::AdjustReflectionGloss(0.0f);     // 0.5.24: and the live gloss / strength
             refl.glossStrength = rt::AdjustReflectionStrength(0.0f);
+        }
+        // AMD/RDNA safety: the first AMD logs (RX 7700 XT) showed GI 170-670 ms and lamps 80-240 ms at Medium.
+        // DXR 1.1 inline RayQuery runs on AMD, but these shaders are scratch/occupancy-heavy there. Keep RT on but
+        // cap the most expensive budgets unless bNonNvidiaSafeStart=0.
+        if (g_safeStartNonNvidia && rt::report::NotNvidia()) {
+            blas.skinSlots = (std::min)(blas.skinSlots, 64);
+            blas.skinRadius = (std::min)(blas.skinRadius, 40.0f);
+            refl.traceScale = (std::max)(refl.traceScale, 2);   // half/quarter-res trace
+            refl.samples = (std::min)(refl.samples, 2);
+            refl.giTraceScale = (std::max)(refl.giTraceScale, 4); // quarter-res GI cells
+            refl.giRays = (std::min)(refl.giRays, 1);
+            refl.localShadowRays = (std::min)(refl.localShadowRays, 2);
+            if (refl.lampShadowsSampled >= 0) refl.lampShadowsSampled = (std::min)(refl.lampShadowsSampled, 1);
+            refl.rtAllLampShadows = false;   // avoid fill-lamp extra rays
+            refl.screenLights = false;       // avoid screen-light emitter cost
+            refl.aoTraceScale = (std::max)(refl.aoTraceScale, 2);
+            REX::INFO("Starlight: [AMD] non-NVIDIA budget cap active (GI {}x{}x{} ray, lamps {}, trace {}x, AO scale {}, screen lights off)",
+                refl.giTraceScale, refl.giTraceScale, refl.giRays, refl.rtLampSampling && refl.lampShadowsSampled >= 0 ? (std::min)(refl.localShadowRays, refl.lampShadowsSampled) : refl.localShadowRays, refl.traceScale, refl.aoTraceScale);
         }
         if (g_benchTweak) g_benchTweak(blas, sun, refl);
         rt::SetBlasSettings(blas);
@@ -4819,18 +4838,14 @@ namespace
             if (g_frameCounter.load() == 30 && g_safeStartNonNvidia && rt::report::NotNvidia() && !g_masterOff.load() && !g_baselineOff.load()) {
                 // 0.53.5: the first AMD logs (RX 7700 XT, 12 GB, 0.53.4, Medium) took 340-900 ms of GPU time per frame, ~310 ms of it Bounce
                 // Lighting and ~110 ms RT Lamps (about 100x an RTX 5080), and froze the game for minutes after a load. Until the slow path is
-                // found those two could start off on a card that is not NVIDIA. 0.62.0 (owner): only with bNonNvidiaSafeStart=1; the slow-frame guard
-                // (bSlowFrameGuard) still switches them off. 0.62.11 (owner): on again by default.
-                g_menuEffectOn[kMeGi] = false;
-                g_menuEffectOn[kMeLamps] = false;
-                SetMenuEffect(kMeGi, false);
-                SetMenuEffect(kMeLamps, false);
-                g_masterSaved.gi = 0;
-                g_masterSaved.lamps = 0;
-                REX::INFO("Starlight: [safe start] this card is not NVIDIA: Bounce Lighting and RT Lamps start off (very slow on the AMD cards tested so far); "
-                          "switch them on with their keys, or Off then On in the menu; bNonNvidiaSafeStart=0 in Starlight.ini keeps them on");
-                rt::soak::Event("SAFE", "not an NVIDIA card: Bounce Lighting and RT Lamps start off");
-                Announce("Safe start", "Bounce Lighting and RT Lamps are off on this card (slow); use their keys to try them", true);
+                // found those two started off on a card that is not NVIDIA. 0.62.0/0.62.11 toggled this policy.
+                // 2026-12-26: keep GI/lamps ON but apply conservative non-NVIDIA budgets (low GI rays/4x4 trace, few lamp rays, no screen/fill extras)
+                // via ApplyQuality, and keep the slow-frame guard as the hard backstop.
+                ApplyQuality(g_appliedRefl, g_appliedShadow, "non-NVIDIA safe start");
+                REX::INFO("Starlight: [safe start] this card is not NVIDIA: RT is on with conservative AMD/RDNA budgets (cheaper GI/lamps; no screen/fill-lamp extras); "
+                          "slow-frame guard remains active; bNonNvidiaSafeStart=0 in Starlight.ini disables the AMD budget cap");
+                rt::soak::Event("SAFE", "not an NVIDIA card: conservative AMD/RDNA RT budgets applied");
+                Announce("Safe start", "Non-NVIDIA GPU: conservative RT budgets applied (AMD/RDNA safety)", true);
             }
             if (g_frameCounter.load() == 600) rt::report::LogModules();  // 0.6.68: by then overlays and injectors are in
             if (rt::soak::Enabled() && rt::soak::GetSettings().gameState && g_frameCounter.load() % 60 == 0) PollGameState();  // 0.5.208; 0.5.209: + switch

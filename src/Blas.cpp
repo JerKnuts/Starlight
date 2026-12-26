@@ -2863,6 +2863,7 @@ namespace rt
                 g_isFar.clear();
             }
             if (g_tlas.lodPrev) g_graveyard.emplace_back(frame, std::move(g_tlas.lodPrev));  // made again by BuildTlas
+            if (g_leftBits) g_graveyard.emplace_back(frame, std::move(g_leftBits));  // stale indoor-leftover scan state must not survive a cell/load reset
             if (g_skin.slotState) {
                 if (auto fresh = CreateGpuBuffer(device, kSkinStateBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)) {
                     g_graveyard.emplace_back(frame, std::move(g_skin.slotState));

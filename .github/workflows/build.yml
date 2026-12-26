@@ -1,0 +1,73 @@
+name: Build
+
+on:
+  push:
+    branches:
+      - main
+      - fix/blocker-vram-photo-leftovers
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Setup xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+
+      - name: Download DXC 1.8.2502.8
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dxcRoot = Join-Path $env:RUNNER_TEMP 'dxc-1.8.2502'
+          New-Item -ItemType Directory -Force -Path $dxcRoot | Out-Null
+          $zip = Join-Path $env:RUNNER_TEMP 'dxc_2025_02_20.zip'
+          Invoke-WebRequest -Uri 'https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2502/dxc_2025_02_20.zip' -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $dxcRoot -Force
+          $dxc = Join-Path $dxcRoot 'bin\x64\dxc.exe'
+          if (-not (Test-Path $dxc)) {
+            # some packages extract with a top-level folder; find it
+            $found = Get-ChildItem -Path $dxcRoot -Recurse -Filter dxc.exe | Where-Object { $_.FullName -match '\\bin\\x64\\dxc\.exe$' } | Select-Object -First 1
+            if (-not $found) { throw "dxc.exe not found after extract" }
+            $dxc = $found.FullName
+          }
+          "STARLIGHT_DXC=$dxc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & $dxc --version
+
+      - name: Configure (xmake)
+        run: xmake f -p windows -a x64 -m release -y
+
+      - name: Build
+        run: xmake -y
+
+      - name: Package artifact
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'starlight-package'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $dll = 'build/windows/x64/release/Starlight.dll'
+          if (-not (Test-Path $dll)) { throw "Missing build output: $dll" }
+          Copy-Item $dll -Destination (Join-Path $out 'Starlight.dll')
+          if (Test-Path 'dist') {
+            Copy-Item 'dist/*' -Destination $out -Recurse -Force
+          }
+          Get-ChildItem -Path $out -Recurse | Select-Object FullName
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Starlight-${{ github.sha }}
+          path: ${{ runner.temp }}/starlight-package
+          if-no-files-found: error

@@ -1615,6 +1615,7 @@ namespace rt
         std::lock_guard lock(g_lock);
         std::call_once(g_once, [device] { StartPipelineBuild(device); });
         if (!g_ready || !g_giTracePso || !g_giTemporalPso || !g_giResolvePso) return "skipped: pipeline unavailable";
+        SweepRetired();
 
         const UINT width = static_cast<UINT>(td.Width), height = td.Height;
         if (!SizeChangeAllowed(width, height, g_giAllocW, g_giAllocH) && (width != g_reflAllocW || height != g_reflAllocH))
@@ -2007,6 +2008,7 @@ namespace rt
         }
         std::lock_guard lock(g_lock);
         if (!g_ready || !g_giCapturePso) return "skipped: pipeline unavailable";
+        SweepRetired();
         if (g_lastInAge > 8 || !g_lastIn.perScene || !g_lastIn.tlas) return "skipped: no recent reflection inputs";
         ReflectionInputs in = g_lastIn;
         if (perSceneNow) in.perScene = perSceneNow;  // 0.5.83: this frame's camera (distances match this frame's image)
@@ -2176,6 +2178,7 @@ namespace rt
         std::lock_guard lock(g_lock);
         std::call_once(g_once, [device] { StartPipelineBuild(device); });
         if (!g_ready || !g_rrPso) return "skipped: pipeline unavailable";
+        SweepRetired();
         auto align = [](std::uint64_t v, std::uint64_t a) { return (v + a - 1) & ~(a - 1); };
         const UINT pitch4 = static_cast<UINT>(align(std::uint64_t(width) * 4, 256)), pitch8 = static_cast<UINT>(align(std::uint64_t(width) * 8, 256));
         const std::uint64_t size4 = align(std::uint64_t(pitch4) * height, 512), size8 = align(std::uint64_t(pitch8) * height, 512);
@@ -2613,6 +2616,7 @@ namespace rt
         std::lock_guard lock(g_lock);
         std::call_once(g_once, [device] { StartPipelineBuild(device); });
         if (!g_ready || !g_dlCullPso) return "skipped: pipeline unavailable";
+        SweepRetired();
         if (!g_lampsReady.load(std::memory_order_acquire) || !g_dlShadePso) return "skipped: lamp pipeline still building";  // 0.6.88
         // 0.48.10 (audit S2): take the lamp list once, before anything is recorded; this pass has no early return after its barriers.
         const D3D12_GPU_VIRTUAL_ADDRESS lampCb = g_lightCb.load(), lampCounts = g_lightCounts.load();
@@ -2850,6 +2854,7 @@ namespace rt
             return "skipped: target is not an R11G11B10 2D texture";
         std::lock_guard lock(g_lock);
         if (!g_ready || !g_aoTracePso || !g_aoTemporalPso || !g_aoApplyPso) return "skipped: pipeline unavailable";
+        SweepRetired();
 
         const UINT width = static_cast<UINT>(td.Width), height = td.Height;
         const UINT ts = static_cast<UINT>((std::clamp)(g_settings.aoTraceScale, 1, 4));
@@ -3194,6 +3199,7 @@ namespace rt
         std::uint32_t depthIndex, std::uint32_t momentIndex, D3D12_GPU_VIRTUAL_ADDRESS tlas, D3D12_GPU_VIRTUAL_ADDRESS perSceneNow)
     {
         std::lock_guard lock(g_lock);
+        SweepRetired();
         if (!g_settings.thinGlass) return "off";
         if (g_mode.load() != 5) return "skipped: RT reflections off";
         if (!g_ready || !g_glassPso || !g_in || !g_rad) return "skipped: pipeline unavailable";

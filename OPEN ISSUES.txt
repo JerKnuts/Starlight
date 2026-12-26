@@ -623,7 +623,7 @@ In test (built, waiting for a verdict):
 14. Sun shadows on a wall panel shift with the camera (seen 0.5.154; waiting on a clip).
 15. Distant building shadows in Jemison are wrong (beta blocker 9).
 16. Random shadows on the floor in MAST (beta blocker 10).
-18. Photo mode blurry and laggy (beta blocker 12).
+18. Photo mode blurry and laggy (beta blocker 12). 2026-12-26 branch fix/blocker-vram-photo-leftovers: PhotoModeMenu added to the full-screen RT pause list in main.cpp (same as the star map / data menus), so RT and its temporal history stop during photo mode instead of accumulating bad reprojection. Needs an in-game check (RT will be paused in photo mode, not rendered).
 19. Video screens (family 7 flipbooks) don't light their surroundings or show in reflections properly
     (beta blocker 5, parked). 0.6.11: screens and glowing signs now light their surroundings through the RT lamp
     pass (bScreenLights, Ctrl+Alt+Numpad 7). To check: Neon at night, cockpits, monitors; speckle or flicker near
