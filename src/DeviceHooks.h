@@ -102,6 +102,7 @@ namespace rt
     void LogVram(ID3D12Device* device, const char* when);
     float VramUsedFraction(ID3D12Device* device);  // 0.5.100: local VRAM used / budget (0 if unknown)
     bool VramInfo(ID3D12Device* device, std::uint64_t& used, std::uint64_t& budget);  // 0.5.205: local VRAM used and budget (bytes)
+    std::uint64_t DedicatedVideoMemoryBytes(ID3D12Device* device);  // adapter dedicated VRAM (0 if unknown)
 
     // Look up the buffer view at (shader-visible GPU table base + offset descriptors).
     bool LookupGpuTable(D3D12_GPU_DESCRIPTOR_HANDLE tableBase, std::uint32_t offset, BufferView& out);

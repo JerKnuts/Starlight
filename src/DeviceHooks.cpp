@@ -890,6 +890,29 @@ namespace rt
         return true;
     }
 
+    std::uint64_t DedicatedVideoMemoryBytes(ID3D12Device* device)
+    {
+        std::lock_guard lock(g_vramLock);
+        if (!g_adapterTried) {
+            g_adapterTried = true;
+            Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
+            if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+                if (device) {
+                    factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&g_adapter));
+                } else {
+                    Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter1;
+                    if (SUCCEEDED(factory->EnumAdapters1(0, adapter1.GetAddressOf())) && adapter1) {
+                        adapter1.As(&g_adapter);
+                    }
+                }
+            }
+        }
+        if (!g_adapter) return 0;
+        DXGI_ADAPTER_DESC1 desc{};
+        if (FAILED(g_adapter->GetDesc1(&desc))) return 0;
+        return desc.DedicatedVideoMemory;
+    }
+
     float VramUsedFraction(ID3D12Device* device)  // 0.5.100
     {
         if (!device) return 0.0f;

@@ -1615,6 +1615,7 @@ namespace rt
         std::lock_guard lock(g_lock);
         std::call_once(g_once, [device] { StartPipelineBuild(device); });
         if (!g_ready || !g_giTracePso || !g_giTemporalPso || !g_giResolvePso) return "skipped: pipeline unavailable";
+        SweepRetired();
 
         const UINT width = static_cast<UINT>(td.Width), height = td.Height;
         if (!SizeChangeAllowed(width, height, g_giAllocW, g_giAllocH) && (width != g_reflAllocW || height != g_reflAllocH))
@@ -2007,6 +2008,7 @@ namespace rt
         }
         std::lock_guard lock(g_lock);
         if (!g_ready || !g_giCapturePso) return "skipped: pipeline unavailable";
+        SweepRetired();
         if (g_lastInAge > 8 || !g_lastIn.perScene || !g_lastIn.tlas) return "skipped: no recent reflection inputs";
         ReflectionInputs in = g_lastIn;
         if (perSceneNow) in.perScene = perSceneNow;  // 0.5.83: this frame's camera (distances match this frame's image)
@@ -2176,6 +2178,7 @@ namespace rt
         std::lock_guard lock(g_lock);
         std::call_once(g_once, [device] { StartPipelineBuild(device); });
         if (!g_ready || !g_rrPso) return "skipped: pipeline unavailable";
+        SweepRetired();
         auto align = [](std::uint64_t v, std::uint64_t a) { return (v + a - 1) & ~(a - 1); };
         const UINT pitch4 = static_cast<UINT>(align(std::uint64_t(width) * 4, 256)), pitch8 = static_cast<UINT>(align(std::uint64_t(width) * 8, 256));
         const std::uint64_t size4 = align(std::uint64_t(pitch4) * height, 512), size8 = align(std::uint64_t(pitch8) * height, 512);
@@ -2613,6 +2616,7 @@ namespace rt
         std::lock_guard lock(g_lock);
         std::call_once(g_once, [device] { StartPipelineBuild(device); });
         if (!g_ready || !g_dlCullPso) return "skipped: pipeline unavailable";
+        SweepRetired();
         if (!g_lampsReady.load(std::memory_order_acquire) || !g_dlShadePso) return "skipped: lamp pipeline still building";  // 0.6.88
         // 0.48.10 (audit S2): take the lamp list once, before anything is recorded; this pass has no early return after its barriers.
         const D3D12_GPU_VIRTUAL_ADDRESS lampCb = g_lightCb.load(), lampCounts = g_lightCounts.load();
@@ -2850,6 +2854,7 @@ namespace rt
             return "skipped: target is not an R11G11B10 2D texture";
         std::lock_guard lock(g_lock);
         if (!g_ready || !g_aoTracePso || !g_aoTemporalPso || !g_aoApplyPso) return "skipped: pipeline unavailable";
+        SweepRetired();
 
         const UINT width = static_cast<UINT>(td.Width), height = td.Height;
         const UINT ts = static_cast<UINT>((std::clamp)(g_settings.aoTraceScale, 1, 4));
@@ -3132,6 +3137,45 @@ namespace rt
         g_glassHaveCam = false;
     }
 
+    void ReleaseRtBuffers()
+    {
+        std::lock_guard lock(g_lock);
+        // Per-resolution RT working buffers (big). Retire for GPU-safe deferred free, then sweep.
+        Retire(std::move(g_out)); Retire(std::move(g_in)); Retire(std::move(g_rad));
+        g_bufBytes = g_radBytes = 0;
+        g_reflAllocW = g_reflAllocH = g_reflW = g_reflH = g_reflTs = 0;
+        g_reflHaveHistory = false; g_reflFrame = 0;
+
+        Retire(std::move(g_giIn)); Retire(std::move(g_giOut)); Retire(std::move(g_giBuf));
+        g_giBytes = g_giBufBytes = 0;
+        g_giAllocW = g_giAllocH = g_giW = g_giH = g_giTs = 0;
+        g_giHaveHistory = false;
+
+        Retire(std::move(g_giPrev)); Retire(std::move(g_giPrevColor));
+        g_giPrevBytes = g_giPrevColorBytes = 0;
+        g_giPrevValid = false; g_giPrevReadable = false; g_giPrevAge = 1000; g_giPrevW = g_giPrevH = 0;
+
+        Retire(std::move(g_aoBuf)); Retire(std::move(g_aoIo));
+        g_aoBufBytes = g_aoIoBytes = 0; g_aoW = g_aoH = g_aoTs = 0; g_aoMs = 0;
+
+        Retire(std::move(g_glassBuf));
+        g_glassBytes = 0; g_glassHaveCam = false;
+
+        Retire(std::move(g_dlDiff)); Retire(std::move(g_dlSpec)); Retire(std::move(g_dlTiles));
+        g_dlBufBytes = g_dlSpecBytes = g_dlTilesBytes = 0; g_dlResFrame = 0xFFFFFFFFu;
+        g_dlResW = g_dlResH = 0; g_dlResMs = 0;
+
+        for (int i = 0; i < 4; ++i) Retire(std::move(g_rrTex[i]));
+        Retire(std::move(g_rrBuf));
+        g_rrBufBytes = 0; g_rrW = g_rrH = 0; g_rrReady = false;
+
+        Retire(std::move(g_solidBits));
+        Retire(std::move(g_thumbBuf)); g_thumbBufBytes = 0;
+
+        g_lastIn = {}; g_lastInAge = 1000;
+        SweepRetired();
+    }
+
     void ForgetReflectionInputs()
     {
         {
@@ -3194,6 +3238,7 @@ namespace rt
         std::uint32_t depthIndex, std::uint32_t momentIndex, D3D12_GPU_VIRTUAL_ADDRESS tlas, D3D12_GPU_VIRTUAL_ADDRESS perSceneNow)
     {
         std::lock_guard lock(g_lock);
+        SweepRetired();
         if (!g_settings.thinGlass) return "off";
         if (g_mode.load() != 5) return "skipped: RT reflections off";
         if (!g_ready || !g_glassPso || !g_in || !g_rad) return "skipped: pipeline unavailable";

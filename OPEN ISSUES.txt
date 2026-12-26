@@ -7,6 +7,27 @@ bottom, with the version that fixed them. Full investigation notes up to 0.6.115
   Next: does it still happen with every RT effect off (F8)? If not, then RT Lamps off. Lead, not confirmed: the rig gets the game-skinned bit on some
   frames, and in third person it is farther than 1.5 m, so BuildInstances neither drops it nor tags it as the player. F8 check: gone with RT off. 0.62.5 drops it; needs a test. Owner on 0.62.5: still there. New lead: a copy built from an old mesh number gets the arm shape (fixed in 0.62.6, untested).
 
+=== FORK FIXES / AMD RDNA2 NOTES (Sonic1SVK/Starlight fork, fix/blocker-vram-photo-leftovers, 2026-12-26) ===
+Verified: Windows Release build (xmake -y).
+
+Implemented fixes:
+- VRAM leak: SweepRetired() added to GI, RR guides, direct lights, AO, glass passes (src/Reflections.cpp).
+- Photo Mode (PhotoModeMenu) + Alt+Tab/focus-loss pause: RT paused while unfocused/full-screen menu; on resume resets DLSS history + sun shadow history.
+- Scene reset cleanup: g_leftBits retired on full ApplySceneReset keepMeshes=false (src/Blas.cpp).
+- <=12GB VRAM scaling: default BLAS 384MB, TLAS 196608, skinned copies 16 on <=13GB adapters; VRAM pressure threshold 82%, stronger range shrink, evict up to 64 built non-queued BLAS entries/check.
+- F8/master-off reclaim: pause BLAS build queueing and release per-resolution RT buffers + sun shadow history while RT is off.
+- Streamline/OptiScaler RR compat: missing nvngx_dlssd.dll no longer hard-blocks when sl.dlss_d.dll exists; mixed Streamline DLL versions warn-only; RR init/evaluate failures fall back to built-in denoiser (no crash/spam/forced toggle).
+- AMD/non-NVIDIA safe-start (bNonNvidiaSafeStart=1): reflections sharp (traceScale 1 on Medium+) + sun shadows on; GI/RT lamps/Glass/AO/glass refraction off by default on preset apply (manual toggle still possible; bNonNvidiaSafeStart=0 disables). Benchmark has live countdown HUD and allows GI under AMD caps; RT lamps stay off in AMD safe-start benchmark.
+- CI: GitHub Actions builds MO2-ready Starlight-fix-build.zip and publishes release on fork branch.
+
+AMD Radeon RX 6700 XT (RDNA 2, 12 GB, 2560x1440, New Atlantis, no RR) measured:
+- Base RT off ~33 FPS. Reflections ~7.1 ms. GI ~7.8 ms. Glass ~3.7 ms. AO ~1.2 ms. RT Lamps ~33.5 ms (361 ms spike, dominant RDNA2 bottleneck).
+
+Remaining AMD DXR 1.1 findings:
+- Temporal ghosting / smearing behind moving NPCs without DLSS-RR: built-in temporal filter leaves visible motion trails/smearing on glossy floors behind walking NPCs (RDNA2 has no FSR-RR). Disabling GI/RTAO fixed static NPC face smudging, but moving-character reflection trails remain; needs better non-RR temporal/motion-vector rejection for reflections.
+- Glass/glossy-wall flicker / black-white triangles in New Atlantis even with ThinGlass off: bHideGameGlassReflections / [G2] glass swap swaps probe cubemaps on glass/glossy walls (Viewport facade/door frames), causing RDNA2 flicker/triangular z-fighting when ThinGlass is off or during camera movement. Needs AMD-safe hide path (or disable G2 swap by default on non-NVIDIA when ThinGlass off).
+- Heavy texture modlists can hit 12.0GB physical VRAM before RT; new 384MB/196608/82% caps reduce spillover but need validation in that modlist.
+
 === BEING WORKED ON NOW ===
 - (0.64.2: works, RT back in 0.5-2.5 s on 11 loads, no load hang; the game closed fine) Near-first mesh building after loads. Test: about 15 loads; log lines '[load] near first'. If one hangs, repeat with
   bRtNearFirst=0. Watch for far shadows or reflections filling in late.
@@ -623,7 +644,7 @@ In test (built, waiting for a verdict):
 14. Sun shadows on a wall panel shift with the camera (seen 0.5.154; waiting on a clip).
 15. Distant building shadows in Jemison are wrong (beta blocker 9).
 16. Random shadows on the floor in MAST (beta blocker 10).
-18. Photo mode blurry and laggy (beta blocker 12).
+18. Photo mode blurry and laggy (beta blocker 12). 2026-12-26 branch fix/blocker-vram-photo-leftovers: PhotoModeMenu added to the full-screen RT pause list in main.cpp (same as the star map / data menus), so RT and its temporal history stop during photo mode instead of accumulating bad reprojection. Needs an in-game check (RT will be paused in photo mode, not rendered).
 19. Video screens (family 7 flipbooks) don't light their surroundings or show in reflections properly
     (beta blocker 5, parked). 0.6.11: screens and glowing signs now light their surroundings through the RT lamp
     pass (bScreenLights, Ctrl+Alt+Numpad 7). To check: Neon at night, cockpits, monitors; speckle or flicker near

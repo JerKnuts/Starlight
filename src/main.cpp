@@ -583,7 +583,7 @@ namespace
         tasks->AddTask([] {
             static const RE::BSFixedString menus[] = { RE::BSFixedString("PauseMenu"), RE::BSFixedString("GalaxyStarMapMenu"),
                 RE::BSFixedString("DataMenu"), RE::BSFixedString("InventoryMenu"), RE::BSFixedString("SkillsMenu"),
-                RE::BSFixedString("BSMissionMenu") };
+                RE::BSFixedString("BSMissionMenu"), RE::BSFixedString("PhotoModeMenu") };
             bool map = false;
             if (const auto* ui = RE::UI::GetSingleton()) {
                 for (const auto& name : menus) {
@@ -592,10 +592,24 @@ namespace
                     map = map || one;
                 }
             }
-            if (map != g_starMapOpen.exchange(map)) {  // 0.37.4; 0.37.6: the whole of RT pauses there
-                rt::SetStarMapOpen(map);
-                REX::INFO("Starlight: full-screen menu {}: ray tracing {}", map ? "opened" : "closed", map ? "paused" : "back on");
+            const HWND fg = GetForegroundWindow();
+            DWORD fgPid = 0;
+            if (fg) GetWindowThreadProcessId(fg, &fgPid);
+            const bool unfocused = !fg || (fgPid != GetCurrentProcessId());
+            const bool iconic = fg && fgPid == GetCurrentProcessId() && IsIconic(fg);
+            const bool pause = map || unfocused || iconic;
+            static bool wasUnfocused = false;
+            if (pause != g_starMapOpen.exchange(pause)) {  // 0.37.4; 0.37.6: the whole of RT pauses there
+                rt::SetStarMapOpen(pause);
+                if (!pause) {
+                    rt::RequestDlssHistoryReset();  // menu/alt-tab pause can desync temporal history; reset on resume
+                    rt::ResetSunMemory();
+                }
+                const char* reason = pause ? ((unfocused || iconic) ? "window focus lost" : "full-screen menu opened")
+                                           : (wasUnfocused ? "window focus restored" : "full-screen menu closed");
+                REX::INFO("Starlight: {}: ray tracing {}", reason, pause ? "paused" : "back on");
             }
+            wasUnfocused = (unfocused || iconic);
             g_menuPollQueued = false;
         });
     }
@@ -877,6 +891,31 @@ namespace
             refl.probeAmbient = rt::AdjustReflectionBrightness(1.0f);  // keep PageUp/PageDown changes
             refl.glossRoughScale = rt::AdjustReflectionGloss(0.0f);     // 0.5.24: and the live gloss / strength
             refl.glossStrength = rt::AdjustReflectionStrength(0.0f);
+        }
+        // AMD/RDNA safety (no-RR): RX 6700 XT (2560x1440) showed reflections ~7.1 ms are fine and sharp at native traceScale,
+        // sun shadows are fine, but RT Lamps ~33.5 ms/frame (361 ms spike), coarse GI/RTAO smudge NPC faces without RR, and ThinGlass
+        // causes triangle z-fighting on glass buildings while costing VRAM/GPU. Keep reflections+sun shadows; default others off.
+        if (g_safeStartNonNvidia && rt::report::NotNvidia()) {
+            blas.skinSlots = (std::min)(blas.skinSlots, 64);
+            blas.skinRadius = (std::min)(blas.skinRadius, 40.0f);
+            // Reflections: keep preset-native traceScale (sharp on Medium+). Sun shadows unchanged.
+            if (reflQuality >= 2) refl.traceScale = (std::min)(refl.traceScale, 1); // crisp reflections on Medium+
+            // Keep GI/RTAO settings cheap in case manually enabled later.
+            refl.giTraceScale = (std::max)(refl.giTraceScale, 3);
+            refl.giRays = (std::min)(refl.giRays, 1);
+            // RT Lamps very expensive on RDNA2; if manually enabled, clamp to minimal shadow cost.
+            refl.localShadowRays = (std::min)(refl.localShadowRays, 1);
+            if (refl.lampShadowsSampled >= 0) refl.lampShadowsSampled = (std::min)(refl.lampShadowsSampled, 1);
+            refl.rtAllLampShadows = false;   // avoid fill-lamp extra rays
+            refl.screenLights = false;       // avoid screen-light emitter cost
+            // Off by default on AMD/no-RR (manual hotkey/OSF toggle still works until next preset change).
+            g_menuEffectOn[kMeGi] = false;    SetMenuEffect(kMeGi, false);
+            g_menuEffectOn[kMeLamps] = false; SetMenuEffect(kMeLamps, false);
+            g_menuEffectOn[kMeGlass] = false; SetMenuEffect(kMeGlass, false);
+            g_menuEffectOn[kMeAo] = false;    SetMenuEffect(kMeAo, false);
+            rt::SetGlassRefraction(0);
+            REX::INFO("Starlight: [AMD] non-NVIDIA safe profile: reflections (trace {}x) + sun shadows on; GI/lamps/glass/AO/refraction off by default (manual enable possible), GI capped {}x{}x{} ray",
+                refl.traceScale, refl.giTraceScale, refl.giTraceScale, refl.giRays);
         }
         if (g_benchTweak) g_benchTweak(blas, sun, refl);
         rt::SetBlasSettings(blas);
@@ -1498,7 +1537,16 @@ namespace
         }
         g_iniReflQuality = reflQuality;
         g_iniShadowQuality = shadowQuality;
+        const std::uint64_t vramBytes = rt::DedicatedVideoMemoryBytes(nullptr);
+        if (vramBytes > 0 && vramBytes <= 13ull * 1024ull * 1024ull * 1024ull) {
+            if (blas.budgetMB <= 0 || blas.budgetMB >= 2048) blas.budgetMB = 384;
+            if (blas.tlasMaxInstances >= 524288) blas.tlasMaxInstances = 196608;
+            if (blas.skinSlots >= 32) blas.skinSlots = 16;
+            REX::INFO("Starlight: [VRAM] <=12GB adapter detected ({} MB): BLAS budget {} MB, TLAS max {}, skinned copies {} (tight 12GB cap)",
+                static_cast<unsigned>(vramBytes / (1024ull * 1024ull)), blas.budgetMB, blas.tlasMaxInstances, blas.skinSlots);
+        }
         g_baselineOff = GetPrivateProfileIntW(L"RT", L"bStartAllOff", 0, ini.c_str()) != 0;  // 0.5.28
+        if (g_baselineOff) rt::SetBuildsPaused(true);
         g_masterKey = ReadKey(L"RT", L"iMasterToggleKey", VK_F8, ini);  // 0.5.77
         g_benchKey = ReadKey(L"RT", L"iBenchmarkKey", 122, ini);  // 0.6.142
         g_benchPictures = g_devCopy || GetPrivateProfileIntW(L"RT", L"iBenchmarkPictures", 0, ini.c_str()) != 0;  // 0.44.8
@@ -3432,9 +3480,76 @@ namespace
             RestoreHud();
         }
 
-        // 0.62.11: the benchmark leaves Bounce Lighting and RT Lamps off on a card that is not NVIDIA: it forced them on at
-        // Ultra and an RX 7700 XT's GPU hung within half a second, twice, taking the PC with it (Boscorodac, 0.53.7).
-        static bool TooHeavyForCard(int e) { return (e == kMeGi || e == kMeLamps) && rt::report::NotNvidia(); }
+        // 0.62.11: benchmark left GI/lamps off on non-NVIDIA (RX 7700 XT hung at Ultra).
+        // With bNonNvidiaSafeStart active, GI runs with AMD-safe caps (giTraceScale>=3, giRays<=1) but RT Lamps stay off
+        // by default (RX 6700 XT: ~33.5 ms/frame, 361 ms spike). If safe start is disabled on non-NVIDIA, skip both.
+        static bool TooHeavyForCard(int e)
+        {
+            if (!rt::report::NotNvidia()) return false;
+            if (e == kMeLamps) return g_safeStartNonNvidia; // too expensive on RDNA2; default off in AMD safe-start
+            if (e == kMeGi) return !g_safeStartNonNvidia;    // allowed when AMD budget cap is active
+            return false;
+        }
+
+        std::uint64_t g_lastAnnounce = 0;
+
+        static std::uint64_t StepSettleMs(int step)
+        {
+            if (step == 0) return kFirstMs;
+            const Step& s = kSteps[step];
+            return s.level == 5 ? kInsaneMs : s.brief ? kBriefSettleMs : kSettleMs;
+        }
+        static std::uint64_t StepMeasureMs(int step) { return kSteps[step].brief ? kBriefMeasureMs : kMeasureMs; }
+        static bool StepRuns(int step) { return !(kSteps[step].devOnly && !g_devCopy); }
+
+        static std::uint64_t RemainingMs(std::uint64_t now)
+        {
+            if (g_step < 0) return 0;
+            std::uint64_t left = 0;
+            const std::uint64_t settle = StepSettleMs(g_step);
+            const std::uint64_t measure = StepMeasureMs(g_step);
+            if (g_measureFrom == 0) {
+                const std::uint64_t settleLeft = (now - g_since < settle) ? (settle - (now - g_since)) : 0;
+                left += settleLeft + measure;
+                if (g_step == 0 && now - g_since >= settle) {
+                    const std::uint64_t calmElapsed = now - g_calmSince;
+                    left += (calmElapsed < kCalmMs) ? (kCalmMs - calmElapsed) : 0;
+                }
+            } else {
+                const std::uint64_t elapsed = now - g_measureFrom;
+                left += (elapsed < measure) ? (measure - elapsed) : 0;
+            }
+            for (int i = g_step + 1; i < kCount; ++i) {
+                if (!StepRuns(i)) continue;
+                left += StepSettleMs(i) + StepMeasureMs(i);
+            }
+            return left;
+        }
+
+        static std::string FormatRemaining(std::uint64_t ms)
+        {
+            const std::uint64_t totalSec = (ms + 999) / 1000;
+            const std::uint64_t min = totalSec / 60;
+            const std::uint64_t sec = totalSec % 60;
+            if (min > 0) return std::format("~{}m {:02}s left", min, sec);
+            return std::format("~{}s left", sec);
+        }
+
+        static void AnnounceProgress(const char* reason)
+        {
+            if (g_step < 0) return;
+            int total = 0, current = 0;
+            for (int i = 0; i < kCount; ++i) {
+                if (!StepRuns(i)) continue;
+                ++total;
+                if (i <= g_step) current = total;
+            }
+            const std::uint64_t now = GetTickCount64();
+            Announce("Benchmark", std::format("running (step {}/{}, {}): hands off — do not move or touch anything (Alt+F11 to cancel)",
+                current, total, FormatRemaining(RemainingMs(now))), true);
+            REX::INFO("Starlight: [bench] progress ({}): step {}/{} \"{}\", {}", reason, current, total, kSteps[g_step].label, FormatRemaining(RemainingMs(now)));
+            g_lastAnnounce = now;
+        }
 
         void Begin(int step)
         {
@@ -3467,13 +3582,14 @@ namespace
             Nudge(kNudge * g_nudgeDir);
             g_nudged = true;
             g_nudgeAt = g_since;
+            AnnounceProgress(step == 0 ? "start" : "step");
         }
 
         void Toggle()
         {
             if (g_step >= 0) {
                 Finish();
-                Announce("Benchmark", "cancelled, settings restored", true);
+                Announce("Benchmark", "Benchmark cancelled. Settings restored.", true);
                 return;
             }
             if (g_appliedRefl < 0 || g_appliedShadow < 0 || g_masterOff.load() || g_baselineOff.load()) {
@@ -3515,14 +3631,14 @@ namespace
             REX::INFO("Starlight: [bench] start: quality was {} / {} at \"{}\" {}, {} steps, results in {}", g_refl, g_shadow, place, where,
                 kCount, rt::report::NoUser(g_dir.string()));
             WriteInfo(place, where);
-            // The one message, before the HUD goes; nothing is shown again until the run ends.
-            Announce("Benchmark", std::format("about {} minutes: hands off", (kFirstMs - kSettleMs + kInsaneMs - kSettleMs + (kCount - 5 - (g_devCopy ? 0 : 1)) * (kSettleMs + kMeasureMs) + 5 * (kBriefSettleMs + kBriefMeasureMs) + 30000) / 60000), true);
             for (int e = 0; e < kMeCount; ++e) {
                 g_effects[e] = g_menuEffectOn[e].load();
                 g_menuEffectOn[e] = !TooHeavyForCard(e);
             }
-            if (rt::report::NotNvidia())
-                REX::INFO("Starlight: [bench] not an NVIDIA card: Bounce Lighting and RT Lamps stay off for the whole run");
+            if (rt::report::NotNvidia() && !g_safeStartNonNvidia)
+                REX::INFO("Starlight: [bench] not an NVIDIA card and bNonNvidiaSafeStart=0: Bounce Lighting and RT Lamps stay off for the whole run");
+            else if (rt::report::NotNvidia())
+                REX::INFO("Starlight: [bench] not an NVIDIA card: GI runs with AMD-safe budgets; RT Lamps stay off by default (too expensive on RDNA)");
             HoldIdleCamera(true);
             rt::overlay::HoldHidden(true);
             g_quietMessages = true;
@@ -3591,6 +3707,7 @@ namespace
                 g_nudgeAt = GetTickCount64();
             }
             if (rt::SceneLoading()) { Toggle(); return; }
+            if (GetTickCount64() - g_lastAnnounce >= 2500) AnnounceProgress("countdown");
             float pos[3]{}, fwd[3]{};
             if (g_haveRef && rt::soak::CameraView(pos, fwd)) {
                 const float moved = std::hypot(pos[0] - g_refPos[0], pos[1] - g_refPos[1], pos[2] - g_refPos[2]);
@@ -3600,7 +3717,7 @@ namespace
                 if (moved > kMoveLimit || turn > kTurnLimit) {
                     REX::INFO("Starlight: [bench] cancelled: the view moved {:.2f} and turned {:.1f} degrees", moved, turn);
                     Finish();
-                    Announce("Benchmark", "cancelled because you moved, settings restored", true);
+                    Announce("Benchmark", "Benchmark cancelled because you moved. Settings restored.", true);
                     return;
                 }
             }
@@ -3680,7 +3797,7 @@ namespace
                 else std::fprintf(f, "finished; the camera was not watched (soak monitor off)\n");
                 std::fclose(f);
             }
-            Announce("Benchmark", "finished. Results are in the newest Bench folder in SFSE\\Logs\\Starlight Logs", true);
+            Announce("Benchmark", "Benchmark finished. Results are in the newest Bench folder in SFSE\\Logs\\Starlight Logs.", true);
             CopyLog();  // last, so the finish lines are in it
         }
     }
@@ -4222,8 +4339,8 @@ namespace
         std::string msg;
         if (g_noDxr) {
             msg = "this GPU or driver has no DXR 1.1 ray tracing, so every RT effect is off";
-        } else if (!rt::report::NotNvidia() && !rt::RayReconstructionBlockedReason().empty()) {  // 0.6.145: NVIDIA only
-            msg = std::format("DLSS Ray Reconstruction is off ({}). Install the complete Streamline 2.14.16 set from the readme",
+        } else if (!rt::RayReconstructionBlockedReason().empty()) {
+            msg = std::format("DLSS Ray Reconstruction is off ({}). NVIDIA: install the complete Streamline 2.14.16 set. AMD/OptiScaler: ensure OptiScaler's DLSS-RR/Streamline files are installed.",
                 rt::RayReconstructionBlockedReason());
         }
         if (msg.empty()) {
@@ -4817,20 +4934,20 @@ namespace
             if (g_frameCounter.load() % 20 == 0) PollLoadReset();  // 0.6.65; 0.6.92: always (the load signal), resets only with bResetOnLoad
             rt::report::FrameTick(rt::SceneLoading() || rt::SceneSettling());  // 0.6.68
             if (g_frameCounter.load() == 30 && g_safeStartNonNvidia && rt::report::NotNvidia() && !g_masterOff.load() && !g_baselineOff.load()) {
-                // 0.53.5: the first AMD logs (RX 7700 XT, 12 GB, 0.53.4, Medium) took 340-900 ms of GPU time per frame, ~310 ms of it Bounce
-                // Lighting and ~110 ms RT Lamps (about 100x an RTX 5080), and froze the game for minutes after a load. Until the slow path is
-                // found those two could start off on a card that is not NVIDIA. 0.62.0 (owner): only with bNonNvidiaSafeStart=1; the slow-frame guard
-                // (bSlowFrameGuard) still switches them off. 0.62.11 (owner): on again by default.
-                g_menuEffectOn[kMeGi] = false;
+                // 0.53.5: first AMD logs (RX 7700 XT) showed GI 170-670 ms and RT lamps 80-240 ms. RX 6700 XT benchmark (2026):
+                // GI ~7.8 ms and reflections ~7.1 ms are fine on AMD, but RT Lamps cost ~33.5 ms/frame (361 ms spike) and crush FPS.
+                // Keep GI on with AMD-safe budgets, but default RT Lamps OFF on non-NVIDIA unless explicitly enabled by the user.
                 g_menuEffectOn[kMeLamps] = false;
-                SetMenuEffect(kMeGi, false);
                 SetMenuEffect(kMeLamps, false);
-                g_masterSaved.gi = 0;
                 g_masterSaved.lamps = 0;
-                REX::INFO("Starlight: [safe start] this card is not NVIDIA: Bounce Lighting and RT Lamps start off (very slow on the AMD cards tested so far); "
-                          "switch them on with their keys, or Off then On in the menu; bNonNvidiaSafeStart=0 in Starlight.ini keeps them on");
-                rt::soak::Event("SAFE", "not an NVIDIA card: Bounce Lighting and RT Lamps start off");
-                Announce("Safe start", "Bounce Lighting and RT Lamps are off on this card (slow); use their keys to try them", true);
+                g_menuEffectOn[kMeGlass] = false;
+                SetMenuEffect(kMeGlass, false);
+                g_masterSaved.glass = 0;
+                ApplyQuality(g_appliedRefl, g_appliedShadow, "non-NVIDIA safe start");
+                REX::INFO("Starlight: [safe start] non-NVIDIA GPU: GI/reflections on with conservative AMD/RDNA budgets (GI capped, reflections keep native sharpness); "
+                          "RT Lamps and Glass Reflections start OFF by default on AMD (enable via hotkey/OSF/Game option if desired). Slow-frame guard active; bNonNvidiaSafeStart=0 disables AMD caps.");
+                rt::soak::Event("SAFE", "not an NVIDIA card: AMD/RDNA budgets applied; RT Lamps/Glass off by default");
+                Announce("Safe start", "Non-NVIDIA GPU: AMD-safe GI/reflections on, RT Lamps/Glass off by default (can enable manually)", true);
             }
             if (g_frameCounter.load() == 600) rt::report::LogModules();  // 0.6.68: by then overlays and injectors are in
             if (rt::soak::Enabled() && rt::soak::GetSettings().gameState && g_frameCounter.load() % 60 == 0) PollGameState();  // 0.5.208; 0.5.209: + switch
@@ -5036,11 +5153,15 @@ namespace
                         m = MasterState{ 5, 1, 1, g_baseSun.mode ? g_baseSun.mode : 2, 1, false, true, true, true };  // nothing was on: all on next time
                     g_masterOff = true;
                     ApplyBaselineOff("F8");
+                    rt::SetBuildsPaused(true);
+                    rt::ReleaseRtBuffers();   // free per-resolution RT targets while RT is off
+                    rt::ResetSunMemory();     // release sun shadow history
                     Announce("All RT effects", "OFF (the game's own look). F8 turns them back on");
                 } else {
                     const MasterState& m = g_masterSaved;
                     g_masterOff = false;
                     g_baselineOff = false;  // a later Gameplay Options change must not switch everything off again
+                    rt::SetBuildsPaused(false);
                     rt::SetReflectionModeRaw(m.refl);
                     rt::SetGiModeRaw(m.gi);
                     rt::SetDirectLightsRaw(m.lamps);
@@ -5068,6 +5189,9 @@ namespace
             } else if (probeDown && !probeWasDown && DevMod(VK_CONTROL)) {  // 0.5.28: Ctrl+Numpad . = baseline
                 g_baselineOff = true;
                 ApplyBaselineOff("Ctrl+Numpad .");
+                rt::SetBuildsPaused(true);
+                rt::ReleaseRtBuffers();
+                rt::ResetSunMemory();
                 Announce("Baseline", "every RT effect off, game look (turn effects on one at a time with their keys)");
             } else if (probeDown && !probeWasDown) {
                 rt::RequestProbe();

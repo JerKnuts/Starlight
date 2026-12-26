@@ -118,15 +118,23 @@ namespace rt
                 if (!haveRef) {
                     std::memcpy(ref, v, sizeof(ref));
                     haveRef = true;
-                } else if (problem.empty() && (v[0] != ref[0] || v[1] != ref[1] || v[2] != ref[2])) {
-                    problem = std::format("mixed Streamline versions ({} is {}.{}.{}, sl.interposer.dll is {}.{}.{})", name, v[0], v[1], v[2],
-                        ref[0], ref[1], ref[2]);
+                } else if (v[0] != ref[0] || v[1] != ref[1] || v[2] != ref[2]) {
+                    // Mixed Streamline sets can crash, but OptiScaler/AMD NR setups may intentionally mix proxy DLLs.
+                    // Warn and keep trying; if RR fails to initialize, we fall back to DLSS-SR / built-in denoisers.
+                    REX::WARN("Starlight: [SL] mixed Streamline versions ({} is {}.{}.{}, sl.interposer.dll is {}.{}.{}) - trying anyway (OptiScaler/AMD NR compatibility)",
+                        name, v[0], v[1], v[2], ref[0], ref[1], ref[2]);
                 }
             }
             unsigned ngx[4]{};
             const std::wstring ngxPath = dir + L"nvngx_dlssd.dll";
-            if (FileVersion(ngxPath, ngx)) versions += std::format(" nvngx_dlssd.dll {}.{}.{}", ngx[0], ngx[1], ngx[2]);
-            else if (problem.empty()) problem = "nvngx_dlssd.dll is missing";
+            if (FileVersion(ngxPath, ngx)) {
+                versions += std::format(" nvngx_dlssd.dll {}.{}.{}", ngx[0], ngx[1], ngx[2]);
+            } else {
+                versions += " nvngx_dlssd.dll missing,";
+                // AMD NR / OptiScaler can expose the DLSS-RR Streamline interface on AMD GPUs without NVIDIA's
+                // nvngx_dlssd.dll filename. Don't hard-block here; let Streamline/OptiScaler report availability.
+                REX::WARN("Starlight: [SL] nvngx_dlssd.dll not found (ok for OptiScaler/AMD NR); Ray Reconstruction will still be attempted if sl.dlss_d.dll is available");
+            }
             char narrow[MAX_PATH * 3]{};
             WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, narrow, sizeof(narrow), nullptr, nullptr);
             REX::INFO("Starlight: [SL] Streamline files in {}:{}", rt::report::NoUser(narrow), versions);

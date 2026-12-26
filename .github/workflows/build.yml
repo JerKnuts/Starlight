@@ -1,0 +1,119 @@
+name: Build
+
+on:
+  push:
+    branches:
+      - main
+      - fix/blocker-vram-photo-leftovers
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Setup xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+
+      - name: Download DXC 1.8.2502.8
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dxcRoot = Join-Path $env:RUNNER_TEMP 'dxc-1.8.2502'
+          New-Item -ItemType Directory -Force -Path $dxcRoot | Out-Null
+          $zip = Join-Path $env:RUNNER_TEMP 'dxc_2025_02_20.zip'
+          Invoke-WebRequest -Uri 'https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2502/dxc_2025_02_20.zip' -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $dxcRoot -Force
+          $dxc = Join-Path $dxcRoot 'bin\x64\dxc.exe'
+          if (-not (Test-Path $dxc)) {
+            $found = Get-ChildItem -Path $dxcRoot -Recurse -Filter dxc.exe | Where-Object { $_.FullName -match '\\bin\\x64\\dxc\.exe$' } | Select-Object -First 1
+            if (-not $found) { throw "dxc.exe not found after extract" }
+            $dxc = $found.FullName
+          }
+          "STARLIGHT_DXC=$dxc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & $dxc --version
+
+      - name: Configure (xmake)
+        run: xmake f -p windows -a x64 -m release -y
+
+      - name: Build
+        run: xmake -y
+
+      - name: Package MO2 release zip
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'starlight-package'
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+          $dll = 'build/windows/x64/release/Starlight.dll'
+          if (-not (Test-Path $dll)) { throw "Missing build output: $dll" }
+
+          if (Test-Path 'dist') {
+            Copy-Item 'dist/*' -Destination $stage -Recurse -Force
+          }
+
+          $plugins = Join-Path $stage 'SFSE/Plugins'
+          New-Item -ItemType Directory -Force -Path $plugins | Out-Null
+          Copy-Item $dll -Destination (Join-Path $plugins 'Starlight.dll') -Force
+
+          $ini = Join-Path $stage 'Starlight.ini'
+          if (-not (Test-Path $ini)) { $ini = Join-Path $stage 'Starlight.release.ini' }
+          if (Test-Path $ini) {
+            Copy-Item $ini -Destination (Join-Path $plugins 'Starlight.ini') -Force
+          }
+
+          $zip = Join-Path $env:RUNNER_TEMP 'Starlight-fix-build.zip'
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
+
+          "RELEASE_ZIP=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Get-ChildItem -Path $stage -Recurse | Select-Object FullName
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Starlight-${{ github.sha }}
+          path: ${{ runner.temp }}/starlight-package
+          if-no-files-found: error
+
+      - name: Release metadata
+        id: release_meta
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            "tag_name=$env:GITHUB_REF_NAME" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "name=Starlight $env:GITHUB_REF_NAME" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "prerelease=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            "tag_name=fix-blocker-vram-photo-leftovers" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "name=Starlight fix build (blocker VRAM/photo/AMD)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "prerelease=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
+      - name: Create/Update GitHub Release
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/fix/blocker-vram-photo-leftovers' || startsWith(github.ref, 'refs/tags/v'))
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_meta.outputs.tag_name }}
+          name: ${{ steps.release_meta.outputs.name }}
+          prerelease: ${{ steps.release_meta.outputs.prerelease }}
+          make_latest: false
+          generate_release_notes: true
+          files: ${{ env.RELEASE_ZIP }}
