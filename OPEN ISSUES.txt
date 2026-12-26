@@ -24,8 +24,8 @@ AMD Radeon RX 6700 XT (RDNA 2, 12 GB, 2560x1440, New Atlantis, no RR) measured:
 - Base RT off ~33 FPS. Reflections ~7.1 ms. GI ~7.8 ms. Glass ~3.7 ms. AO ~1.2 ms. RT Lamps ~33.5 ms (361 ms spike, dominant RDNA2 bottleneck).
 
 Remaining AMD DXR 1.1 findings:
+- Temporal ghosting / smearing behind moving NPCs without DLSS-RR: built-in temporal filter leaves visible motion trails/smearing on glossy floors behind walking NPCs (RDNA2 has no FSR-RR). Disabling GI/RTAO fixed static NPC face smudging, but moving-character reflection trails remain; needs better non-RR temporal/motion-vector rejection for reflections.
 - Glass/glossy-wall flicker / black-white triangles in New Atlantis even with ThinGlass off: bHideGameGlassReflections / [G2] glass swap swaps probe cubemaps on glass/glossy walls (Viewport facade/door frames), causing RDNA2 flicker/triangular z-fighting when ThinGlass is off or during camera movement. Needs AMD-safe hide path (or disable G2 swap by default on non-NVIDIA when ThinGlass off).
-- Non-RR denoiser quality: no FSR-RR on RDNA2; coarse GI/low-res RTAO smudges close-up NPC skin/faces without DLSS RR. AMD safe-start defaults GI/AO off; long-term needs better non-RR denoiser/accumulation or AMD-specific presets.
 - Heavy texture modlists can hit 12.0GB physical VRAM before RT; new 384MB/196608/82% caps reduce spillover but need validation in that modlist.
 
 === BEING WORKED ON NOW ===

@@ -39,8 +39,8 @@ Test context: New Atlantis, 2560x1440, AMD Radeon RX 6700 XT (12 GB, ~10058 MB D
 - RT Lamps: ~33.5 ms (361 ms frame-1 spike) — dominant RDNA2 bottleneck; defaulted off in AMD safe-start.
 
 **Remaining AMD DXR 1.1 issues (need owner work / design decision):**
+- **Temporal ghosting / smearing behind moving NPCs without DLSS-RR:** without AI Ray Reconstruction (RDNA 2 lacks FSR-RR), the built-in temporal filter leaves visible motion trails/smearing on glossy floors behind walking NPCs. Disabling GI/RTAO fixed static NPC face smudging, but moving-character reflection trails remain (needs a better non-RR temporal/motion-vector rejection path for reflections).
 - **Glass/glossy-wall flicker / black-white triangles in New Atlantis (even with ThinGlass off):** `bHideGameGlassReflections=true` / `[G2] glass swap` swaps probe cubemaps on glass/glossy walls (e.g. The Viewport facade and door frames). On RDNA2 this causes visible flickering and triangular z-fighting when `ThinGlass` is off or during camera movement. Needs an AMD-safe way to hide game cubemaps without G2 swap artifacts (or disable G2 swap by default on non-NVIDIA when ThinGlass is off).
-- **Non-RR denoiser quality (no FSR-RR on RDNA2):** coarse-grid GI and low-res RTAO can smudge close-up NPC skin/faces without DLSS Ray Reconstruction. Current AMD safe-start defaults GI/AO off; long-term fix likely needs a better non-RR denoiser/accumulation path or AMD-specific quality presets.
 - **VRAM pressure in heavy texture modlists:** base game can consume ~9.5 GB before RT; with BLAS/TLAS/RT targets the process hit the 12.0 GB physical ceiling before this patch. The new 384 MB/196608 caps + 82% eviction reduce spillover risk but should be validated in the same heavy modlist.
 
 ## Previous state (0.64.1)
