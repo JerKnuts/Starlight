@@ -89,6 +89,10 @@ static const uint kScaleHoldFrames = 30;  // 0.6.26: keep the last scale this ma
 // 0.37.14: size settle, 16 B per record after the 32 B records: accepted size k, pending size, frames the pending size has held.
 static const uint kSettleOff = 32u * kLodRecords;
 static const uint kBigSettleFrames = 12;
+// 0.87.3: size jump. +12 of the settle slot: 16 bits saying which mesh and place the accepted size belongs to, 16 bits of
+// frames that size has been accepted.
+static const uint kGrewAfterFrames = 600;  // the size must have held about 10 s before a jump counts against the object
+static const float kGrewFactor = 4.0f;
 static const uint kStickyFrames = 30;  // a change of kind (effect or not) must last 0.5 s
 
 // 0.5.205: soak monitor scene journal (AlphaTest bit 5). Per record (rigid, first 2^19) the last frame's state is kept in
@@ -96,7 +100,8 @@ static const uint kStickyFrames = 30;  // a change of kind (effect or not) must 
 // A change for an object whose nearest point is within 60 m of the camera is counted at kJournalOff + kind * 4 and the
 // first kJournalMax are listed: 48 B each at kJournalOff + 32: record, kind, LOD dword, old mesh + 1 | new mesh + 1, old info,
 // new info, distance | radius, camera-relative position. Kinds: 1 joined the scene, 2 left it, 3 switched mesh, 4 ray mask
-// changed, 5 hit group changed. Reasons: 1 bad record, 3 no BLAS yet, 4 too big, 5 past the cull distance, 6 too small on screen.
+// changed, 5 hit group changed. Reasons: 1 bad record, 3 no BLAS yet, 4 too big, 5 past the cull distance, 6 too small on screen,
+// 7 size jumped (0.87.3).
 static const uint kJournalOff = 4096u + 2u * kHashSlots * 4u;
 static const uint kJournalMax = 128u;
 // 0.33.0: the suspect list in Counter: count at kListOff, then kListMax entries of 48 B at kListOff + 16.
@@ -435,6 +440,21 @@ void main(uint3 tid : SV_DispatchThreadID)
                 }
                 if (rank < SkinRadius && dist < 150.0f)
                 {
+                    // 0.64.6: copies no ray can meet go to the back of the queue. The player's body under the camera (hit
+                    // group 1) and the hidden first-person rig (dropped below) ranked first by distance and filled all 32
+                    // slots on Medium, so a ship's loading ramp (2 bones) had no copy and lamp light went through it (owner
+                    // probes on New Atlantis). Same tests as in the slot loop below. Not while the body test (bits 29-30)
+                    // needs the player's copies.
+                    if (((AlphaTest >> 29) & 3u) == 0u)
+                    {
+                        const float3 own = PerSceneRows[0].xyz - t;
+                        const bool under = length(own.xy) < 1.2f && own.z > -0.6f && own.z < 2.5f && Upright(q);
+                        const bool drawn = (Lods.Load(id * 80 + 8) & 0x40000000u) != 0;
+                        const bool rig = !Upright(q) && NoRoll(q) &&
+                                         length(own) < ((drawn && (AlphaTest & 0x80000000u) == 0u) ? 1.5f : 6.0f);
+                        if (under || rig)
+                            rank = 1.0e6f;  // still a candidate: it takes a slot only if one is spare
+                    }
                     uint c;
                     SkinCands.InterlockedAdd(0, 1u, c);
                     // 0.5.197: with stable detail on (AlphaTest bit 2), LOD entry 1's mesh. Entry 0 switched up to 20 times a frame
@@ -609,20 +629,33 @@ void main(uint3 tid : SV_DispatchThreadID)
             if (valid && (AlphaTest & 64u) != 0u && id < kLodRecords)
             {
                 const uint so = kSettleOff + id * 16u;
-                const uint3 st = LodPrev.Load3(so);
+                const uint4 st = LodPrev.Load4(so);
                 const float have = asfloat(st.x);
-                uint3 now = uint3(asuint(k), 0u, 0u);
-                if (k > 8.0f && !(have > 0.0f && k <= have * 1.5f))
+                const uint who = Pcg(useMesh ^ Pcg(asuint(int(round(t.x * 4.0f))) ^ Pcg(asuint(int(round(t.y * 4.0f))) ^ Pcg(asuint(int(round(t.z * 4.0f))))))) >> 16;
+                const bool sameWho = (st.w >> 16) == who;
+                const uint held = sameWho ? min((st.w & 0xFFFFu) + 1u, 0xFFFFu) : 1u;
+                uint4 now = uint4(asuint(k), 0u, 0u, (who << 16) | held);
+                // 0.87.3: the slowdown the trap caught (New Atlantis, 2026-12-26 21:04:59): records 68981 and 68982, about 7 m
+                // across for minutes, read 55 m (8x), same mesh, same place, and stayed so long enough to pass the settle
+                // below. The game did not draw them; every ray waded through them (RT 10 -> 111 ms). Such a jump keeps the
+                // object out for as long as it reads big.
+                if (k > 8.0f && sameWho && have > 0.0f && (st.w & 0xFFFFu) >= kGrewAfterFrames && k >= have * kGrewFactor)
+                {
+                    now = st;
+                    valid = false;
+                    why = 7u;
+                }
+                else if (k > 8.0f && !(have > 0.0f && k <= have * 1.5f))
                 {
                     const uint n = abs(k - asfloat(st.y)) <= k * 0.01f ? st.z + 1u : 1u;
                     if (n < kBigSettleFrames)
                     {
-                        now = uint3(st.x, asuint(k), n);
+                        now = uint4(st.x, asuint(k), n, st.w);
                         valid = false;
                         why = 4u;
                     }
                 }
-                LodPrev.Store3(so, now);
+                LodPrev.Store4(so, now);
             }
             // 0.5.186: a coarse ground tile: the 288-triangle, 146-vertex landscape grid (16 or 32 m, unrotated). The game draws
             // the near ground through another path (no record matches it), and these tiles sit up to ~1.3 m off it. Akila: one

@@ -76,6 +76,21 @@ namespace rt::osf
                 static_cast<std::uint32_t>(status));
     }
 
+    void SetEffect(int e, bool on)
+    {
+        const auto* tasks = SFSE::GetTaskInterface();
+        if (e < 0 || e >= 8 || !tasks) return;
+        {
+            const std::scoped_lock lock(g_lock);
+            if (!g_have) return;
+            g_values.effect[e] = on;  // so the next read can't see the old value
+        }
+        tasks->AddTask([e, on] {
+            if (const auto status = g_client.SetBool(kMod, kEffectKey[e], on); status != OSFSettings::API::Status::Ok)
+                REX::WARN("Starlight: OSF Settings: cannot set '{}' (status {})", kEffectKey[e], static_cast<std::uint32_t>(status));
+        });
+    }
+
     bool Read(Values& out)
     {
         const std::scoped_lock lock(g_lock);

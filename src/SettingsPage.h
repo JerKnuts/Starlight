@@ -25,4 +25,6 @@ namespace rt::osf
 
     void Init();             // at SFSE kPostLoad
     bool Read(Values& out);  // false until OSF Settings has delivered Starlight's values
+    // 0.64.3: makes the page show what the plugin did to an effect (safe start, slow-frame guard). e indexes Values::effect.
+    void SetEffect(int e, bool on);
 }

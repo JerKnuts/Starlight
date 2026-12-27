@@ -1,16 +1,16 @@
-﻿# Starlight - Starfield Ray Tracing 0.64.2
+# Starlight - Starfield Ray Tracing 0.87.6
 
 _Called "Starfield RT" (StarfieldRT.dll, GitHub repository StarfieldRT) before 0.5.264._
 
 An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global illumination** to Starfield, with optional **DLSS Ray Reconstruction**. It needs a DXR 1.1 GPU.
 
-> **Status: development build, beta coming when it is ready.** Every effect works in game. Current work: more features (richer bounce light), fixes, performance, then packaging. See [docs/PLAN.md](docs/PLAN.md) for the plan and [HANDOFF.md](HANDOFF.md) for where work stands right now.
+> **Status: experimental beta, on Nexus.** Every effect works in game; it can still crash or freeze. Current work: fixes and performance. See [docs/PLAN.md](docs/PLAN.md) for the plan and [HANDOFF.md](HANDOFF.md) for where work stands right now.
 
 ## What works
 
 | Effect | What it does | Toggle (NumLock on) |
 |---|---|---|
-| Sun shadows | Ray-traced, soft (several rays toward the sun's disc plus a penumbra filter), alpha-tested foliage and fences. They replace the game's shadow cascades | Numpad 3 |
+| Sun shadows | Ray-traced, soft (several rays toward the sun's disc plus a penumbra filter), alpha-tested foliage and fences. They replace the game's shadow cascades. On planets the near ground is in the ray-traced scene (0.65.0, `bTerrain`) | Numpad 3 |
 | Reflections | Glossy RT reflections at every roughness, replacing the game's cubemaps. Lit by the sun, the game's lamps and emissive surfaces | Numpad 0 cycles off / on / debug views |
 | Thin glass | RT reflections on windows and other see-through surfaces, with a smoke filter | Numpad 4 (Ctrl = debug colours) |
 | RT lamps | Every lamp is lit by rays and every lamp the game shadows casts ray-traced soft shadows (0.6.0: the strongest few with a full shadow ray, the rest sampled and reused across frames and neighbours). The game's fill lamps (placed lamps it never shadows) are lit and shadowed by rays too (`iGameFillLamps`) | Numpad 2 compares with the game's lamps; Ctrl+Alt+Numpad 2 compares old and new lamp shadows |
@@ -21,15 +21,15 @@ An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global ill
 | DLSS Ray Reconstruction | NVIDIA's AI denoiser runs in place of DLSS-SR whenever DLSS is on. Works with Frame Generation | Numpad 5 (or Ctrl+Numpad 0) |
 
 - **Release keys (0.46.7, owner):** the release zip has only **F8**, **Alt+F11** (benchmark), **Numpad 0-9** (the menu's settings: 0 Reflections, 1 Bounce Lighting, 2 RT Lamps, 3 Sun Shadows, 4 Glass Reflections, 5 Ray Reconstruction, 6 Water Reflections, 7 Glass Refraction on / off; **Numpad /** RT Ambient Occlusion; 8 steps Reflection Amount through levels 1-5; 9 steps Ray Tracing Quality Low to Insane) and **Numpad .** (probe). Every Ctrl / Alt combination works only with `Starlight.dev` (development copies keep them). The plain Numpad keys are the same in every copy. NumLock must be on.
-- **F8** switches every RT effect off and back on, to compare with the game.
-- **Alt+F11** runs the benchmark (0.44.7; Alt added in 0.46.7): hands off, about 4.5 minutes (under 5), it steps through every setting and writes the frame rates to `SFSE\Logs\Starlight Logs\Bench <date time>`. Stand still with the view you want measured; press Alt+F11 again to cancel. `iBenchmarkKey=0` turns the key off.
+- **F8** switches every RT effect off and back on, to compare with the game. Since 0.83.2 it also stops building the ray tracing scene, so RT takes a few seconds to come back, as after a load.
+- **Alt+F11** runs the benchmark (0.44.7; Alt added in 0.46.7): hands off, about 4 minutes, longer on AMD, it steps through every setting and writes the frame rates to `SFSE\Logs\Starlight Logs\Bench <date time>`. Stand still with the view you want measured; press Alt+F11 again to cancel. `iBenchmarkKey=0` turns the key off.
 - Every hotkey shows a short message on screen. The key map is at the top of `Starlight.ini` (the release ini lists only the release keys).
 
 **Known limits:**
-- The beta blockers in [docs/PLAN.md](docs/PLAN.md) are still open: VRAM over long sessions, some wrong distant shadows, a bright tram at night, and photo mode.
+- It can crash or freeze, mostly around loading screens and menus. [OPEN ISSUES.txt](OPEN%20ISSUES.txt) lists what is known.
 - Screens light the room only once the camera or a ray has seen them.
 - Sunlight in fog isn't shadowed (no sun shafts) while RT sun shadows are on.
-- Only NVIDIA RTX has been tested.
+- Made and tested on an RTX 5080, with a little testing on an RTX 3080 and RTX 5090. AMD has had very little: ray tracing is much slower there, and Bounce Lighting and RT Lamps start off (`bNonNvidiaSafeStart`).
 - Lamp shadows from weaker lamps are sampled, so they can be slightly grainy until Ray Reconstruction settles them.
 
 ## Requirements
@@ -129,7 +129,7 @@ In `tools/`, run with `py -3 -I` on a PIX C++ export (`pixtool open-capture <cap
 
 ## Versioning
 
-`1.0.0` is the public launch. `0.B.0` marks a big step, such as a finished phase, and every other change bumps the last number. The rules are in [AGENTS.md](AGENTS.md), and the history is in [CHANGELOG.md](CHANGELOG.md).
+`1.0.0` is the public launch. `0.B.0` marks a new feature, and every other change bumps the last number. The rules are in [AGENTS.md](AGENTS.md), and the history is in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

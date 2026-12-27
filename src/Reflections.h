@@ -29,6 +29,9 @@ namespace rt
         bool  replaceAll = true;      // 0.2.31: RT at every roughness; the game's cubemap reflection is never shown
         float replaceMinWeight = 0.0f;  // 0.2.31: in replace-all mode, fainter pixels fade out (0.2.34 smooth 0.01; 0.2.37: 0 = trace every pixel)
         int   traceScale = 2;         // 0.2.34: 1 = a ray per pixel, 2 = a ray per 2x2 block
+        bool  lampShapeCull = true;   // 0.77.0: tile lamp lists also leave out lamps whose beam misses the tile
+        bool  lampGrid = false;       // 0.76.0 (P75): ray hits read a grid of nearby lamps; 0.76.1: off, no gain
+        bool  halfRateMoving = false;  // 0.74.1: half rate takes the 4 pixels of a block in turn (as 0.70.0), to compare
         int   samples = 1;            // 0.45.8: glossy rays per cell a frame (trace passes, averaged); the quality level sets it (less noise, more GPU time)
         bool  hitShadows = true;      // 0.2.34: sun shadow ray at each reflection hit
         unsigned smoothGlassTypes = 4;  // 0.2.46: bit n = G-buffer material type n is glass (0.2.47: default type 2 = glass)
@@ -54,6 +57,7 @@ namespace rt
         float fireBrightness = 1.6f;    // 0.6.61: [RT] fFireBrightness: firelight brightness against the game's (1 = the same)
         bool  rtLampSpatial = true;     // 0.5.289: [RT] bRTLampSpatialReuse: and from neighbouring pixels (spatial reuse)
         bool  rtAllLampShadows = true;  // 0.6.74: [RT] bRTAllLampShadows: the game's unshadowed (fill) lamps get shadows too
+        int   lampCut = 0;            // 0.74.0: benchmark only: 1 no second soft ray, 2 no grate ray, 4 no lamp shadow rays
         int   lampShadowsSampled = -1;  // 0.5.290: full lamp shadow rays while sampling is on (quality preset; -1 = localShadowRays)
         // 0.3.0: RT diffuse GI (replaces the game's indirect diffuse, GatherIndirect SV_Target0)
         int   giMode = 1;               // 0 off, 1 on, 2 debug: GI light alone on grey surfaces
@@ -79,6 +83,8 @@ namespace rt
         bool  screenLights = true;      // 0.6.11: [RT] bScreenLights: screens and glowing signs light their surroundings (RT lamp pass, shadowed)
         float screenLightRange = 60.0f; // 0.6.85: how far from the camera a screen or sign can be and still light things (quality level: Ultra 200 m)
         bool  giCharacters = true;      // 0.55.0: [RT] bGICharacters: bounce light on characters
+        bool  giBounceCache = true;     // 0.83.0 (P76): [RT] bBounceCache: off-screen bounce hits reuse recent frames' light
+        bool  giHitsUnlit = false;      // 0.82.0 (P76): benchmark only: off-screen bounce hits are not lit (most a cache could save)
         bool  rtao = true;              // 0.57.0: [RT] bRTAO: ray-traced ambient occlusion on bounce light and RT lamp light
         float aoRadius = 1.0f;          // [RT] fRTAORadius: how far a surface looks for things that shade it, metres
         float aoStrength = 1.6f;        // [RT] fRTAOStrength: 1 = as traced, up to 2
@@ -256,6 +262,8 @@ namespace rt
     void ClearScreenLightsKey();
     bool ToggleGiRestir();  // 0.6.13: debug: ReSTIR GI on/off (Ctrl+Numpad 1)
     bool ToggleCacheOffscreen();  // 0.6.8: debug: the light cache learning off screen on/off (Ctrl+Alt+Numpad 5)
+    bool ToggleFullLampRays();  // 0.84.1 (P42): debug: the old exact lamp shadow ray count (Ctrl+Alt+Numpad *)
+    bool ToggleBounceCache();   // 0.83.0 (P76): debug: flips [RT] bBounceCache (Ctrl+Alt+Numpad /)
     bool ToggleLampSampling();  // 0.5.286: debug: sampled shadow ray for the other lamps on/off (Ctrl+Alt+Numpad 2)
     int CycleCharCasters();  // 0.62.3: dev test: 0 normal, 1 other parts 4-20 cm only, 2 no character shadows on characters, 3 on anything
     int PlayerReflectTest();  // 0.62.9: dev test in first person: 0 off, 1 the first-person body in reflections, 2 the third-person one
@@ -272,5 +280,7 @@ namespace rt
     // 0.2.63: drop the remembered reflection inputs and the light copy (call while the scene loads: the buffers they
     // point at are freed and reallocated, and the glass pass must not reuse them on the first frame afterwards).
     void ForgetReflectionInputs();
+    void ReleaseRtBuffers();      // 0.81.4: free the per-resolution RT buffers while all of RT is off
+    void SweepRetiredBuffers();   // 0.81.4: free retired buffers the GPU is done with (once in a while, whatever is on)
     void ResetLearnedState();  // 0.6.65: fresh, empty glass scores, caches and histories
 }

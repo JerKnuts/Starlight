@@ -22,6 +22,9 @@
 //        (the mirrored ray points down or the pixel is sky); 1720 "ground below" ray (mask 0x01, 3 m above the surface,
 //        straight down): hit, 1724 t, 1728 instance, 1732 hit group | front << 8
 //   1792..2019 reflection hit instance record, LODs, mesh (228)   2020..2247 ground-below hit instance record, LODs, mesh (228)
+//   2248 0.85.0 the slowdown trap (every sample): longest edge of the hit triangle in metres (-1 = not readable), 2252 metres
+//        between the ray's hit and the same point on the mesh data as it is now (-1 = not readable), 2256 triangles the
+//        camera ray crosses up to 5 m past the surface (max 4096), 2260 the instance with most of them, 2264 its mesh, 2268 its LOD dword
 //   320..415 sun instance record (96)       416..495 sun LOD entries (80)           496..547 sun mesh record (52)
 //   552 alpha candidate count
 //   560..687 up to 4 alpha candidates, 32 B each: +0 instance, +4 type | material << 8 | alpha mode << 24, +8 opacity texture,
@@ -183,7 +186,8 @@ void SunWatch(uint sample)
         }
         if (flags & 14u)
             flags |= 1u;
-        if (inst != 0xFFFFFFFFu)
+        // 0.66.1: only real records. The terrain (0.65.0, 0xFFFFFF) read 1.3 GB past the buffer here: GPU hang.
+        if (inst < 0x80000u)
         {
             bucket = Lods.Load(inst * 80u);
             mesh = RecordMesh(inst);
@@ -198,6 +202,13 @@ void SunWatch(uint sample)
 
 void DumpInstance(uint instance, uint base, out uint mesh)  // base includes the sample offset
 {
+    if (instance >= 0x80000u)  // 0.65.0: the terrain has no instance record
+    {
+        for (uint z = 0; z < 228; z += 4)
+            Out.Store(base + z, 0u);  // 0.66.1: not the last probe's record
+        mesh = 0u;
+        return;
+    }
     for (uint i = 0; i < 96; i += 4)
         Out.Store(base + i, Instances.Load(instance * 96 + i));
     for (uint j = 0; j < 80; j += 4)
@@ -209,6 +220,8 @@ void DumpInstance(uint instance, uint base, out uint mesh)  // base includes the
 
 void DumpMaterial(uint instance, uint base)
 {
+    if (instance >= 0x80000u)
+        return;
     const uint bucket = Lods.Load(instance * 80);  // 0.5.218: entry 0 again, the material the cutout test uses
     const uint material = (bucket >> 13) & 0x7FFFu, type = bucket & 0x1Fu;
     if (type == 0 && material < MaterialCount)
@@ -226,6 +239,63 @@ void DumpMaterial(uint instance, uint base)
         for (uint i = 0; i < 368; i += 4)
             Out.Store(base + i, 0u);  // the readback buffer is reused between probes
     }
+}
+
+// 0.85.0: the slowdown trap (3080, 2026-12-26: every ray pass 10-60x slower while large objects covered the screen in
+// front of what the game draws). Scrambled mesh copies show as huge or misplaced triangles and as many triangles along a
+// ray; a stand-in the game doesn't draw keeps ordinary ones.
+float3 TrapPosition(ByteAddressBuffer vb, uint base, uint i)
+{
+    const uint a = base + i * 6;
+    const int3 v = int3(LoadU16(vb, a) << 16, LoadU16(vb, a + 2) << 16, LoadU16(vb, a + 4) << 16) >> 16;
+    return float3(v) / 32767.0f;
+}
+
+void TrapTriangle(uint o, uint inst, uint prim, float2 bary, float3x4 o2w, float3 hitPos)
+{
+    float longest = -1.0f, off = -1.0f;
+    if (inst < 0x80000u && (Instances.Load(inst * 96 + 4) >> 24) == 0u)  // not the terrain, not skinned
+    {
+        const uint mb = RecordMesh(inst) * 52;
+        const uint handle = Meshes.Load(mb + 0);
+        if ((handle & 0x3FFFu) >= 8u)
+        {
+            ByteAddressBuffer vb = ResourceDescriptorHeap[NonUniformResourceIndex(kBindlessBase + (handle & 0x3FFFu))];
+            const uint vbase = (handle >> 6) & 0xFFFF00u, first = Meshes.Load(mb + 36) + prim * 3;
+            float3 p[3];
+            [unroll] for (uint k = 0; k < 3; ++k)
+                p[k] = mul(o2w, float4(TrapPosition(vb, vbase, LoadU16(IndexPool, (first + k) * 2)), 1.0f));
+            longest = max(length(p[1] - p[0]), max(length(p[2] - p[1]), length(p[0] - p[2])));
+            off = length(p[0] * (1.0f - bary.x - bary.y) + p[1] * bary.x + p[2] * bary.y - hitPos);
+        }
+    }
+    Out.Store2(o + 2248, uint2(asuint(longest), asuint(off)));
+}
+
+void TrapCrossed(uint o, RayDesc ray, float tMax)
+{
+    ray.TMax = tMax;
+    RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+    q.TraceRayInline(Scene, RAY_FLAG_NONE, 0x83u, ray);
+    uint n = 0u, most = 0xFFFFFFFFu, lead = 0u;
+    while (n < 4096u && q.Proceed())
+    {
+        if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
+            continue;
+        ++n;
+        const uint id = q.CandidateInstanceID();  // majority vote: the object with most of the triangles
+        if (lead == 0u)
+        {
+            most = id;
+            lead = 1u;
+        }
+        else if (id == most)
+            ++lead;
+        else
+            --lead;
+    }
+    const bool known = most < 0x80000u;
+    Out.Store4(o + 2256, uint4(n, most, known ? RecordMesh(most) : 0u, known ? Lods.Load(most * 80) : 0u));
 }
 
 [numthreads(64, 1, 1)]
@@ -283,6 +353,11 @@ void main(uint3 tid : SV_DispatchThreadID)
         DumpMaterial(pq.CommittedInstanceID(), o + 704);
     }
     Out.Store(o + 28, mesh);
+    Out.Store2(o + 2248, uint2(asuint(-1.0f), asuint(-1.0f)));
+    if (pHit)
+        TrapTriangle(o, pq.CommittedInstanceID(), pq.CommittedPrimitiveIndex(), pq.CommittedTriangleBarycentrics(),
+            pq.CommittedObjectToWorld3x4(), primary.Origin + primary.Direction * pq.CommittedRayT());
+    TrapCrossed(o, primary, min(dist + 5.0f, primary.TMax));
     // 0.5.226: 1516 = the camera ray's first hit is see-through glass (mask 0x02 only): a solid-only ray (mask 0x01) goes
     // further. The soak sweep counted glass panes (the game draws them without depth) as objects IN FRONT of the visible
     // surface (material 862, a 4 m window panel, 71 samples in the 0.5.224 soak run).
@@ -322,7 +397,7 @@ void main(uint3 tid : SV_DispatchThreadID)
             if (n < 8u)
             {
                 const uint ci = aq.CandidateInstanceID();
-                Out.Store3(o + 1556 + n * 12u, uint3(ci, asuint(aq.CandidateTriangleRayT()), Lods.Load(ci * 80u)));
+                Out.Store3(o + 1556 + n * 12u, uint3(ci, asuint(aq.CandidateTriangleRayT()), ci < 0x80000u ? Lods.Load(ci * 80u) : 0u));
             }
             ++n;  // never committed: every candidate along the ray is listed
         }

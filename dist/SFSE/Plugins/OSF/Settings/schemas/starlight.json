@@ -45,7 +45,7 @@
         "key": "quality",
         "type": "enum",
         "label": "Quality",
-        "hint": "Average of five places on an RTX 5080 at 2560x1440, DLSS Quality, no Frame Generation: Low about 60 fps, Medium 50, High 44, Ultra 40 (ray tracing off: 106). Insane (ini only) runs at about 15 fps. Low has no glass reflections.",
+        "hint": "Average of five places on an RTX 5080 at 2560x1440, DLSS Quality, no Frame Generation: Low about 57 fps, Medium 48, High 45, Ultra 42 (ray tracing off: 113). Insane runs at about 18 fps. Low has no glass reflections.",
         "default": "medium",
         "options": {
           "low": "Low",
@@ -103,7 +103,7 @@
         "key": "reflections",
         "type": "bool",
         "label": "Reflections",
-        "hint": "Ray-traced reflections on floors, metal and water. Off uses the game's own reflections. Performance impact: Medium (about a quarter more fps with it off, about 10 fps at Ultra).",
+        "hint": "Ray-traced reflections on floors, metal and water. Off uses the game's own reflections. Performance impact: Medium (about 30% more fps with it off, about 12 fps at Ultra).",
         "default": true,
         "preview": {
           "false": [
@@ -226,7 +226,7 @@
         "key": "bounceLight",
         "type": "bool",
         "label": "Bounce Lighting",
-        "hint": "Light bouncing off walls and floors into the room. Off uses the game's own ambient light. Performance impact: Medium (about a quarter more fps with it off; much more at Insane).",
+        "hint": "Light bouncing off walls and floors into the room. Off uses the game's own ambient light. Performance impact: Medium (about a fifth more fps with it off; much more at Insane).",
         "default": true,
         "preview": {
           "false": [
@@ -321,7 +321,7 @@
         "key": "sunShadows",
         "type": "bool",
         "label": "Sun Shadows",
-        "hint": "Ray-traced sun and moon shadows. Off uses the game's own shadow maps. Performance impact: Low (under 1 ms, 1% more fps with it off).",
+        "hint": "Ray-traced sun and moon shadows. Off uses the game's own shadow maps. Performance impact: Low (about 1 ms, 2% more fps with it off).",
         "default": true,
         "preview": {
           "false": [
@@ -350,7 +350,7 @@
         "key": "glassReflections",
         "type": "bool",
         "label": "Glass Reflections",
-        "hint": "Ray-traced reflections on windows and glass. Not used on Low quality. Performance impact: Low (about 7% more fps with it off).",
+        "hint": "Ray-traced reflections on windows and glass. Not used on Low quality. Performance impact: Low (about 9% more fps with it off).",
         "default": true,
         "preview": {
           "false": [
@@ -429,7 +429,7 @@
         "key": "rayReconstruction",
         "type": "bool",
         "label": "Ray Reconstruction",
-        "hint": "DLSS Ray Reconstruction (NVIDIA RTX with DLSS on). Off looks noisier. Performance impact: Low (it costs about 7% of the frame rate; the picture is cleaner and sharper with it on).",
+        "hint": "DLSS Ray Reconstruction (NVIDIA RTX with DLSS on). Off looks noisier. Performance impact: Low (it costs about 9% of the frame rate; the picture is cleaner and sharper with it on).",
         "default": true,
         "preview": {
           "false": [
@@ -476,7 +476,7 @@
         "key": "benchmarkKey",
         "type": "key",
         "label": "Benchmark key",
-        "hint": "Hold Alt and press this key to start or cancel the settings benchmark (under 5 minutes, hands off). Default F11.",
+        "hint": "Hold Alt and press this key to start or cancel the settings benchmark (about 4 minutes, longer on AMD, hands off). Default F11.",
         "default": "F11",
         "allowUnbound": true
       }

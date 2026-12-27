@@ -35,6 +35,7 @@ $jobs = @(
     @("cs_6_6", "DlShade",      "g_RtDlShadeCS",         "RtDlShadeCS",         "RtReflectDebug"),
     @("cs_6_6", "DlShade",      "g_RtDlShade4CS",        "RtDlShade4CS",        "RtReflectDebug", "DL_EXACT=4"),
     @("cs_6_6", "LightCopy",    "g_RtLightCopyCS",       "RtLightCopyCS",       "RtReflectDebug"),
+    @("cs_6_6", "LampGrid",     "g_RtLampGridCS",        "RtLampGridCS",        "RtReflectDebug"),
     @("cs_6_6", "ScreenLearnRefl", "g_RtScreenReflCS",   "RtScreenReflCS",      "RtReflectDebug"),
     @("cs_6_6", "CoverCheck",     "g_RtCoverCheckCS",     "RtCoverCheckCS",      "RtReflectDebug"),
     @("cs_6_6", "ScreenLearnGi",   "g_RtScreenGiCS",     "RtScreenGiCS",        "RtReflectDebug"),
@@ -42,6 +43,7 @@ $jobs = @(
     @("cs_6_6", "SteamShadow8",    "g_RtSteamShadow8CS",  "RtSteamShadow8CS",  "RtReflectDebug"),
     @("cs_6_6", "SteamShadow16",   "g_RtSteamShadow16CS", "RtSteamShadow16CS", "RtReflectDebug"),
     @("cs_6_6", "RrGuides",     "g_RtRrGuidesCS",        "RtRrGuidesCS",        "RtReflectDebug"),
+    @("cs_6_0", "main",         "g_TerrainMeshCS",     "TerrainMeshCS",     "TerrainMesh"),
     @("cs_6_6", "main",         "g_SoakThumbCS",         "SoakThumbCS",         "SoakThumb")
 )
 $failed = 0

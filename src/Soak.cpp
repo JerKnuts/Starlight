@@ -5,6 +5,7 @@
 
 #include "Soak.h"
 #include "MemTrack.h"  // 0.33.0
+#include "DeviceHooks.h"  // 0.81.3: VramPlacement
 #include "Report.h"
 #include "Blas.h"
 #include "Reflections.h"
@@ -15,6 +16,8 @@
 #include <Windows.h>
 #include <psapi.h>
 #include <tlhelp32.h>
+
+#include "GpuStats.h"  // 0.81.3: clocks and power in the heartbeat (needs Windows.h)
 
 #include <algorithm>
 #include <array>
@@ -91,6 +94,8 @@ namespace rt::soak
         // ---- GPU and CPU time ----
         double g_gpuSum[kGpuChannels]{};
         std::uint32_t g_gpuN[kGpuChannels]{};
+        double g_partSum[kSceneParts]{};  // 0.69.0
+        std::uint32_t g_partN[kSceneParts]{};
         const char* const kGpuNames[kGpuChannels] = { "blas", "tlas", "sun", "soft", "refl", "gi", "lamps", "glass", "capture", "guides", "ao" };
         double g_cpuSum[kCpuSections]{};
         double g_cpuFrameMax = 0;
@@ -142,6 +147,7 @@ namespace rt::soak
             case 4: return "too big";
             case 5: return "past cull distance";
             case 6: return "too small on screen";
+            case 7: return "size jumped, kept out";  // 0.87.3
             default: return "?";
             }
         }
@@ -226,6 +232,8 @@ namespace rt::soak
         // ---- probes ----
         std::deque<ProbeRequest> g_probeQueue;
         Clock::time_point g_lastSweep{};
+        Clock::time_point g_lastSlowSweep{};  // 0.85.0
+        std::atomic<bool> g_slowSweep{ false };  // 0.85.0: a ray pass just turned slow: sweep the screen now
         std::uint32_t g_autoProbes = 0;
 
         std::string Stamp()
@@ -821,6 +829,12 @@ namespace rt::soak
                 g_gpuSum[c] = 0;
                 g_gpuN[c] = 0;
             }
+            static const char* const kPartNames[kSceneParts] = { "skin", "chblas", "list", "tlasbuild" };  // 0.69.0
+            for (std::uint32_t i = 0; i < kSceneParts; ++i) {
+                gpu += std::format(" s_{}={:.2f}", kPartNames[i], g_partN[i] ? g_partSum[i] / g_partN[i] : 0.0);
+                g_partSum[i] = 0;
+                g_partN[i] = 0;
+            }
             std::string cpu;
             double cpuTotal = 0;
             for (std::uint32_t c = 0; c < kCpuSections; ++c) {
@@ -851,6 +865,17 @@ namespace rt::soak
                 g_ch[kChGi].flickers, g_ch[kChLamp].pops, g_ch[kChLamp].flickers, g_ch[kChRefl].seen, g_ch[kChRefl].still, g_picsWindow,
                 g_count[kGpuSkip], g_count[kDarkFrame], vramUsed / 1048576.0, vramBudget / 1048576.0, ramMb, modes, loading ? 1 : 0,
                 g_menuOpen ? 1 : 0, g_focus ? 1 : 0, fade, g_camNow.pos[0], g_camNow.pos[1], g_camNow.pos[2], yaw, pitch, g_camDist / secs);
+            // 0.81.3: ray passes on an RTX 3080 slowed up to 40x at an unchanged scene; these say whether the card slowed its
+            // clocks, another program took it, or Windows moved our data out of video memory. card_* are -1 off NVIDIA.
+            std::int64_t shared = -1, demoted = -1;
+            VramPlacement(shared, demoted);
+            gpustats::Sample card;
+            const bool read = gpustats::Read(card);
+            const auto toMb = [](std::int64_t bytes) { return bytes < 0 ? -1ll : bytes >> 20; };
+            text += std::format(" shared_mb={} demoted_mb={} card_core={} card_mem={} card_w={:.0f} card_c={} card_load={} card_throttle=0x{:x} card_used_mb={}",
+                toMb(shared), toMb(demoted), read ? static_cast<int>(card.coreMHz) : -1, read ? static_cast<int>(card.memMHz) : -1,
+                read ? card.watts : -1.0, read ? static_cast<int>(card.tempC) : -1, read ? static_cast<int>(card.loadPct) : -1,
+                card.throttle, read ? static_cast<long long>(card.cardUsed >> 20) : -1ll);
             Write("HB", text);
             if (g_hbIndex % 5 == 0) WriteChurn();
             g_winSum = g_winMax = 0;
@@ -1086,6 +1111,7 @@ namespace rt::soak
                 return io.ReadTransferCount;
             };
             std::uint64_t stuckSince = 0, lastSaid = 0, cpuWas = cpuMs(), readWas = readBytes(), at = GetTickCount64();
+            const char* stuckKind = "FREEZE";  // 0.64.5: the closing line has the tag of the lines before it
             while (Enabled()) {
                 Sleep(500);
                 const std::uint64_t now = GetTickCount64(), tick = g_lastTickMs.load();
@@ -1101,16 +1127,22 @@ namespace rt::soak
                             menus = g_menus.empty() ? "none" : g_menus;
                             g_lock.unlock();
                         }
-                        Write("FREEZE", std::format("no game frames for {:.1f} s; processor {:.1f} cores busy, {:.0f} MB read from disk, menus: {}, game in front before: {}",
-                            (now - stuckSince) / 1000.0, (cpu - cpuWas) / 1000.0 / secs, (read - readWas) / 1048576.0, menus, g_tickFocus.load() ? "yes" : "no"));
+                        // 0.64.3: no frames are counted while a full-screen menu is open, so every pause read as a freeze in
+                        // testers' logs. Still written (a menu can hang too), but as MENU and saying so.
+                        const bool inMenu = rt::MenuPaused();
+                        const char* kind = inMenu ? "MENU" : "FREEZE";
+                        stuckKind = kind;
+                        Write(kind, std::format("no game frames for {:.1f} s; processor {:.1f} cores busy, {:.0f} MB read from disk, menus: {}, game in front before: {}",
+                            (now - stuckSince) / 1000.0, (cpu - cpuWas) / 1000.0 / secs, (read - readWas) / 1048576.0, menus, g_tickFocus.load() ? "yes" : "no") +
+                            (inMenu ? " (a full-screen menu is open: normal unless the screen is stuck)" : ""));
                         cpuWas = cpu;
                         readWas = read;
                         const std::string where = SampleThreads();
-                        Write("FREEZE", "  busiest threads: " + where);
+                        Write(kind, "  busiest threads: " + where);
                         at = GetTickCount64();
                     }
                 } else {
-                    if (stuckSince) Write("FREEZE", std::format("frames again after {:.1f} s", (tick - stuckSince) / 1000.0));
+                    if (stuckSince) Write(stuckKind, std::format("frames again after {:.1f} s", (tick - stuckSince) / 1000.0));
                     stuckSince = 0;
                     cpuWas = cpuMs();
                     readWas = readBytes();
@@ -1260,6 +1292,10 @@ namespace rt::soak
             Write("FOCUS", text);
             Keep("FOCUS", text);
         }
+        if (g_slowSweep.exchange(false) && g_set.sweepSeconds > 0 && !loading && now - g_lastSlowSweep >= std::chrono::seconds(3)) {
+            g_lastSlowSweep = now;
+            g_probeQueue.push_front({ 0.5f, 0.5f, kProbeSlow, 0 });  // 0.85.0
+        }
         if (g_set.sweepSeconds > 0 && !Quiet(now) && fade >= 1.0f && now - g_lastSweep >= std::chrono::seconds(g_set.sweepSeconds) && g_probeQueue.size() < 6) {
             g_lastSweep = now;
             g_probeQueue.push_back({ 0.5f, 0.5f, kProbeSweep, 0 });
@@ -1392,6 +1428,8 @@ namespace rt::soak
         std::mutex    g_benchLock;
         double        g_benchSum[kGpuChannels]{};
         std::uint32_t g_benchN[kGpuChannels]{};
+        double        g_benchPart[kSceneParts]{};
+        std::uint32_t g_benchPartN[kSceneParts]{};
     }
 
     bool BenchEvents(std::uint64_t (&totals)[4])
@@ -1422,12 +1460,33 @@ namespace rt::soak
     {
         std::lock_guard lock(g_benchLock);
         for (std::uint32_t i = 0; i < kGpuChannels; ++i) { g_benchSum[i] = 0.0; g_benchN[i] = 0; }
+        for (std::uint32_t i = 0; i < kSceneParts; ++i) { g_benchPart[i] = 0.0; g_benchPartN[i] = 0; }
     }
 
     void BenchRead(double (&ms)[kGpuChannels])
     {
         std::lock_guard lock(g_benchLock);
         for (std::uint32_t i = 0; i < kGpuChannels; ++i) ms[i] = g_benchN[i] ? g_benchSum[i] / g_benchN[i] : 0.0;
+    }
+
+    void ScenePartMs(ScenePart part, double ms)
+    {
+        if (part >= kSceneParts || !(ms >= 0.0) || ms > 1000.0) return;
+        {
+            std::lock_guard bench(g_benchLock);
+            g_benchPart[part] += ms;
+            ++g_benchPartN[part];
+        }
+        if (!Enabled()) return;
+        std::lock_guard lock(g_lock);
+        g_partSum[part] += ms;
+        ++g_partN[part];
+    }
+
+    void BenchReadScene(double (&ms)[kSceneParts])
+    {
+        std::lock_guard bench(g_benchLock);
+        for (std::uint32_t i = 0; i < kSceneParts; ++i) ms[i] = g_benchPartN[i] ? g_benchPart[i] / g_benchPartN[i] : 0.0;
     }
 
     void GpuMs(GpuChannel ch, double ms)
@@ -1459,6 +1518,7 @@ namespace rt::soak
         const std::uint64_t now = GetTickCount64();
         if (rays && ms > 40.0 && ms > usual * 4.0 && now - counted.load() > 200) { counted = now; ++g_slowRayFrames; }
         if (!Enabled()) return;
+        g_slowSweep = true;  // 0.85.0: the caller only reports passes over 2.5x their usual and 8 ms more
         std::lock_guard lock(g_lock);
         Write("GPUSLOW", std::format("{} took {:.1f} ms on the graphics card (usually {:.1f}), a few frames before this line", pass, ms, usual));
     }
@@ -1512,12 +1572,14 @@ namespace rt::soak
     }
 
     void NoteCharacterBounds(std::uint64_t frame, std::uint32_t instance, std::uint32_t mesh, std::uint32_t slot, float dist, const float ext[3],
-        std::uint32_t nonFinite, bool leftOut, float restSize)
+        std::uint32_t nonFinite, bool leftOut, float restSize, std::uint32_t shape)
     {
         if (!Enabled()) return;
         const auto now = Clock::now();
         std::lock_guard lock(g_lock);
-        const std::uint64_t key = (std::uint64_t(instance) << 32) | mesh;
+        // 0.79.1: by the copy's geometry, not its mesh number (as the guard since 0.34.6). The game reuses the numbers, so a
+        // 0.3 m part inherited a 1.0 m part's usual size and was counted as collapsed every frame (104 in one run).
+        const std::uint64_t key = (std::uint64_t(instance) << 32) | shape;
         CharSize& cs = g_charSizes[key];
         const float size = (std::max)({ ext[0], ext[1], ext[2] });
         std::string what;
@@ -1603,8 +1665,8 @@ namespace rt::soak
         if (!Enabled() || !d) return;
         auto U = [](const std::uint8_t* s, std::size_t o) { std::uint32_t v; std::memcpy(&v, s + o, 4); return v; };
         auto F = [](const std::uint8_t* s, std::size_t o) { float v; std::memcpy(&v, s + o, 4); return v; };
-        static const char* const kKinds[] = { "user", "pop", "sweep", "mark" };
-        const char* kind = req.kind < 4 ? kKinds[req.kind] : "?";
+        static const char* const kKinds[] = { "user", "pop", "sweep", "mark", "slow" };
+        const char* kind = req.kind < 5 ? kKinds[req.kind] : "?";
         auto inst = [&](const std::uint8_t* s, std::size_t rec, std::uint32_t id) {
             const std::uint32_t lod = U(s, rec + 96), bones = U(s, rec + 4) >> 24;
             const float meshScale = F(s, rec + 176 + 48), instScale = F(s, rec + 44);
@@ -1664,8 +1726,8 @@ namespace rt::soak
                 text += "; " + refl + "; " + down;
             }
         }
-        Write("PROBE", text);
-        if (req.kind != kProbeSweep && req.kind != kProbeMark) return;
+        if (req.kind != kProbeSlow) Write("PROBE", text);
+        if (req.kind != kProbeSweep && req.kind != kProbeMark && req.kind != kProbeSlow) return;
         struct Info { std::uint32_t inFront = 0, visible = 0, blocks = 0; float gap = 0, dist = 0, minT = 1e30f; const std::uint8_t* s = nullptr; std::size_t rec = 0; };
         std::map<std::uint32_t, Info> by;
         std::uint32_t surfaces = 0, shadowed = 0, front = 0, behind = 0, miss = 0, glass = 0;
@@ -1719,10 +1781,44 @@ namespace rt::soak
             if (++n > 3) break;
             unseen += std::format(" | {} shadows {} samples ({:.1f} m above them at the nearest)", inst(e->s, e->rec, id), e->blocks, e->minT);
         }
-        Write("SWEEP", std::format("#{} grid {}x{}: {} surfaces, {} in sun shadow, {} camera rays missed, {} hit behind the visible surface, "
+        // 0.85.0: the slowdown trap (RtProbe.hlsl, offsets 2248..2271)
+        std::uint64_t crossed = 0;
+        std::uint32_t most = 0, mostAt = 0, readable = 0, offCount = 0, offAt = 0, longAt = 0;
+        float longest = 0, worstOff = 0;
+        for (std::uint32_t i = 1; i <= gridX * gridY; ++i) {
+            const std::uint8_t* s = d + i * sampleBytes;
+            if (U(s, 0) != 0x52545052u) continue;
+            const std::uint32_t n = U(s, 2256);
+            crossed += n;
+            if (n > most) { most = n; mostAt = i; }
+            const float edge = F(s, 2248), off = F(s, 2252);
+            if (!U(s, 4) || edge < 0.0f) continue;
+            ++readable;
+            if (!(edge <= longest)) { longest = edge; longAt = i; }
+            if (!(off <= (std::max)(0.05f, F(s, 8) * 0.01f))) {
+                ++offCount;
+                if (!(off <= worstOff)) { worstOff = off; offAt = i; }
+            }
+        }
+        std::string trap = std::format("; triangles crossed per camera ray: average {}, most {}", crossed / (gridX * gridY), most);
+        if (most) {
+            const std::uint8_t* s = d + mostAt * sampleBytes;
+            const std::uint32_t lod = U(s, 2268);
+            trap += std::format(" (mostly record {}: family {}, material {}, mesh {})", U(s, 2260), lod & 0x1F, (lod >> 13) & 0x7FFF, U(s, 2264));
+        }
+        if (longAt) {
+            const std::uint8_t* s = d + longAt * sampleBytes;
+            trap += std::format("; longest hit triangle {:.1f} m, {}", longest, inst(s, 64, U(s, 16)));
+        }
+        trap += std::format("; built shape differs from the mesh data at {} of {} readable hits", offCount, readable);
+        if (offAt) {
+            const std::uint8_t* s = d + offAt * sampleBytes;
+            trap += std::format(" (up to {:.2f} m, {})", worstOff, inst(s, 64, U(s, 16)));
+        }
+        Write("SWEEP", std::format("{}#{} grid {}x{}: {} surfaces, {} in sun shadow, {} camera rays missed, {} hit behind the visible surface, "
                                    "{} through glass, {} hit IN FRONT of it{}{}{}",
-            req.id, gridX, gridY, surfaces, shadowed, miss, behind, glass, front, list.empty() ? std::string() : " ->" + list,
-            unseen.empty() ? std::string() : "; sun blockers not seen on screen:", unseen));
+            req.kind == kProbeSlow ? "(a ray pass turned slow) " : "", req.id, gridX, gridY, surfaces, shadowed, miss, behind, glass, front, list.empty() ? std::string() : " ->" + list,
+            unseen.empty() ? std::string() : "; sun blockers not seen on screen:", unseen) + trap);
     }
 
     double GpuMsRecent(GpuChannel ch) { return ch < kGpuChannels ? g_gpuRecent[ch].load(std::memory_order_relaxed) : 0.0; }

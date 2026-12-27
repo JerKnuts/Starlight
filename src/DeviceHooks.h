@@ -102,8 +102,12 @@ namespace rt
     void LogVram(ID3D12Device* device, const char* when);
     float VramUsedFraction(ID3D12Device* device);  // 0.5.100: local VRAM used / budget (0 if unknown)
     bool VramInfo(ID3D12Device* device, std::uint64_t& used, std::uint64_t& budget);  // 0.5.205: local VRAM used and budget (bytes)
+    // 0.81.3: where this process's video memory is: bytes in system RAM (shared), and bytes Windows moved there from the card
+    // (demoted; -1 = it would not say). Needs VramInfo to have run once.
+    void VramPlacement(std::int64_t& shared, std::int64_t& demoted);
 
     // Look up the buffer view at (shader-visible GPU table base + offset descriptors).
+    std::uint32_t DescriptorIncrement();  // 0.65.0: CBV/SRV/UAV descriptor size
     bool LookupGpuTable(D3D12_GPU_DESCRIPTOR_HANDLE tableBase, std::uint32_t offset, BufferView& out);
     // 0.2.24: like LookupGpuTable, but also returns texture views (LookupGpuTable returns buffers and CBVs only).
     bool LookupGpuTableAny(D3D12_GPU_DESCRIPTOR_HANDLE tableBase, std::uint32_t offset, BufferView& out);

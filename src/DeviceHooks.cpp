@@ -11,6 +11,8 @@
 #include "Soak.h"  // 0.5.205
 
 #include <dxgi1_4.h>
+#include <winternl.h>  // NTSTATUS, for d3dkmthk.h
+#include <d3dkmthk.h>  // 0.81.3: demoted video memory
 #include <wrl/client.h>
 #include <string>
 
@@ -890,6 +892,39 @@ namespace rt
         return true;
     }
 
+    void VramPlacement(std::int64_t& shared, std::int64_t& demoted)  // 0.81.3
+    {
+        shared = demoted = -1;
+        std::lock_guard lock(g_vramLock);
+        if (!g_adapter) return;
+        DXGI_QUERY_VIDEO_MEMORY_INFO system{};
+        if (SUCCEEDED(g_adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &system)))
+            shared = static_cast<std::int64_t>(system.CurrentUsage);
+        static const auto query = reinterpret_cast<PFND3DKMT_QUERYSTATISTICS>(
+            GetProcAddress(GetModuleHandleW(L"gdi32.dll"), "D3DKMTQueryStatistics"));
+        static const LUID luid = [] {
+            DXGI_ADAPTER_DESC desc{};
+            g_adapter->GetDesc(&desc);
+            return desc.AdapterLuid;
+        }();
+        if (!query) return;
+        D3DKMT_QUERYSTATISTICS q{};
+        q.Type = D3DKMT_QUERYSTATISTICS_PROCESS_SEGMENT_GROUP;
+        q.AdapterLuid = luid;
+        q.hProcess = GetCurrentProcess();
+        q.QueryProcessSegmentGroup = D3DKMT_MEMORY_SEGMENT_GROUP_LOCAL;
+        const NTSTATUS status = query(&q);
+        static std::once_flag logged;
+        std::call_once(logged, [status] {
+            REX::INFO("Starlight: demoted video memory reading {} (status 0x{:08x})", status >= 0 ? "works" : "unavailable",
+                static_cast<std::uint32_t>(status));
+        });
+        if (status < 0) return;
+        std::uint64_t sum = 0;
+        for (const auto bytes : q.QueryResult.ProcessSegmentGroupInformation.Demoted) sum += bytes;
+        demoted = static_cast<std::int64_t>(sum);
+    }
+
     float VramUsedFraction(ID3D12Device* device)  // 0.5.100
     {
         if (!device) return 0.0f;
@@ -1234,6 +1269,8 @@ namespace rt
         keep = h->owned[index];  // AddRef while the slot's own reference keeps it alive
         return true;
     }
+
+    std::uint32_t DescriptorIncrement() { return g_increment; }
 
     bool LookupGpuTable(D3D12_GPU_DESCRIPTOR_HANDLE tableBase, std::uint32_t offset, BufferView& out)
     {

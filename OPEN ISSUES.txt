@@ -1,5 +1,5 @@
 STARLIGHT - OPEN ISSUES
-As of version 0.64.2 (2026-12-23). Mod name: Starlight - Starfield Ray Tracing (files renamed to Starlight.* in 0.5.264). Newest problems first within each group.
+As of version 0.87.6 (2026-12-26). Mod name: Starlight - Starfield Ray Tracing (files renamed to Starlight.* in 0.5.264). Newest problems first within each group.
 Kept up to date with every version (see AGENTS.md). Closed items move to the "RECENTLY CLOSED" list at the
 bottom, with the version that fixed them. Full investigation notes up to 0.6.115: docs/HISTORY.md.
 
@@ -7,25 +7,592 @@ bottom, with the version that fixed them. Full investigation notes up to 0.6.115
   Next: does it still happen with every RT effect off (F8)? If not, then RT Lamps off. Lead, not confirmed: the rig gets the game-skinned bit on some
   frames, and in third person it is farther than 1.5 m, so BuildInstances neither drops it nor tags it as the player. F8 check: gone with RT off. 0.62.5 drops it; needs a test. Owner on 0.62.5: still there. New lead: a copy built from an old mesh number gets the arm shape (fixed in 0.62.6, untested).
 
-=== BEING WORKED ON NOW ===
+=== OPEN NOW ===
+Before the next release: play on the final build (the 0.87.3 size filter has not run), then version number, git (add the
+new source files, see HANDOFF) and Nexus.
+- RAY PASSES STALL ON THE RTX 5080 TOO (2026-12-26, soak 16.55.08; 16:59:36-47, 17:00:21-25 and 17:00:30-34; up to 125 ms
+  of RT, 7 fps, standing still in New Atlantis). Ray passes and RR guides slow together; TLAS build, soft filter and capture
+  do not. The 0.81.3 readings during it: core and memory clocks normal, throttle flags unchanged, card memory used
+  unchanged, demoted 0, power DOWN (205 -> 160 W) at 99-100% load. So not clocks and not video memory moved out. Cause
+  unknown; same shape as the 3080 stalls. It spoiled one benchmark row.
+- TRAP FIRED (2026-12-26 21:04:59-21:05:30, owner's New Atlantis benchmark, 0.87.2, 5080; soak 21.00.56). RT 10 -> 111 ms,
+  later 39 ms. Cause seen: record 68981 (family 0, material 109, mesh 5116, 6088 tris) "joined the RT scene (was out:
+  too big)" at ~55 m across 12 m from the camera the moment the stall began, and 68982 (material 131, mesh 7259) with it.
+  The sweep had them in front of the drawn surface at 61 of 144 points (3 m away) and 83 triangles crossed per ray
+  (normal 3, most 752). The built shape matches the mesh data (0 of 144), so our copy is not corrupt: the game's own
+  object changes size (~7 m -> 55 m) and is not drawn that way. Spoiled the Low and Medium rows of that run.
+  FIX IN TEST 0.87.3 (not run): the 8x size held, so it passed the 0.37.14 settle. Now an object that held its size for
+  ~10 s and reads 4x or more is kept out ("size jumped, kept out" in the soak log). The phantom detector had removed them
+  after 1-4 s, but the bit cleared when they rejoined. Would not cover an object that is already big when first seen.
+- SUDDEN RAY PASS SLOWDOWNS, LOOKED INTO 2026-12-26 (3080 logs, analysis/stall_3080). Screen sweeps taken during them
+  show large meshes of family 0 material 2023 (10-13k triangles, ~32 m, all placed at -664.0 -575.4 52.6) covering
+  60-144 of 144 screen points in front of the drawn surface, up to 22 m: 5 of 11 sweeps in slow moments, 0 of 85 at
+  normal speed. Their mesh numbers change between sweeps. GUESS, not proven: our copy of those meshes holds wrong
+  triangles (a streamed buffer reused under it), and every ray tests thousands of them; or they are a stand-in the game
+  does not draw. Not checked on the 5080: that run's soak log was already rotated out (5 are kept). TRAP BUILT 0.85.0 (not run yet): a sweep the moment a pass turns slow; SWEEP lines now give triangles
+  crossed per ray, the longest hit triangle and where the built shape differs from the mesh data. Needs one slowdown.
+  First run 19:16 (no slowdown): 2 triangles per ray on average, at most 19, longest 38.6 m, 0 mismatches.
+  Full benchmark 19:21 (0.85.1): no sudden slowdown. The only slow stretch was the Insane step (bounce light 25 ms,
+  expected); 94 sweeps, 2 of them triggered, at most 98 triangles on a ray, 0 mismatches.
+- LOAD HANG, 0.83.2 (owner, 2026-12-26 18:29, RTX 5080): 0x887a0006, page fault VA 0, 3.5 s after the first loading
+  screen of the launch closed, 1 s after effects started (10,995 mesh builds had been queued, all done; VRAM 48%). All
+  62048 plugin markers were reached (last 'rrPso #10'). Looks like the known load hang; cause not known. New since the
+  last such hang: bounce cache on by default (0.83.1) and refit every 8 (owner's ini): neither shown or ruled out. F8
+  was not pressed. Logs kept in analysis/hang_20261226_1829. Test: load the same save several times; if it repeats,
+  again with bBounceCache=0.
+  RETRY 18:30-18:36, same settings: no hang in 6 loads (13,214 and 23,964 builds queued among them). The guard caught
+  many character copies late in that run (52 'jumped', 12 'cloud'; 2,535 copy-frames left out, none out until next load)
+  with refit on: no hang or error.
+  SECOND TIME 2026-12-26 19:15 (0.85.0): same error, 2.9 s after the first loading screen of the launch closed, 0.3 s
+  after the scene build and effects started (14,408 mesh builds queued, all done; VRAM 44%). Page fault VA
+  0x7cc064ec000, no allocation there or recently freed. Marker 59016 of 59259 (last 'giResolvePso #7'). The new 0.85.0
+  probe code had not run (no probe or sweep in the logs). Both times: first load of a launch, right as effects start.
+  Logs in analysis/hang_20261226_1915. NEXT: if it comes a third time, try bBounceCache=0 (new before the first one).
+- RTX 3080 (owner's other PC, 0.81.2, 2560x1080 DLSS Quality, read 2026-12-26; G:\STFI\Starlight(2).log and
+  G:\Downloads\Starlight Logs-20261226T081830Z-1-001.zip). No crash, device removal or [E] line; VRAM at most 7.2 of ~9 GB.
+  (1) RAY PASSES SUDDENLY 2-40x SLOWER at the same scene and settings, then recover. Worst: 02:05:43-02:06:03, sun 3.3 -> 132 ms,
+  reflections 4.4 -> 182 ms, ~1.5 fps, VRAM 7.1 of 9.05 GB, game in front. TLAS build (1.3 ms), soft filter and frame capture did NOT
+  slow, so it is not a plain clock drop. Again 02:15:26-38 (benchmark step 24, p99 122 ms; VRAM 6.0 of 9.3 GB). Cause NOT KNOWN
+  (guess: ray data moved out of video memory, or another program on the card). Next: does it happen with nothing else open; 0.81.3
+  logs card clocks, power, throttle reasons and demoted video memory in the soak HB lines (not run): catch one and read them.
+  (2) That stall tripped the slow-frame guard: Bounce Lighting and RT Lamps switched off and saved in OSF Settings, so the next
+  launch started with both off (0.64.3 behaviour). A short stall turning two effects off for good may be too strong.
+  (3) BENCHMARK SKEWED BY A 60 FPS LOCK: RT off is 59-60 fps and most steps have p50 ~33 ms (V-Sync or a limiter). Step
+  differences are squeezed; rerun with V-Sync off before comparing with other cards.
+  (4) Character copy guard again busy: ~1,000 exploded copy-frames per 600 frames at the Argos exterior (long-standing); 35
+  "character copy problems" in the 01:39 session.
+- ICE LOOKS MATTE (owner, 2026-12-24, probe #0 00:52:19, night): the surface is reflected (roughness 0.14-0.26, Reflection Amount 3 of 5) but it
+  mirrors a near-black sky (0.01-0.03). Terrain is not in the RT scene. Owner to try level 5; if ice still looks flat it needs its own boost.
+- AMD RUN ON 0.64.2 (2026-12-25, RX 6700 XT, 2560x1440, New Atlantis exterior; G:\STFI\Starlight Logs(1).zip):
+  no crash or device removal. Ultra 10 fps: reflections 32 ms, sun 12.5, glass 4.7, scene build 18.2. Ray tracing OFF
+  is 19.9 fps because the scene is still built (18.2 ms; see PERFORMANCE CANDIDATES). Ultra has 209k instances, Low
+  116k (7 ms). VRAM 10.0 of 10.25 GB. Low + Reflections and RT Lamps off: 33-38 fps (tester's figure). The quality rows
+  keep Reflections on, and Bounce/Lamps/AO read 0 because safe start leaves them off, so "everything on" is not. Reflection
+  Amount 1-3 cost the same. Ideas, not built: skip the scene build while all effects are off; safe start also lowers
+  Reflections on non-NVIDIA. AMD NR / OptiScaler left in the game folder ran alongside (tester): not a working pair.
+- WHY RT LAMPS IS SLOW ON AMD (2026-12-25, no code change). 7700 XT, Medium, native up to 3840x1620: 402 ms, ~65 ns a pixel;
+  reflections 25 ms, ~4-7 ns. Likely mostly ray count: up to about 9 lamp shadow rays a pixel (2 full slots + 1 sampled lamp,
+  a second soft ray for a dominant lamp, a second 'grate' ray per lit lamp, a plant ray) against 1 reflection ray, at full
+  resolution with no upscaler. RGA 2.15.1, gfx1101: lamp shader 256/256 VGPRs, ~1 KB scratch, 42 BVH intersect sites (reflections
+  216 VGPRs, 0 scratch). RULED OUT: reading the lamp list from the game's upload memory (the pass reads our GPU copy).
+  NOT PROVEN: needs timings on AMD with rays removed one at a time (P74).
+- AMD PC FREEZE ON BENCHMARK (2026-12-22, 0.53.7, RX 7700 XT): twice, GPU hung (0x887a0006) 0.2 / 0.5 s after
+  Alt+F11 switched to Ultra with Bounce Lighting and RT Lamps on. Run 1 DRED: stopped in dlShadePso #12 (RT lamp shading),
+  also a page fault at an address with no allocation, so timeout vs bad access is open. Run 2 Starlight.log not sent. The
+  benchmark forces effects on over the safe start and the slow-frame guard is off while it runs. Also: he sat at 4.1 fps for
+  7 min, just over the guard 4 fps limit (lamps 145-165 ms). 0.53.7 bounce 143-145 ms and lamps 145-165 ms were at LOW, 3840x1620 (the 310+ of 0.53.4 was Medium, so no proven speed gain). 0.62.11: benchmark
+  skips both, guard at 10 fps, safe start on. Lamp speed and the page fault are still open; needs an AMD run.
+- MENU HANGS STILL ON 0.64.2 (Nexus private report 2026-12-26, RTX 5070 Ti 621.47, i7-14700KF, Ray Reconstruction not installed): 0x887a0006 three times
+  with a full-screen menu in use (0.53.4 after ~3 min; 0.64.2 after ~14 min deleting saves in the data menu, and after ~90 s on a fast travel from the
+  mission menu with all effects off by F8). Reporter: each log's last pass is 'SFRT Blas tlas #6', DRED page fault VA 0; logs not yet received.
+  Read in the code: 0.64.2 already records no RT work while the data or mission menu is open, so the menu pause does not cover this. F8 turns the
+  effects off but the scene build (mesh builds and TLAS, where 'tlas #6' is) keeps running. Cause unknown.
+  0.83.2 (owner run 2026-12-26: works): F8 / RT Off stops the scene build too. Still to try: a door or fast travel while off.
+- RED LIGHT LEAKS FROM AN AIRLOCK (owner, 2026-12-17, 0.46.9, Research Camp exterior, player 29.3 67.6 8.9; parked by the owner for now): RT on, the interior's red spot lamp lights the ground, rocks and pipes outside. Probe 21:13:28: lamp colour (4074,0,0) 4.18 m away adds 2.86 red; its shadow ray ends at 2.93 m (the 0.5.42 'last 30%' skip), 'reaches the lamp'. Inferred, not proven: the wall or floor is in the skipped 1.25 m. Owner: worse with RT lamps off (not explained). Proposed: a test key for full-length lamp shadow rays plus a probe line naming solid blockers in the skipped stretch; not built yet.
+- JAGGED LINES THROUGH GLASS with Ray Reconstruction (stepped where the warp bends them): owner will come back to it.
+
+=== NEEDS CONFIRMING IN GAME (fixed, not yet checked) ===
+
+- 0.6.64: huge flickering dark shapes on The Viewport cafe floor (flag banners must still shadow fully).
+
+- 0.6.63: Reflection Amount Less / Default / Maximum, default 20% stronger than before.
+
+
+0. PARKED: exploding shadow when shooting a robot (still there in 0.5.285). Known: first person only, while
+   shooting; human enemies too, not just robots (owner, 0.5.285, 22:43); Alt+Numpad 2 (RT flashlight off) stops it,
+   as do Numpad 2 and Alt+Numpad 6. In the human fight the copies' shapes were fine (shadow hits 97%+ on the body). Ruled out by logs or tests:
+   a robot or muzzle-flash light (0.5.277/278), robot copy pieces thrown or jumping (caught since 0.5.282), your own
+   arms' tag (0.5.283), your gun within 1.2 m of the flashlight (0.5.285). Left to try: what the flashlight's
+   shadow rays actually hit while it explodes (log the flashlight's blockers of every hit group, not only
+   characters), or no character shadows from the flashlight at all. The firefight frame rate was fixed in 0.5.273.
+0c. With Alt+Numpad 2 (RT flashlight off) the flashlight blinks in and out (owner, 0.5.284). Debug key only.
+0b. The first-person player tag (TLAS log "first-person player parts") read 0 at times in first person (0.5.282 log);
+   it held in the 0.5.283 run. Watch it.
+1. Water with the 0.5.260-0.5.265 cubemap changes: the water's cubemap protection now expires after 100 ms
+   and the glass swap no longer pauses near water. Check visible water: no black water, no flicker.
+2. Detail-level flips no longer reach shadows (0.5.244): watch for a shadow that keeps its old shape
+   for up to half a second after walking past.
+3. Contact shadows for the sun (0.5.243): watch for new speckles on floors and walls, at seams, rugs, decals.
+4. First-person flashlight from the shoulder (0.5.249): offset may look odd; could move left or onto the helmet.
+5. Flashlight softness and brightness (0.5.248/0.5.257): soft edge, about 30% of the game's stored brightness.
+6. Character copies: lowest-point log (0.5.245) still running; no floating copies seen so far.
+7. Older untested items from the plan: plant and dimpled-panel reflections (0.5.152), atrium tree glow
+   (0.5.154), Neon family 12 screen glow.
+
+
+=== STABILITY ===
+
+- (RE-RUN 2026-12-16 00:11, 0.44.8: the same benchmark at the same spot finished all 17 steps, Quality Medium 41 fps, no hang: the crash did not repeat; watch.)
+- (0.45.2: the soak thumbnail pass and the light copy now skip while a save loads or settles; the "scene ready" log line counts the skips. Check whether the load-screen hangs stop.)
+- (2026-12-16 01:45, 0.45.6, hang no. 4 today, after the 0.45.2 load-time skips, so those skips are not the fix. Pattern: both hangs inspected (01:15, 01:45) came 0.4-3 s after the log said
+  'slDLSSGSetOptions: Frame Generation ON' at the END of a load, and the DRED lists left unfinished were only 'nv.sl.dlss_g ... pacer command list' (op 0 of 186: the GPU never
+  got that far). Sessions that survived show the same ON. FG was ON although StarfieldPrefs.ini says uiFrameGenerationTech=0 (so something else turns it on: check the NVIDIA app / in-game menu).
+  Test: Frame Generation really OFF (log must show only 'Frame Generation OFF'), reload the Astral Lounge ~5 times.)
+- (2026-12-16 22:27, 0.46.4, hang no. 5: the game had just started and the owner loaded a save into an interior; 'scene ready' at 22:27:29, a second reset 3 s later, then
+  DEVICE REMOVED 0x887a0006 at 22:27:33, last pass 'lightCopyPso #9'. The log has NO Frame Generation lines, so Frame Generation was OFF: the Frame Generation theory
+  above is not the whole story. Changes in 0.46.x touch only the benchmark, pictures and text; the ten benchmark runs before it did not hang.)
+- (2026-12-16 21:51-22:29, 0.46.2-0.46.4, hangs no. 5-8 in an hour, every restart after the benchmarks: last plugin pass 'rrPso #10' (21:51), 'Blas tlas #6' (22:03), 'lightCopyPso #9' (22:27),
+  'rrPso #10' (22:28). All page faults at VA 0x0, none at a freed or live allocation. The last pass changes every time, so it is not one of our passes. Both 22:2x hangs came
+  right after a loading screen ended (the '[reset] ... after a loading screen' lines, 0.1 s and 1 s later); the benchmark sessions (one load each) did not hang. Frame Generation OFF in the 22:27
+  log. The windows event 'nvlddmkm 153' has appeared daily since 12-10. NEXT: owner loads the same save 5 times with Starlight disabled in MO2; if it also hangs, it is the game/driver (RTX 5080, driver 32.0.16.2147).)
+- GPU HANGS WHILE LOADING A SAVE (2026-12-16 00:23, 01:04, 01:15; 0.44.9, 0.44.16, 0.45.1): 'GPU DEVICE REMOVED 0x887a0006 (hung)', page fault VA 0, last pass
+  'SFRT Reflections lightCopyPso' or 'soakThumb', game in LoadingMenu, no frames for 2+ s, then the driver reset (Windows nvlddmkm 153). Not new: the
+  same event ID shows 2-10 times a day on 10-14 Dec (never tied to the reflection levels or the floor changes: the 01:15 one was ~11 s after the level was
+  applied but inside the load screen). Windows default GPU timeout (TdrDelay unset = 2 s). Next: look at what the plugin submits on the GPU during a load
+  (soak thumb, light copy) and skip it while 'scene loading or settling'.
+- WHOLE PC CRASHED DURING THE BENCHMARK (2026-12-15 22:41, 0.44.8, Astral Lounge (-36 150 121), 2560x1440, FG off): steps 1-13 finished (everything
+  on 33.5 fps ... Quality Low 49.1 fps). At 22:41:29.73 the benchmark switched Low -> Medium (character slots 16 -> 32, radius 10 -> 20 m; this
+  scene has 154 character candidates and ~460 character-slot events per frame); "the GPU hasn't finished frame 14189 yet", a 66 ms hitch,
+  no game frames for 2.1 s (22:41:32), then GPU DEVICE REMOVED 0x887a0007 (reset) at 22:41:36.9, DRED page fault at VA 0, last pass 'SFRT Reflections
+  soakThumb #1'. Windows logged Kernel-Power 41 (rebooted without a clean shutdown), no BugCheck: the PC froze / reset. The same step passed
+  yesterday (0.43.3, Run 1 Astral Lounge). New since then: reflections trace 1 ray per pixel on Low / Medium / High (0.44.4), TLAS 393216 first
+  allocation (0.44.5), soak monitor on without pictures (0.44.6). Not diagnosed. Next: re-run Astral Lounge; if it repeats at the Medium step, try
+  the same run with the soak monitor off (bSoakMonitor=0), then with iReflectionTraceScale/kScale 2 on Medium.
+
+- GPU HANG TWICE ON 0.37.8 (2026-12-12; soaks 21.18.47 and 21.19.47): 0x887a0006, last pass "SFRT Blas tlas #6" (TLAS compaction, source unchanged that day) both times: at about frame 60 while loading, and at frame 2953, about 10 s after coming back from alt-tab. 0.37.9 takes the 0.37.8 roof-check change out (may not be the cause). Watch.
+8. (Again 2026-12-09 on 0.6.102, 0.6.104, 0.6.105: in the reflection trace. 0.6.106: one session with load and alt-tab fine; watch.) GPU hang during a save load (21:01 on 2026-12-01, version 0.5.227). One-off so far, cause unknown;
+   the same save loaded cleanly right after.
+9. GPU hangs in the grate room (0.5.230/0.5.231, one froze the whole PC). Likely fixed in 0.5.232
+   (grate check capped); no repeat seen since, but not proven.
+10. Reflection debug views (Numpad 0 cycle) hang the GPU. Hidden behind [Debug] bReflectionDebugViews=0;
+    the hang itself is not fixed.
+
+
+=== VISUAL BUGS ===
+- DOUBLED REFLECTION IN WATER? (Nexus user mirt81, 0.53.4, New Atlantis fountain by the spaceport exit; not checked in game):
+  "Glass Reflections also affects water, rendered twice". Code: RT water runs inside the glass pass, so Glass off = the
+  game's own water; a water pixel gets no glass reflection on top. Possible: the game's own water reflection showing under
+  ours (only probes are blanked, colour dimmed 0.6). Test: Glass on, Water (Numpad 6) off / on at that fountain.
+
+- 0.43.14: boxy flicker on water = the glint cap read neighbouring pixels while other threads wrote them (race); now no neighbour reads. OPEN: parts of the held gun show as dark shapes in the water (the water sun ray / reflection hits the weapon); not looked into.
+- 0.43.13 (FIX IN TEST, owner tests Numpad 3/0/4): the circle is the water glint cap (RtReflectDebug.hlsl "0.37.28"), not the sun pass; fade instead of a hard 45-degree cut, second-darkest neighbour.
+- UNDERWATER SUN SHADOW FLICKERS IN SQUARES (0.43.12 FIX IN TEST: under water the sun is lit; 0.43.11 close stand-ins did not stop it; owner wants RT shadows only; owner, 2026-12-15 20:33, Abbas Seaweed Farm, position 818.9 -798.7 -13.9, 0.43.10):
+  looking down through water at a big dark slab: the sun shadow on it is wrong and flickers in blocky squares. Video
+  "Screen Recording 2026-12-15 203313.mp4"; probes 20:32:51 and 20:32:52. They show: the surface at the crosshair (5.9 m) is NOT in the
+  TLAS ("primary ray missed"), a water tile (instance 42669, family 6) is 4.7-4.9 m away, so it is seabed seen through water; 79-94 of
+  the 144 grid samples are sun-blocked, 20-23 primary misses, 25 primary/depth mismatches, 41-64 distinct blockers (mesh 11025 /
+  instance 68625 and 67480, material 291, 802 tris ~4 m, front faces 0.0-0.1 m from the surface; 26099/26101 mesh 10800/12914, 8 m).
+  The phantom detector (mask 0x10) catches none of them. Ideas: where the drawn surface is missing from the TLAS (or under water),
+  Owner video "Screen Recording 2026-12-15 204211.mp4" (0.43.11): the dark shadow only shows while moving and edges in a CIRCLE around
+  the player (inside lit, outside dark with blocky squares): the seabed is in the ray scene only within a radius, so beyond it the
+  surface is "missing" and stand-in blockers shadow it. 0.43.12 lights such water-covered pixels; if the circle is still there,
+  look at why the surface leaves the scene (VRAM range, size cull, BLAS build order).
+  keep the game's sun shadow instead of tracing; or mask the stacked copies of mesh 11025. Not looked into further.
+
+- WATER SHADOWS SLIDE WITH THE CROSSHAIR (owner, 2026-12-15 21:00-21:35, Abbas Seaweed Farm, parked by the owner; 0.43.20 does not fix it):
+  every shadow on the water (plants, poles, the barge, the big dark area to one side with a lit patch inside it) seems to move with the
+  crosshair, not with the world. Numpad 0 (RT reflections) and Numpad 4 (thin glass) remove ALL the water shadows; Numpad 3 (sun
+  shadows) does not. Videos "Screen Recording 2026-12-15 210228.mp4" and "211830.mp4"; probes 21:11 and 21:18: the seabed under the
+  water is not in the TLAS (primary ray missed or 0.41 m hit on the held gun), a water tile (instance 41607 / 41923 / 52988, family 6) is
+  4-5 m away, the sun ray is blocked by submerged objects (5.4 m across, 2 m above the seabed) or giant back faces.
+  Done: 0.43.13 circle gone (the glint fade), 0.43.14 boxes gone, 0.43.15 / 0.43.17 / 0.43.18 the held gun no longer in the water's sun and
+  reflection rays or the sun pass (owner: "gun shadow thing is gone"). Tried and wrong: 0.43.19 (cap on all water: worse), 0.43.20 (cap only
+  takes out a glint: still moves). Ideas: (1) test with the glint cap off (a one-line `false &&` in the water block, RtReflectDebug.hlsl "0.43.21");
+  (2) find why Numpad 0 / 4 remove all the water shadows: the water pass writes the whole water pixel, so the shadows may be a screen-space
+  copy of the previous frame (the reflection ray's screen lookup, ringLookup 5: on-screen hits take the old frame's colour, off-screen ones
+  are re-shaded, as the 0.6.35 copper wall); (3) take a clip while pressing Numpad 0 once.
+
+- ASTRAL LOUNGE DANCE SPOTLIGHTS (owner, 2026-12-15, parked): the small moving coloured spots on the dance floor show with RT
+  off (and with Numpad 2, the game's lamps) but mostly not with RT lamps on; RT on shows one soft blue wash instead. Videos:
+  "Screen Recording 2026-12-15 202302.mp4" (RT off 0-11 s, on from 12 s). Not caused by lamp history or the denoiser: Ctrl+Alt+Numpad 2,
+  Ctrl+Numpad 2 and Ray Reconstruction off brought nothing back. The spots ARE in the lamp list (pink 962/431/975 colour, lum 584,
+  cone start cos 0.867, game-shadowed, flags 0x6811xxxx, no gobo bit); every probe caught them at the cone edge (cos 0.83-0.92, light
+  about 0). Missing: a probe with a pink spot near the axis (hold Numpad . 10 s at the half-circle floor, dark floor albedo 0.05, 2.6-2.9 m).
+  Ideas: compare our cone/brightness with the game's; widen spot cones (ini key) as a test; two probes showed shadow rays blocked
+  by big objects (instance 10194 material 85, 10171 material 27).
+
+11. Shadow pops from objects switching detail level (family 7 materials 105/108/127/158 and others
+    switch meshes constantly). Partly covered by 0.5.244.
+12. Pop bursts while walking outdoors among plants (Va'ruun'kai: 100-250 per second); mostly not tied
+    to a scene change.
+13. Glass-tagged objects still switch between glass and solid about 77 times a run (new copies and mixed
+    materials).
+14. Sun shadows on a wall panel shift with the camera (seen 0.5.154; waiting on a clip).
+15. Distant building shadows in Jemison are wrong (beta blocker 9).
+16. Random shadows on the floor in MAST (beta blocker 10).
+18. Photo mode blurry and laggy (beta blocker 12).
+19. Video screens (family 7 flipbooks) don't light their surroundings or show in reflections properly
+    (beta blocker 5, parked). 0.6.11: screens and glowing signs now light their surroundings through the RT lamp
+    pass (bScreenLights, Ctrl+Alt+Numpad 7). To check: Neon at night, cockpits, monitors; speckle or flicker near
+    screens, things lit far too bright, PERF RT lamps. Animated flipbook screens may still not count.
+    0.6.11 in game: no visible difference (list held a random 256 of up to 688; a cap removed most of the light).
+    0.6.12: best 64 near the camera, cap fixed. Recheck with Ctrl+Alt+Numpad 7.
+    0.6.102 (screens learn from the camera view): GPU hang on save load; switched off in 0.6.103 (the save then loaded).
+    0.6.104: back as an opt-in test (Ctrl+Numpad +, waits 10 s after any load).
+    0.6.105: on by default (the 0.6.104 hang happened with it off). IN TEST.
+    0.6.106: moved into its own passes (0.6.105 hung in the reflection trace). IN TEST.
+    0.6.107: no change in game (the cause was wrong). Neon advert floor reflection still static.
+    0.6.108: black-metal advert panels show in reflections: CONFIRMED by the owner. Floor pink = a game lamp, static.
+    Neon soak 22:31 (also 22:20): small lamp-light pops (94) and 1-frame flickers (59), mostly single tiles, camera still.
+    GI 18.5 ms and RT lamps 6.9 ms at that spot (Insane).
+    Neon soak 22:24: 242 GI pops, 181 reflection pops, 53 reflection flickers; not yet looked into.
+20. Thin-glass flicker under smoke on the Neon walkway (parked; Numpad 4 removes it).
+21. Reflections of off-screen objects: our lamp lighting at reflection hits ignores light channels
+    (dialogue face lights can light walls) and metalness; a brightness cap hides the rest.
+22. Light watcher reports thousands of reflection/GI/lamp jumps per run; many are the game's own
+    blinking lights. Not sorted yet.
+
+
+=== FEATURES / PARKED ===
+
+23. RT water reflections (prototype, on, parked): barely noticeable; far water seems to reflect, near
+    water not. To do: probe near water, use the game's own wave normals (Water pass texture found),
+    glass in front of water, water when thin glass is off. Working water reflections = a B bump.
+    0.6.80: New Atlantis water (owner: "no difference with RT on or off", "a different water"): not a family 12
+    material 38 tile, so the RT water pass never runs there; the probes hit a 32 m type 0 material 76 mesh at the
+    surface. The probe now lists everything on the camera ray; next: give that water mask 0x40.
+    0.6.81: the water surface is a family 6 material 5 plane (hidden as a stand-in since 0.6.41). CONFIRMED: the
+    pools reflect. Owner: very blurry, lily pads under the reflection. IN TEST (0.6.82): own water blur (1.5 px),
+    roughness 0.03, ripples 0.05; the water ray reaches only 3 cm + 0.1% past the visible surface.
+    0.6.82: a little too sharp; pads still reflected. IN TEST (0.6.83): blur 2.0, roughness 0.04; a solid ray over
+    the last 0.5 m above the water keeps floating objects out of the water. CONFIRMED (lily pads clean).
+    0.6.84: blur 2.5, roughness 0.05 (owner: 25% softer). Left: game wave normals, glass over water, lakes check.
+    Owner 2026-12-10: wants the game's water reflections removed, RT only. Option: stop keeping the probe cubemaps in
+    the water passes (g_keepProbesPass and the water-table protection), as a test switch first. Risk: water the RT pass
+    doesn't find (mask 0x40: family 12 material 38, family 6 materials 5 / 7) turns flat dark. fRTWaterReplace (0.6)
+    only dims the game's water, cubemap included.
+    0.30.0: done for the baked probes (default; Ctrl+Numpad 8 compares); the sky cube is kept. Waiting: owner at water.
+    0.31.0: Water Reflections setting. Waiting: does Off / On work in the menu, and the fps difference at a pool.
+24. Flashlight settings (fade, brightness, shoulder offset) are fixed in the shader; could become ini
+    settings or our own flashlight mod.
+25. North star (after the beta): every light shadowed (ReSTIR), emissive surfaces as lights, multi-bounce
+    GI cache, sky light, one combined path tracer, better characters, lit fog and smoke.
+26. Per-effect settings in Gameplay Options: On/Off for each effect done in 0.6.42 (owner: on and off only, no
+    per-effect quality). Needs an in-game check.
+
+
+CHARACTER COPIES LEFT OUT UNTIL THE NEXT LOAD (2026-12-26, 0.80.1, Astral Lounge, nobody fighting): the copy guard
+caught 22 copies 4+ times (13 within 30 s of the load), so those parts stay out of ray tracing (no shadow or
+reflection from them) until a load; 718 copy-frames dropped as exploded. The 2026-12-25 run there banned none.
+Cause (0.80.2): catches were counted per frame and arrive 5 frames late, so one bad moment passed the limit of 4.
+Now counted per episode. Run 2026-12-26 00:16 (Lounge, one load): the guard caught nothing at all, so the fix is
+not tested yet. The 22 bans came after a second load in one session; try that.
+Run 00:18 (one load again): one catch, instance 13058 mesh 3892, 21 m, "away from where it sits", box 1.6 x 0.3 x
+1.0 m (an ordinary size, so maybe a false alarm), episode 1, none removed for good. Watch the [guard] lines in play. Still unknown: why they are caught at all (13 right after the load); the [guard]
+log lines will say which test. Watch a robot fight too: broken parts now get up to 4 episodes.
+
+=== PLANNED FEATURES (found in research; details in docs/PLAN.md "Planned features from research") ===
+P78. DROPPED 2026-12-26 (owner). Ray Reconstruction masks to cut ghosting: the bias-current-colour mask had no visible
+  effect even on every pixel (0.86.0); a responsivity-mask test was built (0.87.0) and removed unrun (0.87.1).
+P79. Ray Reconstruction subsurface scattering guide (R16F; Cyberpunk passes one): may keep skin from looking smoothed.
+  Needs a way to tell skin pixels in the game's G-buffer. Not started.
+P80. Take RR's specular hit distance from the reflection rays we already trace, instead of a second mirror ray in the
+  guides pass (about 0.5 ms for that whole pass). Not started.
+P81. A strength slider per effect in the menu (Rabbit's Native Raytracing site and videos, 2026-12-26). We have On/Off
+  per effect (owner's choice, 0.6.42). Not started; owner to decide.
+P77. Lamps at bounce and reflection hits from ready-made picks per grid cell (NVIDIA ReGIR, seen in the Cyberpunk
+  path tracer 2026-12-25), so a hit costs the same however many lamps are near. Ours walks the cell's lamp list
+  (P75) up to a budget. Measure what hit lamps cost first. Not started.
+    Cyberpunk list closed 2026-12-26 (owner); kept here as a possible feature, nothing planned.
+P8 measured (2026-12-26, Abbas Seaweed Farm, Ultra): alpha test off saves about 0.8 ms of 15 ms RT (9923 -> 285
+  alpha-tested instances). That is the most micromaps could save here; they would recover only part of it.
+P8 in the Astral Lounge (2026-12-26): alpha test off saves nothing (19.89/19.78 -> 19.82 ms; 420 alpha-tested
+  instances).
+P76. RESULT (RTX 5080, 0.82.0, 2026-12-26 16:56 lounge / 16:59 New Atlantis): bounce pass 4.48 -> 2.44 ms indoors,
+  3.65 -> 2.48 ms outdoors with hits unlit; RT total -2.0 / -1.0 ms; fps 33.2 -> 35.5 and 33.5 -> 34.6. That is the ceiling;
+  a real cache pass gets less and may blur bounce light. Lamp shadow rays at hits cost only 0.2 ms (indoors; the outdoor
+  row was spoiled by a stall). 2 / 3 bounces: +3.1 / +5.7 ms indoors, +1.9 / +3.5 outdoors. Own sparse pass to fill the bounce cache (Cyberpunk capture 2026-12-25): about 1 pixel in 25 traces a full path into
+  the cache, then the main passes read it (looks like NVIDIA SHaRC). Ours learns inside GiTrace. Not started.
+  Same capture, for older items: P8 micromaps run there through NVAPI without a newer D3D12 (unchecked with our inline
+  rays); P72: it refits ~150 moving meshes a frame and rebuilds ~40; P71: its 36k-instance TLAS keeps PREFER_FAST_TRACE.
+
+Research of 2026-12-19 in docs/Starlight-0.49.5-Ray-Tracing-Research.md. No runtime changes.
+P65. Terrain in the RT scene (GPU HANG on 0.66.0 after 5 min on Mars; 0.66.1: one 5 min run clean; first-minute pops 1467 / flickers 253 are high, compare with the terrain off. IN TEST 0.65.0, Ctrl+Numpad 9 compares since 0.66.0; first run 2026-12-24 "looks fine", mesh matches depth, about 63 fps either way; many soak shadow pops in that run, not yet attributed: compare a still view with it on and off; sun shadows only; needs a look on a planet: dark patches, holes dug into the ground, frame cost). Not done: reflections, bounce light, lamps still see only the coarse 16 / 32 m tiles.
+P71. Cheaper TLAS rebuild (AMD research 2026-12-25): the per-frame TLAS uses PREFER_FAST_TRACE; PREFER_FAST_BUILD switch BUILT 0.71.0 (RTX 5080: -0.06 ms, no fps; try AMD),
+  weigh build time saved against slower rays (timers 0.69.0). No AMD page read recommends either flag.
+P72. Refit character shadow copies: DONE, on by default (every 8) since 0.83.3. See RECENTLY CLOSED.
+P73. AMD shader tuning (GPUOpen performance guide): only one live RayQuery (ours stays live across ShadeHit), try 8x4 thread groups,
+  TLAS build on the async compute queue (large). Careful: small edits to TraceGlossy have hung the GPU before.
+P74. (0.74.0: steps run on the RTX 5080, 2026-12-25 21:40: lamps at Low 0.96 ms, 0.89 no second ray, 0.88 no grate ray,
+P75. Lamp grid for ray hits: sort the lamps into a world grid once a frame, so a reflection or bounce hit reads only
+  the lamps near it instead of walking the whole list (LocalLights). Same picture. Measured 0.75.0 (RTX 5080, 22:13): reflections 2.70 ms, 2.69 without lamp shadows, 2.09 without lamp light,
+  so shadows ~0.01 and the lamps themselves ~0.6 (upper bound: a grid keeps the maths for nearby lamps). Bounce 2.60 -> 1.88.
+  BUILT 0.76.0 (bLampGrid=1). RUN 2026-12-25 22:30 (RTX 5080, Astral Lounge, 73 lamps, 6.7 per cell): NO GAIN.
+  Reflections 3.37-3.39 ms with it, 3.24 without; bounce 4.45-4.57 with, 4.18 without. The walk was already cheap;
+  the cost is the maths for the lamps in reach. OFF by default since 0.76.1.
+  Same run: "character copy problems 8" in the session summary (was 1 outdoors); 35 "frame(s) without RT lighting"
+  totals and 20 "no BLAS/TLAS work" lines during the benchmark (not looked into).
+  Copy problems looked into (soak 22.27.36): 5 collapsed + 1 exploded logged, all 20-22 m away, one line each. 4 had a
+  bind-pose size of 0.0 m (the source mesh data itself was a point); the exploded one was left out by the guard. Effect:
+  that character missing from shadows and reflections briefly. Cause of the empty source not found. 0.46.0 had 135 here.
+  0.76.2: keeps the last pose when the source reads empty. RUN 22:45 (Astral Lounge): 0 copy problems, but no
+  "empty source" line either, so it did not happen this time and the fix is untested. Watch for both.
+  LAMP PASS SPLIT (0.78.0, 23:35, Astral Lounge, lamps ms): all 5.81, no shadow rays 2.62, no screen light 4.17,
+  neither 1.85. Shadow rays are the biggest part (next saving). Same run: 104 character copy problems (one line:
+  instance 13050, mesh 2279, collapsed to 0.28 m after taking a slot); LOOK INTO.
+  LAMP BEAM CULL (0.77.0): RUN 23:02 (RTX 5080, Astral Lounge): lamps 5.81-5.90 ms against 6.43 with it off (about
+  0.55 ms), 60-69% of in-reach lamps left out, pictures look the same (crowd moves). Stays on.
+  Same run: 2 collapsed characters at 8 m in one frame, NOT the empty-source case (bind pose 0.3 and 1.6 m); no
+  "empty source" line, so the 0.76.2 fix is still untested.
+  Same run: lamp grid on again no gain (reflections 3.48 vs 3.40, bounce 5.07 vs 4.88).
+0.80 no sampled lamp, 0.74 no rays. All 26 AMD-list steps work. Waiting for an AMD run.) Cheaper lamp shadows for AMD: benchmark lamp-only steps with one soft ray, no grate ray, one full slot; then fold the grate
+  test into the first ray, or trace lamp shadows at half resolution. Picture check: grate and fence shadows, soft edges.
+P66. Reflection fallbacks off the game's probes (step 1, source view, 0.67.0 Alt+Numpad 0, not run; medium): learned sky for misses, bounce cache for off-screen hits.
+P67. RT shadows for lamps on glass, smoke, particles (plan only; medium to large).
+P68. RT sun on glass and water, replacing the game's indoor sun maps (plan only; large, risky).
+P69. Bounce light without the game's ambient (plan only; small to medium; builds on P21).
+P70. Eyes, self-lit screens, after-load lighting stay the game's (proposed: leave).
+P64. Your own character in first-person reflections (owner, 2026-12-22): in first person the game animates only the headless first-person rig; the third-person body stands in a T-pose. Options: reflect the rig (no head), or pose the third-person body from the rig's bones (needs bone matching). 0.62.9: test key Ctrl+Alt+Numpad 4 shows either body; waiting for the owner's look. Result (mirror): rig = arms and hands only; third-person body = T-pose, head missing or warped. Idea: keep the third-person body's last posed vertices while in first person. Built in 0.62.10 (mode 3); needs a look.
+P62. Skin in RT lamps (2026-12-21; highlights and F0 IN TEST 0.54.0, the rest not done): copy the game's type 3 path (two highlights, F0 0.028, colour deepening, red light through at shadow edges). P63 is the eye path. Details: RT_FINDINGS "Skin and eyes in the game's lamp shader".
+  0.54.0 first run (2026-12-21 21:24): a face probe read type 3, skin path used, albedo alpha 121 (two highlights 0.545 and 0.701 at rough 0.584). Picture not yet compared with skin shading off.
+P63. Eyes in RT lamps (2026-12-21): the game's type 4 path uses a second normal from the 4th G-buffer (iris) and a limbal darkening term; not read in full.
+P61. Bounce light on characters (Nexus player, 2026-12-21; IN TEST 0.55.0 with 8 fixed rays instead: looks alright, slight ghosting on face and suit, which the owner traced to the reflections pass): take it from the world bounce cache, which is stable where per-pixel rays were noisy on faces. Not tried.
+P60. Ray-traced ambient occlusion (owner question, 2026-12-20). Starlight has no AO pass of its own: the game's screen-space AO stays in its G-buffer, bounce light is occluded by real geometry, and leaves keep baked AO (vegAo). An RTAO pass would trace a few short rays per pixel (0.5 to 2 m) over the hemisphere, denoise it with the reflection/GI history or Ray Reconstruction guides, and either replace or multiply the game's AO term (t2.x of the G-buffer, see docs/RT_FINDINGS.md). Needs an on/off switch, a strength setting and a benchmark step; check the cost first, since bounce lighting already gives much of the same look. Research 2026-12-21: the game's Composite shader multiplies indirect diffuse (ours included) by min(baked AO, sampled occlusion x k + 0.1), most likely its GTAO; direct lamp, sun and specular light get none of the sampled part. 0.56.0: switches for the first four made no visible difference. 0.57.0: the AO pass is built (in test). Before an AO pass, A/B what fills dark areas in our lighting: ReSTIR GI visibility ray starting 0.1 m + 2% of distance out, the wide GI resolve blur, unoccluded ambient (fGIBounce) at GI hits, one shadowed lamp at GI hits (g_llShadowCap=1), unshadowed lamps past the strongest 4. Then, if still flat, short-range contact AO only (about 0.5 m).
+P59. Trace RR evaluations, viewport generations, tags and command-list submission before release. Defer frees only if an outstanding evaluation is confirmed. Deferred until the menu hang is revisited.
+P58. Isolate lamp capture with a dev-only bypass before any GPU work or descriptor edit. Pair markers around the dispatch and barrier. Trace self-sourced views and slot reuse. Deferred until the menu hang is revisited.
+
+Research of 2026-12-18 in docs/Starlight-0.48.9-Ray-Tracing-Research.md. All scratch results are offline only.
+P57. Measure pipeline library reuse for repeated launches on the same adapter and driver. Keep ordinary pipeline creation as fallback. Defer pending startup data.
+P56. Track surface correspondence across detail swaps and test a second sparse history layer behind moving occluders (P6 and P35). Longer-term research.
+P55. Guide new bounce directions using successful paths and fresh cosine samples with correct mixture weights. Research for P30. Longer-term research.
+P54. (0.50.0: built, fixed rates when still; no variance test.) Adapt the rough reflection update rate to reprojection, variance and hit stability. Preserve mirrors and force refresh on disocclusion (P11). Proposed.
+P53. (Not built: needs previous lamp state.) Compare the same light across frames to detect a local lighting change. Shorten affected history and test responsive cache entries (P28). Proposed.
+P52. (0.50.0: built.) Select GI neighbors by geometry compatibility from a larger pool at a fixed reuse budget. Check temporal correlation and thin edges. Proposed.
+P51. (0.49.13: built, 4-candidate version; a full per-mesh area table would also fix close range.) Sample glowing mesh triangles by area with the matching probability correction. Test solid-angle sampling for verified rectangular signs. Tested a synthetic panel.
+P50. (0.50.0: wider reuse tried; removed in 0.50.1, cost with no visible gain.) Guide lamp selection with tile history and fresh samples. Keep blocked-light correction separate from visible-light sampling (P42). Proposed.
+P49. (0.50.0: built.) Match lamp identity across frames. Reject ambiguous matches and handle reordered lights or changed power without reusing stale corrections. Proposed.
+P48. (0.49.11: done, about 4.5 ms saved on lamps at Ultra.) Use a smaller lamp shader for effective limits of four or two exact lights. Retain the full eight-slot fallback and the sampled shadow slot. Compiled smaller scratch variants.
+P47. Leaner lamp culling. (0.49.9: unused scores removed; the other tests are open.) Remove unused scores while both list limits are 512. Test direct tile writes, wave depth reductions and conservative depth masks separately. Compiled three scratch alternatives.
+
+P46. Stage only active sign lights per group. Test conservative tile lists if selection still dominates (2026-12-18). DONE 0.49.0 (first part: only live lights staged; tile lists not tried).
+P45. Resume RT when the new scene and GPU work are ready. Log the proposed decision first and keep a timed fallback (2026-12-18). LOG-ONLY STEP DONE 0.49.0.
+P44. Add raw benchmark frames, p50/p95/p99, valid sample counts, capture and guide timings and a plugin-disabled baseline (ChatGPT audit 2026-12-18). PARTLY DONE 0.49.0 (percentiles and frame count).
+P43. A repeatable picture test: fixed saves, benchmark shots, compared with the last version (audit 2026-12-18). TOOL DONE 0.49.0: tools/compare_pictures.py.
+P42. Fixed lamp ray budget: sample all lamps with reservoirs (ReSTIR DI), a step toward P30b (audit 2026-12-18).
+    Cyberpunk capture 2026-12-25: its path tracer does this (RTXDI, one reservoir a pixel). FIRST STEP DONE 0.84.1: High
+    and Ultra trace 2 exact rays, not 3 / 4 (0.5 ms indoors, 0.3 outdoors at Ultra, RTX 5080; owner: no difference).
+    The full reservoir sampling is not started.
+P41. Sun pass: trace toward the sun first, work out what is at the pixel only on a hit (audit 2026-12-18).
+P40. One per-pixel object buffer per frame, shared by sun, reflections, GI and lamps instead of each casting camera rays (audit 2026-12-18).
+P39. Easier install (Nexus comment, 2026-12-18): an optional script or installer that fetches the Streamline files from NVIDIA's release and puts them in place, with a backup. Check Nexus rules on scripts and NVIDIA's redistribution terms first.
+Every idea found while researching goes here, so none is lost. P numbers stay fixed; done ones move to
+RECENTLY CLOSED with the version.
+
+P1. Screens and glowing signs as lights: WORKS (0.6.12, owner: visible in a few places, looks good). Later:
+    tweak brightness, video (flipbook) screens, and their light in reflections.
+P2. ReSTIR GI (IN TEST, 0.6.13-0.6.14; bGIRestir, Ctrl+Numpad 1): bounce light reuses its best samples from
+    last frame and neighbours. 0.6.13: runs cleanly but no visible difference (the 48-frame history hid it).
+    0.6.14: history 16 frames while on, so GI reacts ~3x faster. 0.6.15: bright small sources bounce more
+    (cap 16x instead of 4x, fGIRestirMaxBright). Check: reaction speed, noise when still, more bounce from
+    screens and sunlit patches, no flicker spots or drifting blobs (if so, try fGIRestirMaxBright=8).
+P3. Bounce cache quality: IN TEST (0.6.38): stored and fill light blended instead of switched, cells fade
+    out instead of vanishing, cells 6x off their neighbours ignored, faster reaction to big changes. The
+    0.6.33 4-cell blend already hides the grid, so no jittered lookups.
+P4. GI ray-length jitter: CHECKED (0.6.38), not needed: bounce rays reach 100 m, no visible ring.
+P5. NOT ADVISED (0.6.97: our nudges cover the gap between the drawn mesh and the RT copy, not rounding error;
+    precise offsets would bring the LOD rings back). Robust ray start offsets (instead of fixed nudges): fewer self-shadow specks and light leaks at contacts.
+P6. Both detail levels in RT during the game's detail swaps: no shadow pops when an object swaps detail level.
+    0.6.109: measured, not built: back-and-forth swaps are gone (the holds work); revisit if a spot shows pops.
+P7. Fog and smoke lit and shadowed by RT lamps: steam and fog DONE (0.6.114, owner: "looked fine"; on by default since
+    0.6.115, Ctrl+Numpad - with Starlight.dev). Left: sun shafts in fog (sun there is unshadowed while RT sun shadows are
+    on); read the cost from the PERF lines.
+P8. Speed-ups for leaves and fences (opacity micromaps) and ray sorting (SER).
+    MICROMAPS UNBLOCKED (tested 2026-12-25, analysis/omm_test, RTX 5080): NVAPI micromaps work with our kind of inline
+    RayQuery (cs_6_5) on the system D3D12; transparent parts are skipped and opaque parts hit without the shader. NVIDIA only.
+    Not measured: the speed gain, older RTX cards, and use inside the game. Needs: micromaps baked from the game's opacity
+    textures, BLAS builds through NVAPI, and the pipeline option set around our own pipeline creation only (it is global).
+    SER is still not possible from inline rays (it needs ray generation shaders).
+    0.79.0: benchmark row "alpha test off" sizes the gain. Waiting: a run among plants or fences.
+    Cyberpunk list closed 2026-12-26 (owner); kept here as a possible feature, nothing planned.
+P9. BACK ON (0.32.1, owner; thin pane with the edge warp, ini only, iGlassRefraction=1). See P31. 0.32.2: thin 3 -> 10 cm (owner: looks good). 0.32.4: signs bend through glass but not their own face. 0.32.5: water behind a window bends too. Waiting: owner.
+P10. IN TEST (0.6.97, Numpad /). Roughness-dependent reflection ray range (research 2026-12-05): keep mirrors long range and shorten
+     rough-surface rays first. A/B the GPU time, distant detail and brightness transitions.
+P11. IN TEST (0.6.97, Numpad +; fixed half rate on rough surfaces). Adaptive reflection ray density (research 2026-12-05): use fewer rays on stable rough surfaces, keep
+     polished surfaces and newly revealed pixels full-rate. Test with Ray Reconstruction on and off.
+P12. MEASURING (0.6.97, Numpad - timing switch). Clustered lamps for secondary hits (research 2026-12-05): profile the per-hit light-list walk first,
+     then try a conservative 3D light grid with a fallback for overflow and hits beyond the grid.
+P21. IN TEST (0.6.99). Turn the game's remaining light off (owner 2026-12-09): Ctrl+Numpad * = its ambient fill in
+    bounce light, Ctrl+Numpad / = its fill lamps (0.6.100: all on / spot lamps stay / all off, since
+    real fixtures are flagged as fill too). 0.6.101: "spot lamps stay" was the default; 0.6.130: all on again (owner), since visible lamps went dark. Glass, water, smoke and fog
+    are still lit by the game.
+P19. Glow light range and strength as settings (2026-12-08, from the "Rabbit's Real Lights" RT WIP 04 post on
+    r/starfieldmods): it advertises emissive lighting with on/off, strength 0-16 and range 6-200 m. We have the
+    light itself (P1, bScreenLights, fScreenGlowBoost, fEmissiveScale) but no range setting and no menu entry. Idea:
+    a range setting and a clearer strength scale, then put both in the P17 menu.
+    0.6.85: range done, as part of the quality level, not a setting (owner): Ultra 200 m, other levels 60 m.
+    Strength left as is (fScreenGlowBoost in the ini).
+P20. Side-by-side shots at the same spots (2026-12-08, same post): Jemison Mercantile kiosk (cyan sign spill on the
+    wall, floor reflecting people), Terrabrew Coffee (yellow strips lighting the room, window reflections) and the
+    lounge with the orange sofa (mirror floor reflecting the lit table rim). Take ours, RT on and off, to compare
+    and fix gaps: the coloured spill from big signs onto nearby walls is the most visible thing in theirs.
+    IN TEST (0.6.88): the 8 strongest signs near the camera are always considered per pixel (was ~25% of pixels
+    with 128 listed), so the spill next to a sign is steadier and shows. Shots still wanted to compare.
+P18. Plants cast shadows from every lamp (owner 2026-12-08, ferns in the spaceport planters): RT lamps only shadow the
+    lamps the game shadows; the ferns' wall lamps are unshadowed fill lights. Idea: leaf and fern shadows only, for the
+    strongest such lamp per pixel. DONE (0.6.73, owner confirmed); 0.6.74 shadows every lamp (Ctrl+Numpad 2 off).
+P17. Settings menu in OSF Settings (owner, 2026-12-08), with screenshots showing what each setting does. OSF
+    Settings 1.2.0 can host the settings but cannot show pictures. Owner asks its author (ozooma10) for that, and
+    decided 2026-12-08 to wait for pictures before moving the settings.
+    IN TEST (0.6.125): OSF Settings 1.3.0 shows pictures; Starlight has its page.
+    TO DO (owner, 2026-12-10): a run to take better preview pictures. Needed: Sun Shadows (steady sunlight) and
+    Reflection Amount Less / Medium / Maximum (none yet); clearer Bounce Lighting, Ray Reconstruction and Glass pairs.
+    Preview shot run built (0.6.127, Alt+Numpad 7). New pictures in 0.6.128. Sun Shadows added in 0.6.129.
+    RT Lamps redone in the Lodge (0.6.132). DONE: BC7 pictures from several places (0.6.133-0.6.136).
+P16. Better logs for beta reports (2026-12-07): PC and driver at the top, other injected overlays and SFSE
+    plugins, player position and cell with every probe, a one-line session summary, user name removed from paths.
+    In test (0.6.68).
+P15. Fireplaces and fires flicker (owner idea 2026-12-06; the game itself holds them steady): vary the fire
+    lamp's light over time in the lamp pass, so lighting, shadows and reflections move. Needs a probe by a fire to
+    tell fire lamps from other warm lamps. DONE (0.6.61, owner confirmed).
+    Reopened 2026-12-09 (owner, braziers by The Keep: "should flicker more often and more noticeably"): their lamps
+    have 8.8% blue and failed the 2% fire test. 0.6.91: 10% test, +-85% three-layer flicker, fires out of step.
+    CONFIRMED (owner, 0.6.91: "fire looks good").
+P14. IN TEST (0.6.97, Numpad *). Glowing window panels light the room (found 2026-12-06, greenhouse): bounce rays pick up the light of a
+    backlit pane they pass through, learned from what is on screen. Not started.
+P13. NOT ADVISED (0.6.97: needs a noise texture the root signature has no room for, and structured noise made a dot
+     grid under Ray Reconstruction in 0.6.31). Spatiotemporal blue-noise sampling (research 2026-12-05): A/B against hash + R2 on glossy reflections
+     at the same ray count; check grain while still and crawl while moving.
+P22-P29 come from the research pass of 2026-12-09 (sources in docs/PLAN.md); in order of expected value.
+P22. TRIED AND REMOVED (0.6.117-0.6.119): distance-aware mips for leaf and fence alpha tests were ~5% slower and the
+     owner saw no gain.
+P23. Opacity micromaps through NVAPI (see P8). NVAPI 520+ has them without a newer D3D12; not confirmed that they work
+     with our inline ray queries. Start with a small experiment. Large work, possibly the largest gain in foliage.
+P24. DONE (0.25.0 / 0.25.1, owner confirmed). Compact the static BLASes. NVIDIA reports up to about half the memory, no change in frame rate.
+P25. TRIED AND REMOVED (0.25.6-0.25.7): bounce light trace was 1-3% slower. Was: 16x8 thread groups for the ray passes (NVIDIA's suggestion; we use 8x8). Keep only if PERF drops.
+P26. Specular motion vectors for Ray Reconstruction instead of hit distance only (NVIDIA calls them better): sharper,
+     less swimming in moving reflections.
+P27. Measure character BLAS cost (rebuilt each frame); if large, refit with a periodic rebuild. Also TLAS build is
+     about 2.7 ms in Neon, over NVIDIA's 2 ms budget for all build work: look at instance culling.
+P28. Bounce cache ideas from NVIDIA SHaRC: fill it from a sparse set of rays, and only use it when the ray is longer
+     than a cache cell. Ideas only unless its licence allows more.
+P29. AMD: Ray Reconstruction is NVIDIA only. AMD's FSR Ray Regeneration (DX12, RX 9000 and up) is the counterpart.
+     After the NVIDIA release.
+     Checked 2026-12-10 (Ray Regeneration 1.2.1, FSR SDK 2.4): RX 9000+, DX12 SM 6.6, Windows 11. Denoise only, upscaling
+     runs after it. Needs diffuse and specular as SEPARATE noisy signals without albedo (hit distance in alpha for
+     indirect), plus linear depth, motion vectors with depth delta, normals + roughness, both albedos. So it would sit
+     inside our own passes (replacing our temporal filters), not at the upscaler like DLSS-RR. AMD's table, RX 9070 XT:
+     all four signals 3.7 ms at 1920x1080, 7.2 ms at 2560x1440. DLLs may be shipped in binary form with the notice.
+     Needs an RX 9000 tester; first confirm Starlight runs on AMD at all.
+     https://gpuopen.com/amd-fsr-rayregeneration/
+P31. Glass refraction, another try (owner didn't like the look; off, iGlassRefraction in the ini). Findings in
+     docs/future/GLASS_REFRACTION.md. Ideas: uneven or rippled glass, or only thick doors and curved glass.
+P32. A thin red reflection for turret lasers (left out of ray tracing since 0.24.15; needs a thinned copy of the beam).
+P30. Path tracing (owner, 2026-12-10), in three steps:
+     a) Real extra bounces: bounce-light rays that land off screen follow 2-3 real bounces instead of the cache's
+        guess. Chosen to do first; being built.
+     b) One full path tracer: a top mode replacing bounce light, RT lamps and reflections with one path per pixel.
+        Weeks of work, much slower, leans on Ray Reconstruction.
+     c) Photo path tracer: standing still or in photo mode, the picture builds up over seconds with many bounces.
+
+
+=== PERFORMANCE ===
+
+- Insane quality cost (0.6.87 run, 2026-12-09, New Atlantis, 3440x1440 DLSS Quality, RTX 5080): GI 21.6-22.8 ms
+  (Ultra 4.5 ms), RT lamps 6.6, reflections 5.4-6.0, TLAS 2.2-2.9 (Ultra 1.6); frame 31-42 ms rendered (24-32 fps,
+  about double shown with Frame Generation). VRAM rose to 11.6 of 14.5 GB (80%; at 90% the scene range shrinks).
+  The 256 character slots are still full (760-1246 characters within 100 m); the copy guard left out up to 5849
+  exploded copy-frames and banned 26 copies after the second load (hidden, not drawn). Options if it is too slow:
+  GI 3 rays at full resolution (~-25% GI), or characters within 60 m. Owner: Insane looked better; keeping it.
+- First start after a shader change: the RT pipelines took 55 s to build (0.6.87), so GI, lamps, reflections and
+  glass were off for the first ~30 s in game. Once per update; later starts use the cache.
+  0.6.88: compiled in parallel: no gain, the lamp shader alone takes 56 s (all others < 0.5 s); the note fired on the
+  main menu, unseen. IN TEST (0.6.89): every other RT effect starts at once, the lamps follow when compiled; the
+  note shows only in game. Cause found: the lamp loop unrolled 9x (138 inline ray traces). IN TEST (0.6.90): a real
+  loop; measured 64.6 s -> 3.5 s cold. CONFIRMED (0.6.90 log): 3.0 s in game, lamps 2-6 ms as before.
+
+26b. New Atlantis plaza (0.6.37 run): 23 fps with RT vs 56 with F8 off. RT passes ~26 ms: sun shadows 5.8,
+    bounce light 6.9, lamps 5.3, reflections 4.9 (300+ people around). IN TEST (0.6.40, part 1): sun shadows
+    send 2 rays first and only shadow edges get all 8; reflections from rough surfaces skip lamp shadow rays.
+    Part 1 measured: sun shadows 5.8 -> ~2 ms, plaza frame 43 -> 37-42 ms. IN TEST (0.6.41, part 2): bounce
+    light checks only the strongest lamp at its hits, and Ultra uses 3 bounce rays per block instead of 4.
+    Lamps (4-6 ms) are next if needed.
+
+27. RT costs about 9-22 ms of GPU time per frame (GI and reflections largest). Options when needed:
+    fewer GI rays or lamp shadow rays at Ultra.
+28. CPU spikes after loads (mesh scan, ~30 ms every 10 frames for a while).
+29. The soak monitor itself costs ~2-3 ms CPU per frame (off for release).
+
+
+=== RELEASE / HOUSEKEEPING (beta checklist; the beta ships when the owner says, no fixed version since 2026-12-05) ===
+
+- 0.6.117 ran without errors; 0.6.119 only removes the leaf experiment. GitHub is at 0.6.63.
+- Nexus page draft: "NEXUS DESCRIPTION.txt". Push to GitHub before the page links to the source.
+- Decide whether to bundle the Streamline/DLSS files; check NVIDIA's terms (Streamline is MIT; nvngx_* differs).
+- No AMD testing yet. The particle light texture is read as typed R11G11B10: check for support before a wide release.
+- Add release tags / GitHub releases, a build check on GitHub, and note which CommonLibSF commit is vendored.
+- After the push: split main.cpp and RtReflectDebug.hlsl.
+
+30. A full one-hour soak run on the latest version (Neon, New Atlantis, outdoors, loads, menus, photo mode).
+31. Outdoor performance numbers for the Nexus page.
+33. Remove or quiet the temporary diagnostics before release: water survey and cube slot logs, the
+    lamp pass centre record and flashlight terms, the character lowest-point log, the [charshadow] log (0.5.278).
+35. Tester feedback: the RTX 5090 tester build (zip in build/tester) is waiting to go out / come back.
+
+P34. (rest) Layered materials and normal maps on reflections other than water, and bounce light: still first layer only.
+P35. (rest) Screen memory: water 0.39.0, main reflections 0.40.0 (owner: "Loads and looks right"). Still without it:
+    glass panes, bounce light. Memories never expire (old look until the spot is on screen again).
+P36. RT in the inventory and character menus: the character preview there is not ray traced (owner, 2026-12-13).
+P37. Helmet visor reflections and refraction (owner, 2026-12-13; tried 0.41.0-0.41.2: never drawn, 0.41.2 crashed).
+    Visor = family 12, 84-tri / 70-vertex skinned mesh ~4 cm before the face; kind rules in BuildInstances are rigid-only.
+
+P38. A separate "log everything, read by an AI" diagnostic mod (owner, 2026-12-17; NOT part of Starlight, a possible side project after the beta settles). Idea: an SFSE plugin that records a whole session (frame times and hitches by place and cell, RAM / VRAM, CPU, loaded plugins and SFSE DLLs, system and driver info, load times, crash context) in a structured, compact log plus an automatic summary short enough to paste into an AI. Starlight's soak monitor and its Soak Report (html / md) already do this for Starlight; most of Soak.cpp (about 1,770 lines) is tied to Starlight, so the generic part would have to be pulled out. Search on 2026-12-17 found no Starfield mod that logs frame time and stutter by place (only a memory / CPU monitor, mod 14025 and 14925, and general tools: RTSS, CapFrameX); not checked in depth. Open questions: size of an "everything" log, privacy (Starlight already strips the user name), overhead, support load of a second mod.
+
+=== OLDER NOTES FROM EARLIER VERSIONS (kept for reference; not re-checked, many are settled) ===
+- Still view, New Atlantis, same run: the sun shadow mask blinks at screen (0.66, 0.39), on the striped mural of the UC
+  Security building, about 42 m away (soak POP / FLICKER, 93 events there). LOOKED INTO 2026-12-26: it repeats every 23
+  frames (77 of 102 gaps exactly 23, the rest add up to multiples), which is the DLSS jitter cycle here
+  (8 x (3440/1992)^2 = 23.9), with no scene change. Probe: sun ray BLOCKED 0.13 m from the surface by the same mesh the
+  camera sees (record 30974, mesh 9356, 86 tris). Guess, not proven: the jitter moves the ray's start across that limit.
+  The watcher reads the mask before DLSS. NOT VISIBLE: the owner looked at it in game (2026-12-26), "looks steady". No
+  change made. The watcher will go on reporting it; reopen only if someone sees it.
+- LOW SUN SHADOWS LOOK DOTTED (owner screenshot, 2026-12-24, 0.64.7: "nobody would want to use low"). FIX IN TEST 0.64.8: Low and
+  Medium use 4 sun rays (was 1 and 2), as High. Check fence / beam shadows on both and the frame rate on Low.
+  Still choppy (owner). FIX IN TEST 0.64.9: Low to High trace every pixel (was 1 per 2x2), 2 rays. Benchmark needed.
+  Owner on 0.64.9: "shadows are better". Still open: the benchmark for the frame-rate cost (now together with the terrain cost).
+- FROM THE 2026-12-24 RUNS (0.64.4, 00:46 and 00:58), no device removed, no [E] lines: (1) FIXED 0.64.5 (not run): soak log: the closing line "frames again
+  after 34 / 39 / 18 s" is still tagged FREEZE after a menu or alt-tab (0.64.3's MENU tag covers only the "no game frames" lines). (2) One 409 ms frame at 01:03:41 standing outdoors, plugin CPU 4 ms, no builds; cause unknown.
+  (3) After the 01:02 load about 30 frames of 50-64 ms as GPU ray time rose 16 -> 45 ms (bounce 19, reflections 14) at
+  (840, -792): a heavy spot or settling, not told apart. (4) Many pops and flickers (00:58: 1,688 / 227 in 9 min; 00:46:
+  6,834 / 1,148 with 36 toggles); top named change in the 00:58 run: family 12 material 38 ray mask to water (30). Not traced.
 - (0.64.2: works, RT back in 0.5-2.5 s on 11 loads, no load hang; the game closed fine) Near-first mesh building after loads. Test: about 15 loads; log lines '[load] near first'. If one hangs, repeat with
   bRtNearFirst=0. Watch for far shadows or reflections filling in late.
 - RT SLOW TO RETURN AFTER A LOAD (owner, 2026-12-23: 7.6 and 8.4 s after the screen closed, 14.5k / 19.1k meshes queued). About 6 s is mesh
   building at 32 a frame, 1.7 s was the fixed wait. 0.62.14 ends the wait when the scene is ready and starts effects one by one; NOT RUN IN GAME.
   Test: about 15 loads without a hang. Then step 2: nearby meshes first (Neon Core: 3,879 of 12,005 are within 40 m), then change the public
   default. 0.63.1: the public default is now the safer, slower return. Do NOT speed this up with bRtFastReturn=1 / iBlasBuildsAfterLoad=0: that setup hung three times (2026-12-22).
-- GULSKAR, 2026-12-22 LOGS (0.53.4, RTX 5090): (1) 15:03 hang at a menu as DLSS switched off (0.57.7 covers this, unproven).
+- RTX 5090 PLAYER, 2026-12-22 LOGS (0.53.4, RTX 5090): (1) 15:03 hang at a menu as DLSS switched off (0.57.7 covers this, unproven).
   (2) 16:06 hang 0.3 s after RT came back from a load, last pass the soak monitor's soakThumb; bSoakThumbnails is on by
   default in the public version (0.62.12: off; watch for further load hangs). (3) 16:23 benchmark: DLSS off for 21 s in step 1, log ends at another switch-off, no GPU
   error. (4) Amber Outpost Airlock light flickering: probably our fire flicker (0.6.60: blue <= 10% of red, green 10-45%),
   colour not probed. 0.62.13: flicker off (owner, revisit later: tell fires from amber lamps); 1.6x brightness stays.
-- AMD PC FREEZE ON BENCHMARK (Boscorodac, 2026-12-22, 0.53.7, RX 7700 XT): twice, GPU hung (0x887a0006) 0.2 / 0.5 s after
-  Alt+F11 switched to Ultra with Bounce Lighting and RT Lamps on. Run 1 DRED: stopped in dlShadePso #12 (RT lamp shading),
-  also a page fault at an address with no allocation, so timeout vs bad access is open. Run 2 Starlight.log not sent. The
-  benchmark forces effects on over the safe start and the slow-frame guard is off while it runs. Also: he sat at 4.1 fps for
-  7 min, just over the guard 4 fps limit (lamps 145-165 ms). 0.53.7 bounce 143-145 ms and lamps 145-165 ms were at LOW, 3840x1620 (the 310+ of 0.53.4 was Medium, so no proven speed gain). 0.62.11: benchmark
-  skips both, guard at 10 fps, safe start on. Lamp speed and the page fault are still open; needs an AMD run.
-
+- GPU HANG AFTER A LOAD (owner, 2026-12-24 00:14, 0.64.3, RTX 5080): 0x887a0006 8.3 s after RT came back outdoors, ~7000 far meshes
+  still building (near-first). Last pass reached giCapturePso #8; VRAM 36%. About 19 loads ran RT while building; 1 hung. Near-first is
+  the suspect, not proven; it is ON by default in the public 0.64.2. 0.64.3's changes add no NVIDIA GPU work. Owner (2026-12-24): keep near-first on.
+  SECOND HANG 00:16, same save (~10.7k queued), 0.13 s after RT came back, 8777 builds queued, page fault 0x8000, last pass
+  resolvePso #4. That save: 2 hangs in 3 loads on 0.64.x, so it can now be used to test a fix.
+  0.64.4 (not run): far meshes wait 10 s after RT returns. Test: load that save 5-6 times.
+  First 0.64.4 run (00:25): 3 loads (7k/17k/15k queued), no hang, far release with no stutter. None matches the crash save
+  (~10.7k queued, ~9180 meshes in use), so that one is still untested on 0.64.4. The save has since been overwritten: watch for hangs in normal play instead.
+  THIRD HANG 00:37, 0.64.4, same spot (9186 meshes in use): 0.35 s after RT returned, with NO far builds running (9458 held,
+  near ones done). So concurrent building is not the cause and the hold does not fix it. What is left: RT running with most of
+  the scene's meshes still unbuilt, which also hung under instant return (LOAD HANGS below). bRtNearFirst=0 removes that state.
+  TESTING (2026-12-24): owner's installed ini has bRtNearFirst=0, iBlasBuildsAfterLoad=128 (backup Starlight.ini.before-build128).
+  Owner will not accept 7-8 s. Test: load the crash spot many times; read 'wait over after N frames' and the time to 'effects back'.
+  RESULT SO FAR (runs of 00:46 and 00:58 on 2026-12-24, read 2026-12-24): 10 loading screens, no hang. Screen closed -> effects
+  back 0.7-2.4 s (4,751 to 25,346 builds queued), no build left queued when the wait ended. Whether any was the crash spot is not
+  known from the logs. Public 0.64.2 still has near-first on.
+  0.64.5 (not run): these two values are the defaults. Keep watching loads for hangs.
+  Same run: one 63 ms hitch at 00:26:05, 51 ms of it character shadow copies (32 slot events right after the load).
+- HALF-RATE REFLECTIONS MOVED (owner, 0.74.0). 0.74.1: fixed sample pixel + distance blend: "better but still too active".
+  0.74.2: twice the history, wider clamp, no raw passthrough; not judged yet. Stays off by default.
+- REFLECTION COST (0.70.0): every level traces a ray per pixel. Half rate is now an option and two benchmark
+  steps. RTX 5080: reflections 3.05 -> 1.16 ms, +3 fps Ultra, +4 Low. Judge noise and the AMD saving (AMD has no Ray Reconstruction). Owner: make it cheaper, don't switch effects off.
+- RX 7700 XT ON 0.64.2 (logs 2026-12-24, no benchmark): safe start and slow-frame guard worked. RT Lamps alone = 402 ms
+  a frame at Medium indoors (2 fps), so the lamp pass is still unusable on RDNA3. Both off: 21 fps, reflections 25 ms.
+  ~120-160 ms hitches for a while after a load (32 BLAS builds a frame, plugin CPU only 3-9 ms). Next: find what makes the
+  lamp pass slow on AMD (not reflections, which are near the hardware gap).
+- AMD SCENE COST MEASURED (2026-12-25, from the RX 6700 XT tester's soak logs, nothing changed): the "scene" time covers character
+  skinning and their BLAS rebuilds, the instance list compute and the full TLAS rebuild. Fit over heartbeats: about 2 ms
+  fixed + 34 us per 1,000 instances + 37 us per skinned character. Ultra (210k, 256 characters) 18.2 ms; same place with 16
+  characters 9.4; Low (116k, 16) 6.7. Video memory being full made no difference. The owner's NVIDIA card: ~1 ms at
+  60-100k. Timers for the four parts added in 0.69.0: waiting for an AMD benchmark.
+- AMD RUN ON 0.64.2 (2026-12-24, RX 7700 XT, 3840x1620 VSR, Medium; G:\STFI\Starlight.log and Soak 06.51.24): safe start
+  and the 10 fps guard work, no device removed. RT lamps ~400 ms/frame. Outdoors New Atlantis, GI and lamps off: reflections up to 112 ms,
+  sun up to 12, glass up to 14, 4-10 fps, VRAM 10078 of 10015 MB. CPU spikes of 10-150 ms in the reflection and glass recording (unexplained).
+  Bounce light DID run ("RT GI on: applied") but no GI time was recorded before the guard switched it off; frames really were under 10 fps.
+  The 100-150 ms CPU spikes in reflections and glass match render-size changes (3840x1620 / 3720x1568 / 3600x1520, dynamic resolution):
+  the buffers are recreated each time (glossy buffer ~300 MB) with video memory full. Next: keep buffers at the largest size.
+  0.64.3 (not run): the OSF page shows Off after safe start / the guard; menu time is logged as MENU, not FREEZE.
 - THIRD-PERSON HELMET SHADOW FLICKER (owner, 0.62.1, 2026-12-22, recording 222320, Medium): at 4.3 s the player's left-of-screen shoulder and collar drop to 0.63 brightness for 2 recorded frames (~70 ms), then recover over 2 more; three weak dips later. Pass not known. Log: Medium = 32 character slots with up to 91 characters nearby. Owner later: not flashing any more. 0.62.2: other character parts cast lamp shadows from 4 cm (was 20), for the weak helmet shadow; watch for faces blotching and this flicker returning. 0.62.2 run (Medium, 22:31): owner confirms RT Lamps off stops the flicker. Next: Ctrl+Alt+Numpad 2 (sampled lamp shadows off) with lamps on. Probes 22:32:33-34 (7): lamps blocked at 0.21-0.45 m by character pieces (hit group 2), different ones probe to probe; main lamp (flags 0x68110045) blocked in 1 of 7, by instance 62875 (that probe also hit 7 cm further). Sampling toggle not pressed yet. The lamp probe does not use the 0.62.2 4 cm rule (g_partSelf unset there): fix before relying on probes for close shadows. Owner: still flickers with sampling off; stops with "no lamp shadows". 0.62.3: probe fixed, Ctrl+Alt+Numpad 8 cycles character casters; waiting for result. Result: stops only with no character shadows. 0.62.4 limits them to 4-20 cm on characters; needs a retest. Owner does not want to lose arm and NPC shadows: find the root cause. Next: Ctrl+Alt+Numpad 8 once (full distance), then Alt+Numpad . during the flicker to dump character events. Done: 9 parts renumbered every frame. 0.62.6 reads current mesh numbers and restores full shadows; needs a test. It never ran (table not CPU-readable); body still flickered, arm shadows gone. 0.62.7 does it on the GPU; needs a test. 0.62.7 run: shape swapping gone (0 mesh changes, no bad copies), body still flickers. Next: Ctrl+Alt+Numpad 8 (4-20 cm, then none). Result: still flickers with both, so not character casters; RT Lamps off stops it. Next: Ctrl+Numpad 6 (no lamp shadows). That stops it; flicker shows while moving. 0.62.8 adds test mode 3 (no character shadows at all). PAUSED 2026-12-22: not flickering at the moment. Next time: Ctrl+Alt+Numpad 8 x3 while moving, then a screen recording and Alt+Numpad . as it happens. Root cause open (about 8 character mesh changes per frame in the log).
 - FROM THE ASTRAL LOUNGE BENCHMARK, 0.62.0 (2026-12-22): (1) FIXED 0.62.1: the benchmark's RT ms and CSV left out RT AO. (2) The slow-frame guard switched Bounce Lighting off at 21:54:30, 11 s after DLSS was switched off (menu or settings change, not proven): likely counted a paused game. (3) Video memory ~7.0 GB vs ~4.8 GB at the same spot on 0.48.2, also with RT off; higher in the 0.49.8+ runs elsewhere too; cause unknown. Neon Core run on 0.62.1 (22:11, same session, later): 4.98 GB, same as 0.46.2, so not a permanent rise; leftover from the native-res run just before is a guess. (4) One [AO] line read 101.5% hits (21:59:21, right after the buffers were made).
 - (splotches) 2026-12-21 recording 223735, made on 0.53.4: same fault, so it is not from 0.53.5 - 0.57.3. Bright blocky dots on moving people at night
@@ -45,9 +612,9 @@ bottom, with the version that fixed them. Full investigation notes up to 0.6.115
 - SLOW-FRAME GUARD FIRES DURING START-UP (owner, RTX 5080, 0.53.10, 2026-12-21 21:09): at the main menu the game stopped sending frames for 12.6 s, and the guard switched Bounce Lighting and then RT Lamps off ("under 4 frames a second for 8 s"). Testers would start with both off for no reason. FIX IN TEST 0.53.11: holds until a save is in the world, and at the main menu, loading and full-screen menus. Stalls during play still count.
 - CHARACTERS LOOK WORSE WITH RT ON, EYES NEARLY BLACK (BLACK EYES FIX IN TEST 0.53.9: Bounce Lighting off fixed it, resolve now keeps the game value on characters; RT Lamps dimming: fix in test 0.53.10. Still no skin subsurface in RT lamps. 0.53.10 shots: eyes are fine and RT Lamps on is close to off (a little darker in the eye sockets, redder eyelids). Also check the blown-out, orange, glossy face in the owner screenshot of 2026-12-21 (settings not recorded). owner screenshots 2026-12-21, third person, indoors): eyes black with no catchlight in many scenes; the face and suit look harsher and cooler than RT off. Cause not found. Suspects from the code: RT Lamps replaces the game lamp light on skin and eyes with a plain model; with reflections on, lamp highlights are faded on mirror-smooth surfaces (0.6.57, would remove eye catchlights); RT reflections on the eyeball; our morph-less face copy shadowing the eyes. Owner close-ups: with RT Lamps off the eyes and skin look close to RT off; with lamps on (reflections or bounce off) the eye whites are dimmer and the skin redder and shinier, but not black. Everything on at that angle: eyes dim but not black, so the black eyes depend on pose or lighting. Probe outdoors with black eyes (21:01:46, New Atlantis Military Wing; G-buffer type 4, albedo near black, AO 0.024, may be lid or lash and not the eyeball): the pixel was already black before the lamp pass and the lamps added nothing. RT off shows white eyes. Next: with eyes black, turn off Glass Reflections, then Reflections, then Sun Shadows, one at a time (the eye may sample the probe cubes we blank).
 - LAMP AND BOUNCE LIGHT JUMPS AT LARGE PANES (owner run, 0.53.8, 2026-12-21 20:45): the soak counted 704 light jumps in about a minute; large pieces (material 387, ~14 m) keep flipping their ray mask between drawn-solid glass and glass (0x03 <-> 0x02) next to lamp and bounce pops. The run also had many F8 toggles, which may account for much of the count. Check with a still run without F8.
-- THIRD-PERSON CHARACTER LOOKS FLAT WITH RT ON (AleGR93, Nexus 2026-12-21). Read from the code, not yet reproduced. (1) FIXED 0.53.8 (owner saw the shadow in game, 2026-12-21; third person and photo mode drop the two lamp rules; robot shooting in third person still to check). Lamp shadows on the character vanish: a character blocks no lamp that is within 1.5 m of them (kCharOwnLightGap, 0.5.277) or within 2 m of the camera (kCharCamLampDist, 0.5.278), and never blocks within 0.2 m of the pixel (kCharSelfGap), so lamps placed close by cast no character shadow and fine self-shadows are lost. Both lamp rules were added for first-person shooting flicker; they are now limited to first person. (2) No bounce light on characters: by design since 0.5.15 (they keep the game's own indirect light, ray noise showed as dots on faces). See P61.
-- KEY REBINDING (SkyBorik): 0.51.0 lets the ini take key names (F9, Numpad3, None); 0.52.0 added RT on/off, info window and benchmark keys to the OSF menu, 0.53.0 all the rest (Effect keys, Debug keys). Needs an in-game check.
-- FIRST AMD LOGS (Boscorodac, Nexus 2026-12-21; RX 7700 XT 12 GB, Ryzen 7 5700G, driver 32.0.32031.5009, Windows build 26300, Starlight 0.53.4; two soak logs). It starts and runs, no crashes,
+- THIRD-PERSON CHARACTER LOOKS FLAT WITH RT ON (Nexus 2026-12-21). Read from the code, not yet reproduced. (1) FIXED 0.53.8 (owner saw the shadow in game, 2026-12-21; third person and photo mode drop the two lamp rules; robot shooting in third person still to check). Lamp shadows on the character vanish: a character blocks no lamp that is within 1.5 m of them (kCharOwnLightGap, 0.5.277) or within 2 m of the camera (kCharCamLampDist, 0.5.278), and never blocks within 0.2 m of the pixel (kCharSelfGap), so lamps placed close by cast no character shadow and fine self-shadows are lost. Both lamp rules were added for first-person shooting flicker; they are now limited to first person. (2) No bounce light on characters: by design since 0.5.15 (they keep the game's own indirect light, ray noise showed as dots on faces). See P61.
+- KEY REBINDING (Nexus player): 0.51.0 lets the ini take key names (F9, Numpad3, None); 0.52.0 added RT on/off, info window and benchmark keys to the OSF menu, 0.53.0 all the rest (Effect keys, Debug keys). Needs an in-game check.
+- FIRST AMD LOGS (Nexus 2026-12-21; RX 7700 XT 12 GB, Ryzen 7 5700G, driver 32.0.32031.5009, Windows build 26300, Starlight 0.53.4; two soak logs). It starts and runs, no crashes,
   character copy problems 0. But Medium is far too slow here: at 3840x1620 (no DLSS, no Ray Reconstruction) the GPU passes took 340-900 ms per frame (0-2 fps): GI 170-670 ms (usually ~310), lamps 80-240 ms,
   reflections 45-90 ms, glass 16-29 ms, sun 3-5 ms, scene build ~2 ms. Log 2: the game sat at frame 1072 for ~2 minutes right after a load ("no game frames for 123 s", processor idle), until the owner turned
   Bounce Lighting and RT Lamps off in OSF Settings; frames came back at 10-13 fps (65 ms of RT, almost all reflections), and at 1920x808 (native 2560x1080 with upscaling) 24-53 fps with reflections ~20 ms and sun
@@ -70,75 +637,57 @@ bottom, with the version that fixed them. Full investigation notes up to 0.6.115
   do the squares fade after standing still 20-30 s? (If yes: cold cache.) Probe also showed: sun ray at the centre blocked 144 of 144 samples (indoors), nothing odd.
 - OVERLAND UPDATE (0.50.2): later run with 0.50.3 worked, both mods together, deformation visible; earlier failure unexplained, watch for it.
 - OVERLAND UPDATE (0.50.2, earlier): RT now works with it, but its snow/ground deformation is invisible while Starlight is loaded (also with F8 off); vehicle physics fine. 0.50.3 adds [audit] vtable logging to find out why.
-- OVERLAND (Starfield Offroad) conflict, reported on Nexus by AleGR93: RT did not start because its plugin hooks D3D12CreateDevice first. Fixed in 0.50.2 (chains on top); needs a run with Overland to confirm. Also reported (AleGR93, Nexus, 2026-12-20; view not yet known: first person, third person or photo mode): lights do not shadow the player character; player not lit by bounce light. Known by design in first person: the player's rig is tagged hit group 1 (BuildInstances.hlsl, 0.2.67) and sun, lamp, reflection, GI and glass rays all skip it (0.4.4, 0.5.49: our copy is not animated in first person, so it gave a T-pose shadow); the arms are drawn at depth 0.99..1, which the shading passes treat as "first-person pixels, kept" (RtReflectDebug.hlsl WorldDepth), so their world position is not reliable for lamp shadows or bounce light. Third person: the body is in the scene like any NPC, so the report would be a bug there. To do: ask which view; then probe a lamp and a bounce ray on the player in each view. Key rebinding requested (SkyBorik): ini key settings exist, add in-menu rebinding.
+- OVERLAND (Starfield Offroad) conflict, reported on Nexus: RT did not start because its plugin hooks D3D12CreateDevice first. Fixed in 0.50.2 (chains on top); needs a run with Overland to confirm. Also reported (Nexus, 2026-12-20; view not yet known: first person, third person or photo mode): lights do not shadow the player character; player not lit by bounce light. Known by design in first person: the player's rig is tagged hit group 1 (BuildInstances.hlsl, 0.2.67) and sun, lamp, reflection, GI and glass rays all skip it (0.4.4, 0.5.49: our copy is not animated in first person, so it gave a T-pose shadow); the arms are drawn at depth 0.99..1, which the shading passes treat as "first-person pixels, kept" (RtReflectDebug.hlsl WorldDepth), so their world position is not reliable for lamp shadows or bounce light. Third person: the body is in the scene like any NPC, so the report would be a bug there. To do: ask which view; then probe a lamp and a bounce ray on the player in each view. Key rebinding requested (a Nexus player): ini key settings exist, add in-menu rebinding.
 - 0.50.1 MEASURED (Neon, one launch): Ultra lamps 8.3..8.6 ms (0.50.0: 9.3..9.7; 0.49.13: 7.7..8.0), fps 21. Low/Medium mostly
   back too. High stayed at 9.5 (0.49.13: 8.3), unexplained. Bounce 9.3..9.4. P50 stays out. Second launch: High 9.2 ms, so High is about 1 ms above 0.49.13 (8.3, one launch); suspects R3's four triangle reads or P49.
-
 - 0.50.0 BENCHMARKED (2026-12-19, Neon, same spot as 0.49.13): all five test switches reached their shaders. No step shows a
   visible difference in stills. P54 saves about 0.3 ms of reflections (near noise). Lamp pass 8.0 -> 9.3..9.7 ms and bounce
   9.1 -> 10.0 ms against the 0.49.13 run; fps 20.5 -> 19.5. The switches cannot measure compiled-code cost. Suspect for lamps:
   P50 larger history arrays (old-sign step shows R3 itself costs little). To test: build without P50. Flicker not yet judged.
-
 - 0.50.0 (not yet run): P49/P50, P52, P54 built; R2 and R3 running for the first time. The 0.49.13 Neon comparison was old
   against old (the switch bit was overwritten by the fade-in). Benchmark has a step per change; read the "[test]" log lines.
   P53 not built: needs the previous state of each lamp.
-
 - 0.49.13 (not yet run): R3/P51 sign light picked by triangle area (4 candidates). Benchmark step "TEST: old sign and screen light". Test near neon signs.
-
 - 0.49.12 (not yet run): R2 bounce light weight fixed; benchmark step "TEST: old bounce light weight" for the comparison. CSV header fixed.
-
 - P48 MEASURED (2026-12-19, 0.49.11, The Lodge, 2560x1440, same launch): Ultra lamps 15.8 ms (8 slots) -> 11.0 / 11.3 ms (4 slots),
   about 21 fps against 19. Low / Medium / High lamps 8.4 / 9.3 / 12.3 ms (10.9 / 12.4 / 15.6 in all earlier launches). Pictures match
   within scene noise. Card steady at about 2900 MHz core, 15001 memory, so no clock drop in this launch. Keep.
-
 - 0.49.11 (not yet run): P48 4-slot lamp shader. Benchmark step "TEST: 8-slot lamp shader" compares in the same launch.
-
 - 0.49.10 (not yet run): benchmark now records card clocks, power, temperature and load. Compare a fast and a slow launch.
-
 - BENCHMARK ODDITY, looked into (2026-12-19), cause not found: quality lines are identical in fast and slow launches; instance and
   character counts match; view within 2 degrees at 2560. Lamps in Ultra read 12.0 or 15.6-15.9 ms per launch, High always 15.5-15.8.
   Game light count seen differs a little (about 22 fast, 17-19 slow). Not logged: GPU clocks and lamp shadow ray counts.
   Next: log clocks with nvidia-smi during two launches.
-
 - P47 VERDICT (2026-12-19): no measurable speed change; kept (harmless). A third 0.49.9 launch at 2560 gave lamps 11.8 ms, the same
   as without P47, so the earlier gap was between launches.
 - BENCHMARK ODDITY: the Ultra "everything on" steps read lamps 11.8-12.1 ms in some launches and 15.6-16.0 in others, while High
   reads 15.5-15.8 every time. Ultra should not be cheaper than High. Check what step 1 really applies before publishing numbers.
-
 - P47 at 2560x1440 (two runs per build, one launch each): everything on, 0.49.9 19.0 fps / lamps 15.8 ms (launched first),
   without P47 21.5 fps / 12.0 ms. Quality Low, Medium, High identical between builds (lamps 10.9 / 12.4 / 15.6-15.8). At 3440 the
   order and the winner were reversed, so the later launch won both times: Ultra steps vary between launches. No gain shown.
   Next: one more launch of 0.49.9; if lamps read about 12 ms it is the launch, not P47.
-
 - P47 BENCHMARK at 3440x1440 (2026-12-19, 0.49.8 run 21:19, 0.49.9 run 21:27): no gain shown. Everything on 14.2 -> 16.7 fps and lamps
   20.3 -> 15.5 ms, but unchanged passes moved as much (reflections 13.5 -> 10.5 ms) and lamps did not move in several steps
   (reflections off 20.1 / 20.8, High 20.1 / 20.7). Owner reruns at 2560x1440. A/B DLLs: build/ab/.
-
 - 0.49.9 (not yet run): P47 step 1 done (unused lamp scoring removed). Compare lamp time and pictures.
-
 - 0.49.8 TEST RUN (2026-12-19 21:02-21:08): 3 loads, no hang, no errors (one expected TLAS command-list skip). The lamp
   own-entry line never appeared. Ultra 3440x1440: about 16 fps median; RT lamps rose to about 20 ms in one area (21:06-21:07).
   Earlier 0.49.8 run hung on its one load (above), so 3 of 4 loads clean.
-
 - LOAD HANGS, THREE IN TEN MINUTES (owner, 0.61.3, 2026-12-22 02:37, 02:41, 02:46). Each 5-18 s after the loading screen closed, about 13-14k mesh builds queued:
   two 0x887a0006 (last marker Blas AS build #2 / #8, video memory 40 percent), one Windows app hang with a driver timeout (141). Instant return on (bRtFastReturn=1,
   fRtSettleSeconds=0, iBlasBuildsAfterLoad=0), which the release ini also ships. No camera track keys used in the first two.
   2026-12-22: owner's installed ini set to bRtFastReturn=0, fRtSettleSeconds=3, iBlasBuildsAfterLoad=32 (old: Starlight.ini.before-load-fix). Release ini unchanged.
   Separate: at 02:39:58 the game froze 1 s into a track playback (no device removal, cause unknown).
-
 - LOAD HANGS BACK with instant return (2026-12-19), both 0x887a0006, page fault VA 0:
   20:45:31, 0.49.7, 2 s after the screen closed, last marker soakThumb #1, VRAM 45 percent.
   21:01:45, 0.49.8, 56 ms after the screen closed, last marker Blas AS build #8 (6506 builds queued), VRAM 37 percent.
   No "[lamps] lamp table still holds our own entry" line. Proposed: settle 3, fast return 0, after-load builds 32 again,
   fade stays 1 s. Waiting for the owner.
   Owner (2026-12-19): the uploaded Nexus build (said "48.7", taken as 0.49.7) stays for a couple of days; watch for crash reports.
-
 - 0.49.8 (not yet run): lamp copy ignores our own edited table entry; invalid ray flags in the RR mirror guide removed (report R1).
   Report R2 (GI spatial weight looks inverted, confirmed by reading the code) is not fixed yet; it changes the look.
-
 - 0.49.6: instant return after loads is the default everywhere (owner); the load hang workaround is off. Watch player reports.
-
-- GPU HANG AT A MENU AFTER A QUICK SAVE, AND FLICKERING LIGHTS (Gulskar, Nexus 2026-12-21, 0.53.4: RTX 5090 617.42, 14900K, 4K, Medium, Frame Generation on).
+- GPU HANG AT A MENU AFTER A QUICK SAVE, AND FLICKERING LIGHTS (Nexus 2026-12-21, 0.53.4: RTX 5090 617.42, 14900K, 4K, Medium, Frame Generation on).
   Log 22:50:58: 0x887a0006 (hung), VRAM 35%, last marker 'Blas tlas #6'. 5 s before: DLSS off/on twice, our buffers rebuilt at 3840x2160, DLSS-G viewport 0
   freed (result 31). Same shape as the menu-open hang below, but with NO Ray Reconstruction loaded (sl.dlss_d.dll missing, game's Streamline 2.2.0), so RR is
   not needed for it. 0.55.2's menu pause is not in their version. Flicker: lights flicker, F8 stops it; which effect unknown (asked).
@@ -150,14 +699,14 @@ bottom, with the version that fixed them. Full investigation notes up to 0.6.115
   Owner run 23:17-23:21: 18 DLSS switch-offs (17 came back; the last was the final menu), no device removal. The log ends in the pause menu: the owner quit from it.
   Same run, Insane: GI 179 ms a frame (5 fps), GI light cache answered ~40% for 10 s after the switch.
   0.57.8: Insane 4 -> 2 bounce rays (owner).
-- CRASH ON EVERY MENU OPEN (therealfluffybutt, Nexus 2026-12-21: 9800X3D, RTX 5070 Ti 16 GB, Medium, save inside a ship). The pause menu (Start) closes the game every time. No log yet: asked for Starlight.log, the crash log, and whether Frame Generation is on. May be the menu-open hang below. TEST BUILD 0.55.2: no plugin GPU work in full-screen menus, pause menu included. Owner 2026-12-21: all working; 25 menu openings, no crash or hang (the owner never saw this crash, so the fix itself is unproven). Same run: 113 shadow pops, 9 flickers, 8 character copy problems, none within 3 s after a menu; one 14 m object (record 105300) keeps changing ray mask. Not traced.
-- ENDLESS LOADING ON NEW GAME, PLAYER (NOMKAZ, Nexus 2026-12-20, 0.49.7, RX 6900 XT, about 100 SFSE plugins). Dump Diver
+- CRASH ON EVERY MENU OPEN (Nexus 2026-12-21: 9800X3D, RTX 5070 Ti 16 GB, Medium, save inside a ship). The pause menu (Start) closes the game every time. No log yet: asked for Starlight.log, the crash log, and whether Frame Generation is on. May be the menu-open hang below. TEST BUILD 0.55.2: no plugin GPU work in full-screen menus, pause menu included. Owner 2026-12-21: all working; 25 menu openings, no crash or hang (the owner never saw this crash, so the fix itself is unproven). Same run: 113 shadow pops, 9 flickers, 8 character copy problems, none within 3 s after a menu; one 14 m object (record 105300) keeps changing ray mask. Not traced.
+- ENDLESS LOADING ON NEW GAME, PLAYER (Nexus 2026-12-20, 0.49.7, RX 6900 XT, about 100 SFSE plugins). Dump Diver
   report only, no Starlight.log: repeated caught access violations at Starlight.dll+0x16a192 reading 0x60. Inferred (no
   0.49.7 symbols): PlaceGuarded calls GetFullName (vtable slot 0x0C = 0x60) on a cell / location / world with no vtable;
   soak monitor's place poll, on by default, still in the code. Caught by __except, so probably not why the load never
   ends. Ask them to try [Soak] bSoakMonitor=0, then Starlight off.
   0.61.4: lookup guarded and skipped on loading screens. Not run in game; not in the public version.
-- PAUSE MENU CRASH, PLAYER (therealfluffybutt, Nexus 2026-12-22, 0.53.4: 5070 Ti 621.24, 9800X3D, Medium): soak log only
+- PAUSE MENU CRASH, PLAYER (Nexus 2026-12-22, 0.53.4: 5070 Ti 621.24, 9800X3D, Medium): soak log only
   (no Starlight.log, so no DRED). Game's Streamline 2.2.0 with a stray sl.dlss_d.dll 2.14.16, so RR off. About 8 fps,
   105 ms RT GPU time (4K-sized buffers; render resolution not confirmed). RT paused 12:54:33, device removed 0x887a0006
   3 s later. 0.55.2 / 0.57.7 should cover it; neither is in the public version.
@@ -169,24 +718,19 @@ bottom, with the version that fixed them. Full investigation notes up to 0.6.115
 
   Research follow-up (parked, P58-P59). Both guide rebuilds preceded the menu-open log by 96 and 27 ms respectively.
   Effects off still allows the lamp copy. Check pending RR evaluation lists separately. Neither cause is established.
-
 - HANG NOT ON A LOAD (2026-12-19 20:09:29, 0.49.5, log "Starlight 2026-12-19 20.09.29.log", old timing): 1 s after alt-tabbing back
   from 5 minutes away; menu open, game had just freed DLSS / Frame Generation viewports and our buffers were rebuilt at
   2560x1440. 0x887a0006, last marker lightCopyPso #9, video memory 48 percent.
-
 - LOAD HANG HUNT (2026-12-19, owner): dev ini set to instant return (fRtSettleSeconds=0, fRtFadeSeconds=0, bRtFastReturn=1,
   iBlasBuildsAfterLoad=0; old copy: Starlight.ini.before-crash-test). Step 1: everything on, load until it hangs. Step 2: all effects
   off in the menu (scene still built). Then halve. About 15-20 clean loads before calling a setup safe.
-
 - 0.49.2 IN TEST (load hang): 32 mesh builds a frame and no scene build between a loading screen and the end of its wait.
   Check how long ray tracing takes to return, and load many times.
   1st load OK (19:37): wait over 542 frames after the screen (about 6 s), queue empty by then.
-
 - LOAD HANG ON 0.49.1 (2026-12-19 19:29:53, log "Starlight 2026-12-19 19.29.53.log"): first load of the session, 2.3 s after the loading screen closed, device
   removed 0x887a0006 (hung), page fault VA 0, Windows nvlddmkm 153. Last plugin marker "SFRT Blas AS build #8" (= the TLAS build). Video memory 46 percent.
   The 0.48.7 delayed resume was on (3 s), so this is inside the wait, while 20527 queued mesh builds and the TLAS were running. Workaround is not enough.
   Untried: spread the builds after a load much thinner and build no TLAS until the wait ends.
-
 - SLOWDOWNS, 2026-12-19 19:06 run (soak 19.06.07, 0.49.0, RTX 5080, 3440x1440):
   a) 19:09:59-19:10:08: every pass 6-60x slower, even the fixed-size RR guides (1.6 -> 94 ms); lamps 11 -> 637 ms. Same scene, video memory 61 percent, Medium, a
      dialogue open. Whole graphics card slow, cause unknown (also seen 01:56 the day before). The automatic test began after it ended. Next: log GPU clocks with nvidia-smi.
@@ -194,16 +738,13 @@ bottom, with the version that fixed them. Full investigation notes up to 0.6.115
      The range cut to x0.40 did not clearly free memory.
   c) Ultra in the crowded area: 17-19 rendered fps, ray tracing 30-40 ms of 53 (lamps 6-12, reflections 7-9, GI 6-7).
   d) Game stalls of 7-20 s (19:10:25, 19:15:20, 19:18:02, 19:19:46), no disk reads; cause unknown.
-
 - 0.49.1: dead bodies lost their shadows within 2.5 m (taken for your own first-person body). Fixed, not yet run. Check bodies up close, and that your own arms and
   weapon cast no shadow and stay out of reflections.
 - In the same recording (2026-12-19 19:20) a gun-shaped shadow lay on the floor in front of the player, probably the own first-person weapon. Not explained.
-
 - 0.49.0, TO CHECK IN GAME: loads; character shadows in crowds (slot lookup changed); lamps and sign lights unchanged; video memory over a long session (frees can now
   wait longer); run a benchmark for the new p50/p95/p99 columns and compare lamp ms with the last run; read the "[resume]" lines after loads. If a hang or crash
   repeats, one trial with [Debug] bHitNoGameBuffers=1.
   Left from the audit: P40, P41 (needs an outdoor scene with plants and grates), P42, S10.
-
 - 0.48.12 RUN, 2026-12-19 (soak 01.46.38, Gate To Stars, 3440x1440, FG on for most of it). Open:
   a) GPU SPIKE 01:56:36-40: every RT pass 10-60x slower for about 4 s (lamps 5 -> 310 ms, reflections 6 -> 74, GI 4 -> 53), 2 fps, then normal. Records in the RT
      scene rose 36500 -> 38200 at the same moment; record 6540 (~55 m, 1 m from the camera, mask solid -> effect) is one change there. Unproven. The automatic
@@ -213,18 +754,13 @@ bottom, with the version that fixed them. Full investigation notes up to 0.6.115
   d) Sun shadows stayed on the game's own ("PerSceneConstants not found") for about 50 s with no menu open (01:53:09-01:53:56). Check whether that was indoors.
   e) Character skinning: one 42 ms plugin frame (229 slot events at once, 01:53:55). Otherwise the plugin was over 10 ms in 5 of 223 hitches.
   f) Character copy guard: 30801 exploded copy-frames left out, 74 copies hidden until the next load (long-standing).
-
 - SHADER COMPILER: pinned to DXC 1.8.2502.8 in 0.48.11 (Windows SDK has 1.9). Water ripple speed fixed in 0.48.12.
-
 - Research recheck 2026-12-19. R1 still appears in the installed 0.49.7 RR guide. R2 and R3 reproduced offline on the
   unchanged shader. See docs/Starlight-0.49.5-Ray-Tracing-Research.md for the current evidence and timing limits.
-
 - Research, 2026-12-18 (docs/Starlight-0.48.9-Ray-Tracing-Research.md). Unfixed in 0.48.9. No attribution to the load hangs.
   R1. RrGuides at RtReflectDebug.hlsl 6846 combines mutually exclusive FORCE_OPAQUE and CULL_NON_OPAQUE flags. The installed blob uses 0x281. The opaque-only 0x280 candidate passed pipeline creation.
   R2. GiRestirSpatial at 5413 multiplies a contribution weight by the reciprocal of the forward solid-angle ratio. Independent geometry check in the report. Validate the isolated change against a fresh-ray reference.
   R3. The sign geometry cap loses energy for uneven triangles in a controlled panel test. Measure real meshes before changing the sampler (P51).
-
-
 - COMBINED AUDIT 2026-12-18 (Claude + ChatGPT): docs/AUDIT_2026-12-18_COMBINED.md (S numbers there). S1 (0.48.9), S2, S3, S8, S9 (0.48.10), S4 (0.48.11), S5 (lamps only), S7, S12 (0.48.12) fixed, in test. New beyond the entry below:
   S1 FIXED in 0.48.9 (profiler resolved timestamps never written); IN TEST: loads with the profiler on, monitor off. Released zips up to 0.48.3 still have it
   (bProfiler=0 in Starlight.ini avoids it). Possible load-hang cause, unproven.
@@ -232,14 +768,12 @@ bottom, with the version that fixed them. Full investigation notes up to 0.6.115
   S4 LampShadowHit reads triangle data on a miss. S5 partial scene bindings. S6 buffers treated as done without proof. S7 allocation failure paths.
   S9 waiting meshes are re-queued every scan. CPU timers count thumbnail time twice (glass CPU is really ~0.1 ms).
   The release zip in build/release has bRtFastReturn=1 and fRtSettleSeconds=1 (no 0.48.7 workaround).
-
 - Engineering review of 0.48.8 (2026-12-18, docs/Starlight-0.48.8-Engineering-Audit.md). Open, no code changes.
   A1. The profiler can resolve unwritten GPU timestamps. Reproduced with a CPU mock. The connection to the load hangs is unknown.
   A2-A5. Restore game state on lamp and sun exits, reject partial scene bindings and check ray status before reading triangle fields.
   A6. A queued mesh can be enqueued again while unchanged. Compare the pending key and keep one entry per slot.
   A7-A9. Expire stale slowdown samples, require completion for readbacks and retirement, and replace address rings and TLAS resources atomically.
   Timings. The CPU total double-counts monitoring under glass or sun. Actual settle time can differ from the configured seconds due to frame limits.
-
 - AUDIT 2026-12-18 (full report: docs/AUDIT_2026-12-18.md; nothing changed yet). New, not yet fixed:
   a) the automatic slowdown test is armed for players (soak monitor on, no development-copy check); on a card over 55 ms from the start it repeats every 45 s.
   b) the release zip ships with the soak monitor on (~1.5 ms CPU a frame) and the profiler on.
@@ -267,7 +801,6 @@ Open:
 - PERFORMANCE CANDIDATES (audit 2026-12-17, soak log of the 2560x1440 run, not built): scene (TLAS) full rebuild 2.64 ms GPU every frame, FAST_TRACE, 61,450 instances in 80,896 descriptors (also runs with RT off) - measure PREFER_FAST_BUILD (build and trace ms both) and a smaller margin; RT lamps 3.9 ms, two ray traversals per shadowed lamp (solid, then alpha-tested only) - measure the second one share; CPU: cpu_rt 7.5 ms a frame, soak monitor 1.7 ms with bSoakMonitor=1 as shipped (matters only CPU-limited).
 - 0.46.10 AT THE SAME RESOLUTION (Ryujin Lobby, 2560x1440, 2026-12-17 21:29, against 0.46.2): Ultra 40.3 -> 47.6 fps (end step 41.1 -> 47.9), reflections 5.34 -> 2.18 ms, Low 69 -> 77, Medium 53 -> 64, High 48 -> 56, Insane unchanged 18.8. No errors; the earlier unexplained freezes did not recur. One 635 ms GI frame when Insane switched back to Ultra (14 Dec had 777 ms there too). Published fps numbers are stale.
 - 0.46.10 BENCHMARK (Ryujin Lobby, 2026-12-17 21:18, 3440x1440): reflections ~3.0 ms on every level (0.46.2 at 2560x1440: 3.5-6.7). No errors, no hang, before/after pair 1.5 s (0.46.9 confirmed). Look not yet judged by the owner. Soak log: freezes of 2.4 s and 7.7 s with no menu open at 21:18:16-22, just before the benchmark measured (cause not looked into); a few single slow frames (reflections 32-51 ms, GI 27-50 ms); up to 769 characters nearby for 256 slots.
-- RED LIGHT LEAKS FROM AN AIRLOCK (owner, 2026-12-17, 0.46.9, Research Camp exterior, player 29.3 67.6 8.9; parked by the owner for now): RT on, the interior's red spot lamp lights the ground, rocks and pipes outside. Probe 21:13:28: lamp colour (4074,0,0) 4.18 m away adds 2.86 red; its shadow ray ends at 2.93 m (the 0.5.42 'last 30%' skip), 'reaches the lamp'. Inferred, not proven: the wall or floor is in the skipped 1.25 m. Owner: worse with RT lamps off (not explained). Proposed: a test key for full-length lamp shadow rays plus a probe line naming solid blockers in the skipped stretch; not built yet.
 - PERFORMANCE (0.46.10, IN TEST): reflection passes were identical (wasted); now one pass, same blend. Check ms and look. Mirrors trace again. Next candidates: TLAS fast build (test), RT lamps cost, soak monitor cost in the release. The fps numbers in the settings hints and Nexus text are stale after this.
 - RELEASE KEYS (0.46.7, owner; keys confirmed working in game): the release has F8, Alt+F11 (benchmark), Numpad 0-9 = the menu's settings (0 Reflections, 1 Bounce, 2 Lamps, 3 Sun, 4 Glass Reflections, 5 Ray Reconstruction, 6 Water, 7 Glass Refraction, 8 Reflection Amount level 1-5, 9 Quality Low-Insane) and Numpad . (probe). Every Ctrl / Alt combination works only with Starlight.dev. Known quirk: after a key press, setting the menu to the value it already had does nothing (the menu is read only when its value changes). Old entries below that mention Numpad 0-5 or F11 mean the pre-0.46.7 keys.
 - SOAK COUNTS FROM THE ASTRAL LOUNGE BENCHMARK (0.46.0, 2026-12-16; looked at, not fixed): (1) 135 'character copy problems' logged,
@@ -300,7 +833,6 @@ Open:
   buildings held out 12 frames by the size settle). Owner has not reported seeing it.
 - TWO FREEZES IN THE 0.39.0 RUN (soak 21.58.10, 0:01:16 2.0 s and 0:01:21 7.3 s, nothing busy): cause not looked into.
 - SPECKLED FLOOR REFLECTIONS after playing a while. 0.41.6: IN TEST.
-- JAGGED LINES THROUGH GLASS with Ray Reconstruction (stepped where the warp bends them): owner will come back to it.
 - CAVE PUDDLE REFLECTS A "BUILDING" (0.41.5): water hits large (~28 m) see-through objects, material 2979/1370,
   some learned "drawn solid" (mask 0x03). Nothing real there (owner). 0.41.7: IN TEST.
   STILL THERE in 0.42.0 (Subsurface Garage): water ray hits real modular walls ~25 m off (records 90365/92257,
@@ -503,367 +1035,22 @@ In test (built, waiting for a verdict):
 - Lamp sampling and GI cache checks (0.6.0-0.6.9): works; speed number and Neon / behind-wall checks never reported.
 - Every placed lamp casts shadows (0.6.74/0.6.75): kept on; Ctrl+Numpad 2 compares.
 
-
-=== NEEDS CONFIRMING IN GAME (fixed, not yet checked) ===
-
-- 0.6.64: huge flickering dark shapes on The Viewport cafe floor (flag banners must still shadow fully).
-
-- 0.6.63: Reflection Amount Less / Default / Maximum, default 20% stronger than before.
-
-
-0. PARKED: exploding shadow when shooting a robot (still there in 0.5.285). Known: first person only, while
-   shooting; human enemies too, not just robots (owner, 0.5.285, 22:43); Alt+Numpad 2 (RT flashlight off) stops it,
-   as do Numpad 2 and Alt+Numpad 6. In the human fight the copies' shapes were fine (shadow hits 97%+ on the body). Ruled out by logs or tests:
-   a robot or muzzle-flash light (0.5.277/278), robot copy pieces thrown or jumping (caught since 0.5.282), your own
-   arms' tag (0.5.283), your gun within 1.2 m of the flashlight (0.5.285). Left to try: what the flashlight's
-   shadow rays actually hit while it explodes (log the flashlight's blockers of every hit group, not only
-   characters), or no character shadows from the flashlight at all. The firefight frame rate was fixed in 0.5.273.
-0c. With Alt+Numpad 2 (RT flashlight off) the flashlight blinks in and out (owner, 0.5.284). Debug key only.
-0b. The first-person player tag (TLAS log "first-person player parts") read 0 at times in first person (0.5.282 log);
-   it held in the 0.5.283 run. Watch it.
-1. Water with the 0.5.260-0.5.265 cubemap changes: the water's cubemap protection now expires after 100 ms
-   and the glass swap no longer pauses near water. Check visible water: no black water, no flicker.
-2. Detail-level flips no longer reach shadows (0.5.244): watch for a shadow that keeps its old shape
-   for up to half a second after walking past.
-3. Contact shadows for the sun (0.5.243): watch for new speckles on floors and walls, at seams, rugs, decals.
-4. First-person flashlight from the shoulder (0.5.249): offset may look odd; could move left or onto the helmet.
-5. Flashlight softness and brightness (0.5.248/0.5.257): soft edge, about 30% of the game's stored brightness.
-6. Character copies: lowest-point log (0.5.245) still running; no floating copies seen so far.
-7. Older untested items from the plan: plant and dimpled-panel reflections (0.5.152), atrium tree glow
-   (0.5.154), Neon family 12 screen glow.
-
-
-=== STABILITY ===
-
-- (RE-RUN 2026-12-16 00:11, 0.44.8: the same benchmark at the same spot finished all 17 steps, Quality Medium 41 fps, no hang: the crash did not repeat; watch.)
-- (0.45.2: the soak thumbnail pass and the light copy now skip while a save loads or settles; the "scene ready" log line counts the skips. Check whether the load-screen hangs stop.)
-- (2026-12-16 01:45, 0.45.6, hang no. 4 today, after the 0.45.2 load-time skips, so those skips are not the fix. Pattern: both hangs inspected (01:15, 01:45) came 0.4-3 s after the log said
-  'slDLSSGSetOptions: Frame Generation ON' at the END of a load, and the DRED lists left unfinished were only 'nv.sl.dlss_g ... pacer command list' (op 0 of 186: the GPU never
-  got that far). Sessions that survived show the same ON. FG was ON although StarfieldPrefs.ini says uiFrameGenerationTech=0 (so something else turns it on: check the NVIDIA app / in-game menu).
-  Test: Frame Generation really OFF (log must show only 'Frame Generation OFF'), reload the Astral Lounge ~5 times.)
-- (2026-12-16 22:27, 0.46.4, hang no. 5: the game had just started and the owner loaded a save into an interior; 'scene ready' at 22:27:29, a second reset 3 s later, then
-  DEVICE REMOVED 0x887a0006 at 22:27:33, last pass 'lightCopyPso #9'. The log has NO Frame Generation lines, so Frame Generation was OFF: the Frame Generation theory
-  above is not the whole story. Changes in 0.46.x touch only the benchmark, pictures and text; the ten benchmark runs before it did not hang.)
-- (2026-12-16 21:51-22:29, 0.46.2-0.46.4, hangs no. 5-8 in an hour, every restart after the benchmarks: last plugin pass 'rrPso #10' (21:51), 'Blas tlas #6' (22:03), 'lightCopyPso #9' (22:27),
-  'rrPso #10' (22:28). All page faults at VA 0x0, none at a freed or live allocation. The last pass changes every time, so it is not one of our passes. Both 22:2x hangs came
-  right after a loading screen ended (the '[reset] ... after a loading screen' lines, 0.1 s and 1 s later); the benchmark sessions (one load each) did not hang. Frame Generation OFF in the 22:27
-  log. The windows event 'nvlddmkm 153' has appeared daily since 12-10. NEXT: owner loads the same save 5 times with Starlight disabled in MO2; if it also hangs, it is the game/driver (RTX 5080, driver 32.0.16.2147).)
-- GPU HANGS WHILE LOADING A SAVE (2026-12-16 00:23, 01:04, 01:15; 0.44.9, 0.44.16, 0.45.1): 'GPU DEVICE REMOVED 0x887a0006 (hung)', page fault VA 0, last pass
-  'SFRT Reflections lightCopyPso' or 'soakThumb', game in LoadingMenu, no frames for 2+ s, then the driver reset (Windows nvlddmkm 153). Not new: the
-  same event ID shows 2-10 times a day on 10-14 Dec (never tied to the reflection levels or the floor changes: the 01:15 one was ~11 s after the level was
-  applied but inside the load screen). Windows default GPU timeout (TdrDelay unset = 2 s). Next: look at what the plugin submits on the GPU during a load
-  (soak thumb, light copy) and skip it while 'scene loading or settling'.
-- WHOLE PC CRASHED DURING THE BENCHMARK (2026-12-15 22:41, 0.44.8, Astral Lounge (-36 150 121), 2560x1440, FG off): steps 1-13 finished (everything
-  on 33.5 fps ... Quality Low 49.1 fps). At 22:41:29.73 the benchmark switched Low -> Medium (character slots 16 -> 32, radius 10 -> 20 m; this
-  scene has 154 character candidates and ~460 character-slot events per frame); "the GPU hasn't finished frame 14189 yet", a 66 ms hitch,
-  no game frames for 2.1 s (22:41:32), then GPU DEVICE REMOVED 0x887a0007 (reset) at 22:41:36.9, DRED page fault at VA 0, last pass 'SFRT Reflections
-  soakThumb #1'. Windows logged Kernel-Power 41 (rebooted without a clean shutdown), no BugCheck: the PC froze / reset. The same step passed
-  yesterday (0.43.3, Run 1 Astral Lounge). New since then: reflections trace 1 ray per pixel on Low / Medium / High (0.44.4), TLAS 393216 first
-  allocation (0.44.5), soak monitor on without pictures (0.44.6). Not diagnosed. Next: re-run Astral Lounge; if it repeats at the Medium step, try
-  the same run with the soak monitor off (bSoakMonitor=0), then with iReflectionTraceScale/kScale 2 on Medium.
-
-- GPU HANG TWICE ON 0.37.8 (2026-12-12; soaks 21.18.47 and 21.19.47): 0x887a0006, last pass "SFRT Blas tlas #6" (TLAS compaction, source unchanged that day) both times: at about frame 60 while loading, and at frame 2953, about 10 s after coming back from alt-tab. 0.37.9 takes the 0.37.8 roof-check change out (may not be the cause). Watch.
-8. (Again 2026-12-09 on 0.6.102, 0.6.104, 0.6.105: in the reflection trace. 0.6.106: one session with load and alt-tab fine; watch.) GPU hang during a save load (21:01 on 2026-12-01, version 0.5.227). One-off so far, cause unknown;
-   the same save loaded cleanly right after.
-9. GPU hangs in the grate room (0.5.230/0.5.231, one froze the whole PC). Likely fixed in 0.5.232
-   (grate check capped); no repeat seen since, but not proven.
-10. Reflection debug views (Numpad 0 cycle) hang the GPU. Hidden behind [Debug] bReflectionDebugViews=0;
-    the hang itself is not fixed.
-
-
-=== VISUAL BUGS ===
-- DOUBLED REFLECTION IN WATER? (Nexus user mirt81, 0.53.4, New Atlantis fountain by the spaceport exit; not checked in game):
-  "Glass Reflections also affects water, rendered twice". Code: RT water runs inside the glass pass, so Glass off = the
-  game's own water; a water pixel gets no glass reflection on top. Possible: the game's own water reflection showing under
-  ours (only probes are blanked, colour dimmed 0.6). Test: Glass on, Water (Numpad 6) off / on at that fountain.
-
-- 0.43.14: boxy flicker on water = the glint cap read neighbouring pixels while other threads wrote them (race); now no neighbour reads. OPEN: parts of the held gun show as dark shapes in the water (the water sun ray / reflection hits the weapon); not looked into.
-- 0.43.13 (FIX IN TEST, owner tests Numpad 3/0/4): the circle is the water glint cap (RtReflectDebug.hlsl "0.37.28"), not the sun pass; fade instead of a hard 45-degree cut, second-darkest neighbour.
-- UNDERWATER SUN SHADOW FLICKERS IN SQUARES (0.43.12 FIX IN TEST: under water the sun is lit; 0.43.11 close stand-ins did not stop it; owner wants RT shadows only; owner, 2026-12-15 20:33, Abbas Seaweed Farm, position 818.9 -798.7 -13.9, 0.43.10):
-  looking down through water at a big dark slab: the sun shadow on it is wrong and flickers in blocky squares. Video
-  "Screen Recording 2026-12-15 203313.mp4"; probes 20:32:51 and 20:32:52. They show: the surface at the crosshair (5.9 m) is NOT in the
-  TLAS ("primary ray missed"), a water tile (instance 42669, family 6) is 4.7-4.9 m away, so it is seabed seen through water; 79-94 of
-  the 144 grid samples are sun-blocked, 20-23 primary misses, 25 primary/depth mismatches, 41-64 distinct blockers (mesh 11025 /
-  instance 68625 and 67480, material 291, 802 tris ~4 m, front faces 0.0-0.1 m from the surface; 26099/26101 mesh 10800/12914, 8 m).
-  The phantom detector (mask 0x10) catches none of them. Ideas: where the drawn surface is missing from the TLAS (or under water),
-  Owner video "Screen Recording 2026-12-15 204211.mp4" (0.43.11): the dark shadow only shows while moving and edges in a CIRCLE around
-  the player (inside lit, outside dark with blocky squares): the seabed is in the ray scene only within a radius, so beyond it the
-  surface is "missing" and stand-in blockers shadow it. 0.43.12 lights such water-covered pixels; if the circle is still there,
-  look at why the surface leaves the scene (VRAM range, size cull, BLAS build order).
-  keep the game's sun shadow instead of tracing; or mask the stacked copies of mesh 11025. Not looked into further.
-
-- WATER SHADOWS SLIDE WITH THE CROSSHAIR (owner, 2026-12-15 21:00-21:35, Abbas Seaweed Farm, parked by the owner; 0.43.20 does not fix it):
-  every shadow on the water (plants, poles, the barge, the big dark area to one side with a lit patch inside it) seems to move with the
-  crosshair, not with the world. Numpad 0 (RT reflections) and Numpad 4 (thin glass) remove ALL the water shadows; Numpad 3 (sun
-  shadows) does not. Videos "Screen Recording 2026-12-15 210228.mp4" and "211830.mp4"; probes 21:11 and 21:18: the seabed under the
-  water is not in the TLAS (primary ray missed or 0.41 m hit on the held gun), a water tile (instance 41607 / 41923 / 52988, family 6) is
-  4-5 m away, the sun ray is blocked by submerged objects (5.4 m across, 2 m above the seabed) or giant back faces.
-  Done: 0.43.13 circle gone (the glint fade), 0.43.14 boxes gone, 0.43.15 / 0.43.17 / 0.43.18 the held gun no longer in the water's sun and
-  reflection rays or the sun pass (owner: "gun shadow thing is gone"). Tried and wrong: 0.43.19 (cap on all water: worse), 0.43.20 (cap only
-  takes out a glint: still moves). Ideas: (1) test with the glint cap off (a one-line `false &&` in the water block, RtReflectDebug.hlsl "0.43.21");
-  (2) find why Numpad 0 / 4 remove all the water shadows: the water pass writes the whole water pixel, so the shadows may be a screen-space
-  copy of the previous frame (the reflection ray's screen lookup, ringLookup 5: on-screen hits take the old frame's colour, off-screen ones
-  are re-shaded, as the 0.6.35 copper wall); (3) take a clip while pressing Numpad 0 once.
-
-- ASTRAL LOUNGE DANCE SPOTLIGHTS (owner, 2026-12-15, parked): the small moving coloured spots on the dance floor show with RT
-  off (and with Numpad 2, the game's lamps) but mostly not with RT lamps on; RT on shows one soft blue wash instead. Videos:
-  "Screen Recording 2026-12-15 202302.mp4" (RT off 0-11 s, on from 12 s). Not caused by lamp history or the denoiser: Ctrl+Alt+Numpad 2,
-  Ctrl+Numpad 2 and Ray Reconstruction off brought nothing back. The spots ARE in the lamp list (pink 962/431/975 colour, lum 584,
-  cone start cos 0.867, game-shadowed, flags 0x6811xxxx, no gobo bit); every probe caught them at the cone edge (cos 0.83-0.92, light
-  about 0). Missing: a probe with a pink spot near the axis (hold Numpad . 10 s at the half-circle floor, dark floor albedo 0.05, 2.6-2.9 m).
-  Ideas: compare our cone/brightness with the game's; widen spot cones (ini key) as a test; two probes showed shadow rays blocked
-  by big objects (instance 10194 material 85, 10171 material 27).
-
-11. Shadow pops from objects switching detail level (family 7 materials 105/108/127/158 and others
-    switch meshes constantly). Partly covered by 0.5.244.
-12. Pop bursts while walking outdoors among plants (Va'ruun'kai: 100-250 per second); mostly not tied
-    to a scene change.
-13. Glass-tagged objects still switch between glass and solid about 77 times a run (new copies and mixed
-    materials).
-14. Sun shadows on a wall panel shift with the camera (seen 0.5.154; waiting on a clip).
-15. Distant building shadows in Jemison are wrong (beta blocker 9).
-16. Random shadows on the floor in MAST (beta blocker 10).
-18. Photo mode blurry and laggy (beta blocker 12).
-19. Video screens (family 7 flipbooks) don't light their surroundings or show in reflections properly
-    (beta blocker 5, parked). 0.6.11: screens and glowing signs now light their surroundings through the RT lamp
-    pass (bScreenLights, Ctrl+Alt+Numpad 7). To check: Neon at night, cockpits, monitors; speckle or flicker near
-    screens, things lit far too bright, PERF RT lamps. Animated flipbook screens may still not count.
-    0.6.11 in game: no visible difference (list held a random 256 of up to 688; a cap removed most of the light).
-    0.6.12: best 64 near the camera, cap fixed. Recheck with Ctrl+Alt+Numpad 7.
-    0.6.102 (screens learn from the camera view): GPU hang on save load; switched off in 0.6.103 (the save then loaded).
-    0.6.104: back as an opt-in test (Ctrl+Numpad +, waits 10 s after any load).
-    0.6.105: on by default (the 0.6.104 hang happened with it off). IN TEST.
-    0.6.106: moved into its own passes (0.6.105 hung in the reflection trace). IN TEST.
-    0.6.107: no change in game (the cause was wrong). Neon advert floor reflection still static.
-    0.6.108: black-metal advert panels show in reflections: CONFIRMED by the owner. Floor pink = a game lamp, static.
-    Neon soak 22:31 (also 22:20): small lamp-light pops (94) and 1-frame flickers (59), mostly single tiles, camera still.
-    GI 18.5 ms and RT lamps 6.9 ms at that spot (Insane).
-    Neon soak 22:24: 242 GI pops, 181 reflection pops, 53 reflection flickers; not yet looked into.
-20. Thin-glass flicker under smoke on the Neon walkway (parked; Numpad 4 removes it).
-21. Reflections of off-screen objects: our lamp lighting at reflection hits ignores light channels
-    (dialogue face lights can light walls) and metalness; a brightness cap hides the rest.
-22. Light watcher reports thousands of reflection/GI/lamp jumps per run; many are the game's own
-    blinking lights. Not sorted yet.
-
-
-=== FEATURES / PARKED ===
-
-23. RT water reflections (prototype, on, parked): barely noticeable; far water seems to reflect, near
-    water not. To do: probe near water, use the game's own wave normals (Water pass texture found),
-    glass in front of water, water when thin glass is off. Working water reflections = a B bump.
-    0.6.80: New Atlantis water (owner: "no difference with RT on or off", "a different water"): not a family 12
-    material 38 tile, so the RT water pass never runs there; the probes hit a 32 m type 0 material 76 mesh at the
-    surface. The probe now lists everything on the camera ray; next: give that water mask 0x40.
-    0.6.81: the water surface is a family 6 material 5 plane (hidden as a stand-in since 0.6.41). CONFIRMED: the
-    pools reflect. Owner: very blurry, lily pads under the reflection. IN TEST (0.6.82): own water blur (1.5 px),
-    roughness 0.03, ripples 0.05; the water ray reaches only 3 cm + 0.1% past the visible surface.
-    0.6.82: a little too sharp; pads still reflected. IN TEST (0.6.83): blur 2.0, roughness 0.04; a solid ray over
-    the last 0.5 m above the water keeps floating objects out of the water. CONFIRMED (lily pads clean).
-    0.6.84: blur 2.5, roughness 0.05 (owner: 25% softer). Left: game wave normals, glass over water, lakes check.
-    Owner 2026-12-10: wants the game's water reflections removed, RT only. Option: stop keeping the probe cubemaps in
-    the water passes (g_keepProbesPass and the water-table protection), as a test switch first. Risk: water the RT pass
-    doesn't find (mask 0x40: family 12 material 38, family 6 materials 5 / 7) turns flat dark. fRTWaterReplace (0.6)
-    only dims the game's water, cubemap included.
-    0.30.0: done for the baked probes (default; Ctrl+Numpad 8 compares); the sky cube is kept. Waiting: owner at water.
-    0.31.0: Water Reflections setting. Waiting: does Off / On work in the menu, and the fps difference at a pool.
-24. Flashlight settings (fade, brightness, shoulder offset) are fixed in the shader; could become ini
-    settings or our own flashlight mod.
-25. North star (after the beta): every light shadowed (ReSTIR), emissive surfaces as lights, multi-bounce
-    GI cache, sky light, one combined path tracer, better characters, lit fog and smoke.
-26. Per-effect settings in Gameplay Options: On/Off for each effect done in 0.6.42 (owner: on and off only, no
-    per-effect quality). Needs an in-game check.
-
-
-=== PLANNED FEATURES (found in research; details in docs/PLAN.md "Planned features from research") ===
-
-Research of 2026-12-19 in docs/Starlight-0.49.5-Ray-Tracing-Research.md. No runtime changes.
-P64. Your own character in first-person reflections (owner, 2026-12-22): in first person the game animates only the headless first-person rig; the third-person body stands in a T-pose. Options: reflect the rig (no head), or pose the third-person body from the rig's bones (needs bone matching). 0.62.9: test key Ctrl+Alt+Numpad 4 shows either body; waiting for the owner's look. Result (mirror): rig = arms and hands only; third-person body = T-pose, head missing or warped. Idea: keep the third-person body's last posed vertices while in first person. Built in 0.62.10 (mode 3); needs a look.
-P62. Skin in RT lamps (2026-12-21; highlights and F0 IN TEST 0.54.0, the rest not done): copy the game's type 3 path (two highlights, F0 0.028, colour deepening, red light through at shadow edges). P63 is the eye path. Details: RT_FINDINGS "Skin and eyes in the game's lamp shader".
-  0.54.0 first run (2026-12-21 21:24): a face probe read type 3, skin path used, albedo alpha 121 (two highlights 0.545 and 0.701 at rough 0.584). Picture not yet compared with skin shading off.
-P63. Eyes in RT lamps (2026-12-21): the game's type 4 path uses a second normal from the 4th G-buffer (iris) and a limbal darkening term; not read in full.
-P61. Bounce light on characters (AleGR93, 2026-12-21; IN TEST 0.55.0 with 8 fixed rays instead: looks alright, slight ghosting on face and suit, which the owner traced to the reflections pass): take it from the world bounce cache, which is stable where per-pixel rays were noisy on faces. Not tried.
-P60. Ray-traced ambient occlusion (owner question, 2026-12-20). Starlight has no AO pass of its own: the game's screen-space AO stays in its G-buffer, bounce light is occluded by real geometry, and leaves keep baked AO (vegAo). An RTAO pass would trace a few short rays per pixel (0.5 to 2 m) over the hemisphere, denoise it with the reflection/GI history or Ray Reconstruction guides, and either replace or multiply the game's AO term (t2.x of the G-buffer, see docs/RT_FINDINGS.md). Needs an on/off switch, a strength setting and a benchmark step; check the cost first, since bounce lighting already gives much of the same look. Research 2026-12-21: the game's Composite shader multiplies indirect diffuse (ours included) by min(baked AO, sampled occlusion x k + 0.1), most likely its GTAO; direct lamp, sun and specular light get none of the sampled part. 0.56.0: switches for the first four made no visible difference. 0.57.0: the AO pass is built (in test). Before an AO pass, A/B what fills dark areas in our lighting: ReSTIR GI visibility ray starting 0.1 m + 2% of distance out, the wide GI resolve blur, unoccluded ambient (fGIBounce) at GI hits, one shadowed lamp at GI hits (g_llShadowCap=1), unshadowed lamps past the strongest 4. Then, if still flat, short-range contact AO only (about 0.5 m).
-P59. Trace RR evaluations, viewport generations, tags and command-list submission before release. Defer frees only if an outstanding evaluation is confirmed. Deferred until the menu hang is revisited.
-P58. Isolate lamp capture with a dev-only bypass before any GPU work or descriptor edit. Pair markers around the dispatch and barrier. Trace self-sourced views and slot reuse. Deferred until the menu hang is revisited.
-
-Research of 2026-12-18 in docs/Starlight-0.48.9-Ray-Tracing-Research.md. All scratch results are offline only.
-P57. Measure pipeline library reuse for repeated launches on the same adapter and driver. Keep ordinary pipeline creation as fallback. Defer pending startup data.
-P56. Track surface correspondence across detail swaps and test a second sparse history layer behind moving occluders (P6 and P35). Longer-term research.
-P55. Guide new bounce directions using successful paths and fresh cosine samples with correct mixture weights. Research for P30. Longer-term research.
-P54. (0.50.0: built, fixed rates when still; no variance test.) Adapt the rough reflection update rate to reprojection, variance and hit stability. Preserve mirrors and force refresh on disocclusion (P11). Proposed.
-P53. (Not built: needs previous lamp state.) Compare the same light across frames to detect a local lighting change. Shorten affected history and test responsive cache entries (P28). Proposed.
-P52. (0.50.0: built.) Select GI neighbors by geometry compatibility from a larger pool at a fixed reuse budget. Check temporal correlation and thin edges. Proposed.
-P51. (0.49.13: built, 4-candidate version; a full per-mesh area table would also fix close range.) Sample glowing mesh triangles by area with the matching probability correction. Test solid-angle sampling for verified rectangular signs. Tested a synthetic panel.
-P50. (0.50.0: wider reuse tried; removed in 0.50.1, cost with no visible gain.) Guide lamp selection with tile history and fresh samples. Keep blocked-light correction separate from visible-light sampling (P42). Proposed.
-P49. (0.50.0: built.) Match lamp identity across frames. Reject ambiguous matches and handle reordered lights or changed power without reusing stale corrections. Proposed.
-P48. (0.49.11: done, about 4.5 ms saved on lamps at Ultra.) Use a smaller lamp shader for effective limits of four or two exact lights. Retain the full eight-slot fallback and the sampled shadow slot. Compiled smaller scratch variants.
-P47. Leaner lamp culling. (0.49.9: unused scores removed; the other tests are open.) Remove unused scores while both list limits are 512. Test direct tile writes, wave depth reductions and conservative depth masks separately. Compiled three scratch alternatives.
-
-P46. Stage only active sign lights per group. Test conservative tile lists if selection still dominates (2026-12-18). DONE 0.49.0 (first part: only live lights staged; tile lists not tried).
-P45. Resume RT when the new scene and GPU work are ready. Log the proposed decision first and keep a timed fallback (2026-12-18). LOG-ONLY STEP DONE 0.49.0.
-P44. Add raw benchmark frames, p50/p95/p99, valid sample counts, capture and guide timings and a plugin-disabled baseline (ChatGPT audit 2026-12-18). PARTLY DONE 0.49.0 (percentiles and frame count).
-P43. A repeatable picture test: fixed saves, benchmark shots, compared with the last version (audit 2026-12-18). TOOL DONE 0.49.0: tools/compare_pictures.py.
-P42. Fixed lamp ray budget: sample all lamps with reservoirs (ReSTIR DI), a step toward P30b (audit 2026-12-18).
-P41. Sun pass: trace toward the sun first, work out what is at the pixel only on a hit (audit 2026-12-18).
-P40. One per-pixel object buffer per frame, shared by sun, reflections, GI and lamps instead of each casting camera rays (audit 2026-12-18).
-P39. Easier install (Nexus comment, 2026-12-18): an optional script or installer that fetches the Streamline files from NVIDIA's release and puts them in place, with a backup. Check Nexus rules on scripts and NVIDIA's redistribution terms first.
-Every idea found while researching goes here, so none is lost. P numbers stay fixed; done ones move to
-RECENTLY CLOSED with the version.
-
-P1. Screens and glowing signs as lights: WORKS (0.6.12, owner: visible in a few places, looks good). Later:
-    tweak brightness, video (flipbook) screens, and their light in reflections.
-P2. ReSTIR GI (IN TEST, 0.6.13-0.6.14; bGIRestir, Ctrl+Numpad 1): bounce light reuses its best samples from
-    last frame and neighbours. 0.6.13: runs cleanly but no visible difference (the 48-frame history hid it).
-    0.6.14: history 16 frames while on, so GI reacts ~3x faster. 0.6.15: bright small sources bounce more
-    (cap 16x instead of 4x, fGIRestirMaxBright). Check: reaction speed, noise when still, more bounce from
-    screens and sunlit patches, no flicker spots or drifting blobs (if so, try fGIRestirMaxBright=8).
-P3. Bounce cache quality: IN TEST (0.6.38): stored and fill light blended instead of switched, cells fade
-    out instead of vanishing, cells 6x off their neighbours ignored, faster reaction to big changes. The
-    0.6.33 4-cell blend already hides the grid, so no jittered lookups.
-P4. GI ray-length jitter: CHECKED (0.6.38), not needed: bounce rays reach 100 m, no visible ring.
-P5. NOT ADVISED (0.6.97: our nudges cover the gap between the drawn mesh and the RT copy, not rounding error;
-    precise offsets would bring the LOD rings back). Robust ray start offsets (instead of fixed nudges): fewer self-shadow specks and light leaks at contacts.
-P6. Both detail levels in RT during the game's detail swaps: no shadow pops when an object swaps detail level.
-    0.6.109: measured, not built: back-and-forth swaps are gone (the holds work); revisit if a spot shows pops.
-P7. Fog and smoke lit and shadowed by RT lamps: steam and fog DONE (0.6.114, owner: "looked fine"; on by default since
-    0.6.115, Ctrl+Numpad - with Starlight.dev). Left: sun shafts in fog (sun there is unshadowed while RT sun shadows are
-    on); read the cost from the PERF lines.
-P8. Speed-ups for leaves and fences (opacity micromaps) and ray sorting (SER). Blocked: the game ships
-    D3D12 1.608, they need 1.619. NVAPI might allow micromaps anyway (unchecked).
-P9. BACK ON (0.32.1, owner; thin pane with the edge warp, ini only, iGlassRefraction=1). See P31. 0.32.2: thin 3 -> 10 cm (owner: looks good). 0.32.4: signs bend through glass but not their own face. 0.32.5: water behind a window bends too. Waiting: owner.
-P10. IN TEST (0.6.97, Numpad /). Roughness-dependent reflection ray range (research 2026-12-05): keep mirrors long range and shorten
-     rough-surface rays first. A/B the GPU time, distant detail and brightness transitions.
-P11. IN TEST (0.6.97, Numpad +; fixed half rate on rough surfaces). Adaptive reflection ray density (research 2026-12-05): use fewer rays on stable rough surfaces, keep
-     polished surfaces and newly revealed pixels full-rate. Test with Ray Reconstruction on and off.
-P12. MEASURING (0.6.97, Numpad - timing switch). Clustered lamps for secondary hits (research 2026-12-05): profile the per-hit light-list walk first,
-     then try a conservative 3D light grid with a fallback for overflow and hits beyond the grid.
-P21. IN TEST (0.6.99). Turn the game's remaining light off (owner 2026-12-09): Ctrl+Numpad * = its ambient fill in
-    bounce light, Ctrl+Numpad / = its fill lamps (0.6.100: all on / spot lamps stay / all off, since
-    real fixtures are flagged as fill too). 0.6.101: "spot lamps stay" was the default; 0.6.130: all on again (owner), since visible lamps went dark. Glass, water, smoke and fog
-    are still lit by the game.
-P19. Glow light range and strength as settings (2026-12-08, from the "Rabbit's Real Lights" RT WIP 04 post on
-    r/starfieldmods): it advertises emissive lighting with on/off, strength 0-16 and range 6-200 m. We have the
-    light itself (P1, bScreenLights, fScreenGlowBoost, fEmissiveScale) but no range setting and no menu entry. Idea:
-    a range setting and a clearer strength scale, then put both in the P17 menu.
-    0.6.85: range done, as part of the quality level, not a setting (owner): Ultra 200 m, other levels 60 m.
-    Strength left as is (fScreenGlowBoost in the ini).
-P20. Side-by-side shots at the same spots (2026-12-08, same post): Jemison Mercantile kiosk (cyan sign spill on the
-    wall, floor reflecting people), Terrabrew Coffee (yellow strips lighting the room, window reflections) and the
-    lounge with the orange sofa (mirror floor reflecting the lit table rim). Take ours, RT on and off, to compare
-    and fix gaps: the coloured spill from big signs onto nearby walls is the most visible thing in theirs.
-    IN TEST (0.6.88): the 8 strongest signs near the camera are always considered per pixel (was ~25% of pixels
-    with 128 listed), so the spill next to a sign is steadier and shows. Shots still wanted to compare.
-P18. Plants cast shadows from every lamp (owner 2026-12-08, ferns in the spaceport planters): RT lamps only shadow the
-    lamps the game shadows; the ferns' wall lamps are unshadowed fill lights. Idea: leaf and fern shadows only, for the
-    strongest such lamp per pixel. DONE (0.6.73, owner confirmed); 0.6.74 shadows every lamp (Ctrl+Numpad 2 off).
-P17. Settings menu in OSF Settings (owner, 2026-12-08), with screenshots showing what each setting does. OSF
-    Settings 1.2.0 can host the settings but cannot show pictures. Owner asks its author (ozooma10) for that, and
-    decided 2026-12-08 to wait for pictures before moving the settings.
-    IN TEST (0.6.125): OSF Settings 1.3.0 shows pictures; Starlight has its page.
-    TO DO (owner, 2026-12-10): a run to take better preview pictures. Needed: Sun Shadows (steady sunlight) and
-    Reflection Amount Less / Medium / Maximum (none yet); clearer Bounce Lighting, Ray Reconstruction and Glass pairs.
-    Preview shot run built (0.6.127, Alt+Numpad 7). New pictures in 0.6.128. Sun Shadows added in 0.6.129.
-    RT Lamps redone in the Lodge (0.6.132). DONE: BC7 pictures from several places (0.6.133-0.6.136).
-P16. Better logs for beta reports (2026-12-07): PC and driver at the top, other injected overlays and SFSE
-    plugins, player position and cell with every probe, a one-line session summary, user name removed from paths.
-    In test (0.6.68).
-P15. Fireplaces and fires flicker (owner idea 2026-12-06; the game itself holds them steady): vary the fire
-    lamp's light over time in the lamp pass, so lighting, shadows and reflections move. Needs a probe by a fire to
-    tell fire lamps from other warm lamps. DONE (0.6.61, owner confirmed).
-    Reopened 2026-12-09 (owner, braziers by The Keep: "should flicker more often and more noticeably"): their lamps
-    have 8.8% blue and failed the 2% fire test. 0.6.91: 10% test, +-85% three-layer flicker, fires out of step.
-    CONFIRMED (owner, 0.6.91: "fire looks good").
-P14. IN TEST (0.6.97, Numpad *). Glowing window panels light the room (found 2026-12-06, greenhouse): bounce rays pick up the light of a
-    backlit pane they pass through, learned from what is on screen. Not started.
-P13. NOT ADVISED (0.6.97: needs a noise texture the root signature has no room for, and structured noise made a dot
-     grid under Ray Reconstruction in 0.6.31). Spatiotemporal blue-noise sampling (research 2026-12-05): A/B against hash + R2 on glossy reflections
-     at the same ray count; check grain while still and crawl while moving.
-P22-P29 come from the research pass of 2026-12-09 (sources in docs/PLAN.md); in order of expected value.
-P22. TRIED AND REMOVED (0.6.117-0.6.119): distance-aware mips for leaf and fence alpha tests were ~5% slower and the
-     owner saw no gain.
-P23. Opacity micromaps through NVAPI (see P8). NVAPI 520+ has them without a newer D3D12; not confirmed that they work
-     with our inline ray queries. Start with a small experiment. Large work, possibly the largest gain in foliage.
-P24. DONE (0.25.0 / 0.25.1, owner confirmed). Compact the static BLASes. NVIDIA reports up to about half the memory, no change in frame rate.
-P25. TRIED AND REMOVED (0.25.6-0.25.7): bounce light trace was 1-3% slower. Was: 16x8 thread groups for the ray passes (NVIDIA's suggestion; we use 8x8). Keep only if PERF drops.
-P26. Specular motion vectors for Ray Reconstruction instead of hit distance only (NVIDIA calls them better): sharper,
-     less swimming in moving reflections.
-P27. Measure character BLAS cost (rebuilt each frame); if large, refit with a periodic rebuild. Also TLAS build is
-     about 2.7 ms in Neon, over NVIDIA's 2 ms budget for all build work: look at instance culling.
-P28. Bounce cache ideas from NVIDIA SHaRC: fill it from a sparse set of rays, and only use it when the ray is longer
-     than a cache cell. Ideas only unless its licence allows more.
-P29. AMD: Ray Reconstruction is NVIDIA only. AMD's FSR Ray Regeneration (DX12, RX 9000 and up) is the counterpart.
-     After the NVIDIA release.
-     Checked 2026-12-10 (Ray Regeneration 1.2.1, FSR SDK 2.4): RX 9000+, DX12 SM 6.6, Windows 11. Denoise only, upscaling
-     runs after it. Needs diffuse and specular as SEPARATE noisy signals without albedo (hit distance in alpha for
-     indirect), plus linear depth, motion vectors with depth delta, normals + roughness, both albedos. So it would sit
-     inside our own passes (replacing our temporal filters), not at the upscaler like DLSS-RR. AMD's table, RX 9070 XT:
-     all four signals 3.7 ms at 1920x1080, 7.2 ms at 2560x1440. DLLs may be shipped in binary form with the notice.
-     Needs an RX 9000 tester; first confirm Starlight runs on AMD at all.
-     https://gpuopen.com/amd-fsr-rayregeneration/
-P31. Glass refraction, another try (owner didn't like the look; off, iGlassRefraction in the ini). Findings in
-     docs/future/GLASS_REFRACTION.md. Ideas: uneven or rippled glass, or only thick doors and curved glass.
-P32. A thin red reflection for turret lasers (left out of ray tracing since 0.24.15; needs a thinned copy of the beam).
-P30. Path tracing (owner, 2026-12-10), in three steps:
-     a) Real extra bounces: bounce-light rays that land off screen follow 2-3 real bounces instead of the cache's
-        guess. Chosen to do first; being built.
-     b) One full path tracer: a top mode replacing bounce light, RT lamps and reflections with one path per pixel.
-        Weeks of work, much slower, leans on Ray Reconstruction.
-     c) Photo path tracer: standing still or in photo mode, the picture builds up over seconds with many bounces.
-
-
-=== PERFORMANCE ===
-
-- Insane quality cost (0.6.87 run, 2026-12-09, New Atlantis, 3440x1440 DLSS Quality, RTX 5080): GI 21.6-22.8 ms
-  (Ultra 4.5 ms), RT lamps 6.6, reflections 5.4-6.0, TLAS 2.2-2.9 (Ultra 1.6); frame 31-42 ms rendered (24-32 fps,
-  about double shown with Frame Generation). VRAM rose to 11.6 of 14.5 GB (80%; at 90% the scene range shrinks).
-  The 256 character slots are still full (760-1246 characters within 100 m); the copy guard left out up to 5849
-  exploded copy-frames and banned 26 copies after the second load (hidden, not drawn). Options if it is too slow:
-  GI 3 rays at full resolution (~-25% GI), or characters within 60 m. Owner: Insane looked better; keeping it.
-- First start after a shader change: the RT pipelines took 55 s to build (0.6.87), so GI, lamps, reflections and
-  glass were off for the first ~30 s in game. Once per update; later starts use the cache.
-  0.6.88: compiled in parallel: no gain, the lamp shader alone takes 56 s (all others < 0.5 s); the note fired on the
-  main menu, unseen. IN TEST (0.6.89): every other RT effect starts at once, the lamps follow when compiled; the
-  note shows only in game. Cause found: the lamp loop unrolled 9x (138 inline ray traces). IN TEST (0.6.90): a real
-  loop; measured 64.6 s -> 3.5 s cold. CONFIRMED (0.6.90 log): 3.0 s in game, lamps 2-6 ms as before.
-
-26b. New Atlantis plaza (0.6.37 run): 23 fps with RT vs 56 with F8 off. RT passes ~26 ms: sun shadows 5.8,
-    bounce light 6.9, lamps 5.3, reflections 4.9 (300+ people around). IN TEST (0.6.40, part 1): sun shadows
-    send 2 rays first and only shadow edges get all 8; reflections from rough surfaces skip lamp shadow rays.
-    Part 1 measured: sun shadows 5.8 -> ~2 ms, plaza frame 43 -> 37-42 ms. IN TEST (0.6.41, part 2): bounce
-    light checks only the strongest lamp at its hits, and Ultra uses 3 bounce rays per block instead of 4.
-    Lamps (4-6 ms) are next if needed.
-
-27. RT costs about 9-22 ms of GPU time per frame (GI and reflections largest). Options when needed:
-    fewer GI rays or lamp shadow rays at Ultra.
-28. CPU spikes after loads (mesh scan, ~30 ms every 10 frames for a while).
-29. The soak monitor itself costs ~2-3 ms CPU per frame (off for release).
-
-
-=== RELEASE / HOUSEKEEPING (beta checklist; the beta ships when the owner says, no fixed version since 2026-12-05) ===
-
-- 0.6.117 ran without errors; 0.6.119 only removes the leaf experiment. GitHub is at 0.6.63.
-- Nexus page draft: "NEXUS DESCRIPTION.txt". Push to GitHub before the page links to the source.
-- Decide whether to bundle the Streamline/DLSS files; check NVIDIA's terms (Streamline is MIT; nvngx_* differs).
-- No AMD testing yet. The particle light texture is read as typed R11G11B10: check for support before a wide release.
-- Add release tags / GitHub releases, a build check on GitHub, and note which CommonLibSF commit is vendored.
-- After the push: split main.cpp and RtReflectDebug.hlsl.
-
-30. A full one-hour soak run on the latest version (Neon, New Atlantis, outdoors, loads, menus, photo mode).
-31. Outdoor performance numbers for the Nexus page.
-33. Remove or quiet the temporary diagnostics before release: water survey and cube slot logs, the
-    lamp pass centre record and flashlight terms, the character lowest-point log, the [charshadow] log (0.5.278).
-35. Tester feedback: the RTX 5090 tester build (zip in build/tester) is waiting to go out / come back.
-
-P34. (rest) Layered materials and normal maps on reflections other than water, and bounce light: still first layer only.
-P35. (rest) Screen memory: water 0.39.0, main reflections 0.40.0 (owner: "Loads and looks right"). Still without it:
-    glass panes, bounce light. Memories never expire (old look until the spot is on screen again).
-P36. RT in the inventory and character menus: the character preview there is not ray traced (owner, 2026-12-13).
-P37. Helmet visor reflections and refraction (owner, 2026-12-13; tried 0.41.0-0.41.2: never drawn, 0.41.2 crashed).
-    Visor = family 12, 84-tri / 70-vertex skinned mesh ~4 cm before the face; kind rules in BuildInstances are rigid-only.
-
-P38. A separate "log everything, read by an AI" diagnostic mod (owner, 2026-12-17; NOT part of Starlight, a possible side project after the beta settles). Idea: an SFSE plugin that records a whole session (frame times and hitches by place and cell, RAM / VRAM, CPU, loaded plugins and SFSE DLLs, system and driver info, load times, crash context) in a structured, compact log plus an automatic summary short enough to paste into an AI. Starlight's soak monitor and its Soak Report (html / md) already do this for Starlight; most of Soak.cpp (about 1,770 lines) is tied to Starlight, so the generic part would have to be pulled out. Search on 2026-12-17 found no Starfield mod that logs frame time and stutter by place (only a memory / CPU monitor, mod 14025 and 14925, and general tools: RTSS, CapFrameX); not checked in depth. Open questions: size of an "everything" log, privacy (Starlight already strips the user name), overhead, support load of a second mod.
-
 === RECENTLY CLOSED (for reference) ===
+- 0.83.3: character refit (P72) ON BY DEFAULT. RTX 5080 lounge: RT 20.20/19.53 -> 18.69 ms, 87% of updates refits.
+  Robot fight (owner): no hang, a little shadow exploding, far less than before; not compared with refit off. Not tried
+  on AMD or the 3080: watch testers for exploding or wrong character shadows.
+- 0.83.1: bounce light cache (P76) ON BY DEFAULT. RTX 5080: lounge 31.7 -> 34.0 fps (bounce 4.87 -> 3.05 ms), New
+  Atlantis 35.8 -> 36.7 (3.70 -> 2.94); owner: looked right in play. Not tried on AMD or the 3080: watch testers' logs.
+- 0.81.4: F8 / RT off frees the screen-size RT buffers. CONFIRMED 0.83.0 (2026-12-26 18:14, RTX 5080): three times with
+  all effects on, 417 MB freed each time, all effects returned. Not tried across a resolution or upscaler change.
+- 0.82.1: effects switching off at game start. CONFIRMED 0.83.0 (2026-12-26 17:27): five numpad keys read as held
+  again, were ignored, nothing went off. Why they read as held is unknown.
+- 0.79.1: 104 "character copy problems" in the 23:35 run were a false alarm in the soak monitor (usual size kept by a
+  reused mesh number). Seen in the same run, not looked into: the copy guard left out 526 copy-frames as exploded between
+  23:35:34 and 23:36:01, then none (benchmark steps with ray tracing switched off and on).
+- 0.64.7 (owner, 2026-12-24: "working correctly now on low"): light through a ship's loading ramp (New Atlantis, night).
+  The ramp is an animated mesh and needs a shadow copy. 0.64.6 ranks the player's own body and hidden rig last (Medium
+  fixed); 0.64.7 raises copy slots to Low 32, Medium 48. Frame rate in crowds on those levels not yet checked.
 - 0.49.5 (owner, 2026-12-19): black dashes on off-screen walls in reflections gone (off-screen brightness cap).
 - 0.49.3 / 0.49.4 (owner, 2026-12-19): ghost copies on polished floors gone, less grain while moving.
 - EBBSIDE LOAD CRASH: FIXED in 0.44.5 (owner, 2026-12-15: "got into Ebbside, working"). The load asks for ~310000 TLAS instances; the buffers grew

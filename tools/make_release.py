@@ -53,19 +53,19 @@ readme = f"""Starlight - Starfield Ray Tracing {ver}
 
 Real-time ray tracing for Starfield: shadows, reflections, bounce lighting and lamp lighting.
 
-EXPERIMENTAL BETA, TESTED ON NVIDIA CARDS ONLY. I made it on an NVIDIA RTX 5080 and have never run it on an AMD card, so I do not know how it behaves there.
+EXPERIMENTAL BETA. I made it on an NVIDIA RTX 5080. AMD cards have had very little testing: ray tracing is much slower on them, and Bounce Lighting and RT Lamps start off there.
 
 I NEED YOUR HELP TESTING IT. Whatever card you have:
 - Send me your log (see HELPING TEST below). Even a session where nothing went wrong helps.
 
 Everyone who sends me a log or a benchmark gets a shout out on the Nexus page. Tell me the name you want listed.
-- Run the benchmark if you have 5 minutes: press Alt+F11 and leave the game alone.
+- Run the benchmark if you have a few minutes: press Alt+F11 and leave the game alone.
 - Tell me about anything that looks wrong: aim at it, press Numpad . (period), then send me your log with a note of where you were.
 
 REQUIREMENTS
 - Starfield 1.16.244 (Steam). On any other game version Starlight stays off.
 - SFSE (Starfield Script Extender) for 1.16.244, and Address Library for SFSE Plugins. Start the game through SFSE.
-- A graphics card with hardware ray tracing (NVIDIA RTX 20 series or newer recommended; AMD RX 6000 or newer is untested).
+- A graphics card with hardware ray tracing (NVIDIA RTX 20 series or newer recommended; AMD RX 6000 or newer is barely tested).
 - Recommended: OSF Settings 1.3.0 or newer (a Starlight menu with preview pictures; press F10).
 - Optional, NVIDIA only: DLSS Ray Reconstruction. It needs NVIDIA's Streamline 2.14.16 files, which are NOT in this download:
   https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16 . The install steps are on the Nexus page.
@@ -78,7 +78,7 @@ USE
 - Load a save and ray tracing is on.
 - Keys (NumLock on for the numpad; each key shows a message on screen):
     F8         all ray tracing off / back on, to compare with the game's own look
-    Alt+F11    hands-off benchmark (about 4.5 minutes), again to cancel
+    Alt+F11    hands-off benchmark (about 4 minutes, longer on AMD), again to cancel
     Numpad 0   Reflections on / off
     Numpad 1   Bounce Lighting on / off
     Numpad 2   RT Lamps on / off
@@ -96,7 +96,7 @@ USE
 
 HELPING TEST
 1. Send me your log. It is Documents\\My Games\\Starfield\\SFSE\\Logs\\Starlight.log and is rewritten each time you start the game, so copy it right after you quit (older logs are in the "Starlight Logs" folder beside it). Upload it to a file-sharing site such as Google Drive or pastebin.com and post the link on the Nexus page. Say what graphics card and driver you have.
-2. Run the benchmark (about 4.5 minutes). Load a save, stand still, press Alt+F11 and do not touch the mouse or keyboard. Then send me the newest "Bench <date and time>" folder from the "Starlight Logs" folder (results.csv is the important file) with Starlight.log. For numbers I can compare use 2560x1440, DLSS Quality, Frame Generation off, but any setup helps.
+2. Run the benchmark (about 4 minutes, longer on AMD). Load a save, stand still, press Alt+F11 and do not touch the mouse or keyboard. Then send me the newest "Bench <date and time>" folder from the "Starlight Logs" folder (results.csv is the important file) with Starlight.log. For numbers I can compare use 2560x1440, DLSS Quality, Frame Generation off, but any setup helps.
 3. Report what looks wrong. Press F8: if it goes away it is Starlight. Aim at it and press Numpad . (the probe), take a screenshot with ray tracing on and one with it off, then send the log as above. If the game crashed, add the newest file from Documents\\My Games\\Starfield\\SFSE\\Crashlogs.
 
 UNINSTALL

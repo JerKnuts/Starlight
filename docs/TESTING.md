@@ -2,6 +2,10 @@
 
 A fixed routine to run after each batch of fixes and before every release. It shows whether a change made anything else worse, and it produces the screenshots and numbers for the Nexus page.
 
+> **Out of date since 2026-12-19:** the owner reinstalled Mod Organizer. The `RT Clean` and `okok` profiles and the
+> RT01-RT10 saves below no longer exist. The clean profile is now `Starlight Clean`. Testing today is the owner playing
+> with the soak monitor on, and the Alt+F11 benchmark. The table and results below are kept as a record.
+
 ## The clean profile
 
 MO2 profile **`RT Clean`** (`C:\GTS\profiles\RT Clean`, created 2026-11-28) runs the game with only:

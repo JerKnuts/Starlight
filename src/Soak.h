@@ -85,6 +85,10 @@ namespace rt::soak
         kGpuBlas = 0, kGpuTlas, kGpuSun, kGpuSoft, kGpuReflections, kGpuGi, kGpuLamps, kGpuGlass, kGpuCapture, kGpuGuides, kGpuAo, kGpuChannels
     };
     void GpuMs(GpuChannel ch, double ms);
+    // 0.69.0: the parts inside the "tlas" channel. Kept apart so that totals over the channels don't count them twice.
+    enum ScenePart : std::uint32_t { kSceneSkinning = 0, kSceneCharacterBlas, kSceneInstanceList, kSceneTlasBuild, kSceneParts };
+    void ScenePartMs(ScenePart part, double ms);
+    void BenchReadScene(double (&ms)[kSceneParts]);
     void GpuSlow(const char* pass, double ms, double usual);  // 0.25.8: one GPU timing far above its usual
     std::uint32_t SlowRayFrames();                            // 0.26.0: bounce ray passes over 4x their usual, so far
     // 0.6.122: pops + flickers so far in the shadow, reflection, GI and lamp watchers; false with the monitor off.
@@ -121,7 +125,7 @@ namespace rt::soak
 
     // 0.5.208: a character shadow copy's object-space size this frame (from SkinVertices.hlsl).
     void NoteCharacterBounds(std::uint64_t frame, std::uint32_t instance, std::uint32_t mesh, std::uint32_t slot, float dist,
-        const float ext[3], std::uint32_t nonFinite, bool leftOut = false, float restSize = -1.0f);  // 0.5.272: + left out, bind-pose size
+        const float ext[3], std::uint32_t nonFinite, bool leftOut, float restSize, std::uint32_t shape);  // 0.5.272: + left out, bind-pose size
 
     // 0.5.208: where the player is and which menus are open (read on the game's main thread).
     struct GameState
@@ -135,7 +139,7 @@ namespace rt::soak
     // 0.5.208: every ini setting into the log (at start), or one line about a change.
     void SettingsSnapshot(std::string_view why);
 
-    enum ProbeKind : std::uint32_t { kProbeUser = 0, kProbePop = 1, kProbeSweep = 2, kProbeMark = 3 };
+    enum ProbeKind : std::uint32_t { kProbeUser = 0, kProbePop = 1, kProbeSweep = 2, kProbeMark = 3, kProbeSlow = 4 };
     struct ProbeRequest { float u = 0.5f, v = 0.5f; std::uint32_t kind = 0, id = 0; };
     bool TakeProbeRequest(ProbeRequest& out);
     void OnProbeResult(const ProbeRequest& req, const std::uint8_t* data, std::size_t sampleBytes, std::uint32_t gridX, std::uint32_t gridY);
