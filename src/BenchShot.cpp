@@ -1,10 +1,12 @@
 #include <SFSE/SFSE.h>  // CommonLibSF must come before any Windows headers
 #include "BenchShot.h"
 #include <Windows.h>
+#include <shellapi.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <cstdint>
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -12,6 +14,7 @@
 #include <vector>
 
 #pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "windowscodecs.lib")
 
 namespace rt::bench
@@ -55,6 +58,25 @@ namespace rt::bench
         bool         g_noticePictures = false;
         std::wstring g_results;  // 0.72.0
 
+        struct Line { std::string key; std::wstring text; ULONGLONG until; };
+        std::vector<Line>     g_lines;  // 0.101.5: messages for the player, under g_noticeLock
+        std::atomic<bool>     g_noWindow{ false };
+        constexpr std::size_t kMaxLines = 5;
+
+        // 0.101.5: the banner is a window of its own, so it cannot be seen over exclusive full screen; under Wine (Linux,
+        // gamescope) a second window may not show either.
+        bool BannerCanShow()
+        {
+            static const bool wine = GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != nullptr;
+            QUERY_USER_NOTIFICATION_STATE state{};
+            return !wine && !g_noWindow.load() && !(SUCCEEDED(SHQueryUserNotificationState(&state)) && state == QUNS_RUNNING_D3D_FULL_SCREEN);
+        }
+
+        HFONT MessageFont(int size)
+        {
+            return CreateFontW(-size, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+        }
+
         HFONT ResultsFont(int size)
         {
             return CreateFontW(-size, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Consolas");
@@ -66,30 +88,43 @@ namespace rt::bench
             static bool panel = false;  // 0.72.0: showing the results, not the banner
             static std::wstring shown;
             static int fontSize = 14;
+            static bool lines = false;     // 0.101.5: showing messages for the player
+            static ULONGLONG lastTick = 0;
             if (msg == WM_CREATE) {
                 excluded = SetWindowDisplayAffinity(wnd, 0x11 /* WDA_EXCLUDEFROMCAPTURE */) != FALSE;
                 return 0;
             }
             if (msg == WM_TIMER) {
                 std::wstring text;
-                bool         pictures = false, results = false;
+                bool         pictures = false, results = false, messages = false;
+                const HWND game = GetForegroundWindow();
+                DWORD      process = 0;
+                const bool front = game && GetWindowThreadProcessId(game, &process) && process == GetCurrentProcessId();
                 {
                     std::lock_guard lock(g_noticeLock);
                     results = g_notice.empty() && !g_results.empty();
                     text = results ? g_results : g_notice;
                     pictures = g_noticePictures;
+                    const ULONGLONG now = GetTickCount64(), gone = lastTick ? now - lastTick : 0;
+                    lastTick = now;
+                    if (!front) for (Line& l : g_lines) l.until += gone;  // 0.101.5: not seen, so its time stands still
+                    std::erase_if(g_lines, [now](const Line& l) { return now >= l.until; });
+                    if (text.empty() && !g_lines.empty()) {
+                        messages = true;
+                        pictures = false;
+                        for (const Line& l : g_lines) text += (text.empty() ? L"" : L"\n") + l.text;
+                    }
                 }
+                lines = messages;
                 if (results != panel) {  // the banner stays out of captures, the results do not
                     panel = results;
                     excluded = SetWindowDisplayAffinity(wnd, results ? 0 /* WDA_NONE */ : 0x11) != FALSE && !results;
                     shown.clear();
                 }
-                const HWND game = GetForegroundWindow();
-                DWORD      process = 0;
                 RECT       rc{};
                 POINT      corner{ 0, 0 };
-                const bool show = !text.empty() && (results || excluded || !pictures) && game && GetWindowThreadProcessId(game, &process) &&
-                                  process == GetCurrentProcessId() && GetClientRect(game, &rc) && ClientToScreen(game, &corner);
+                const bool show = !text.empty() && (results || excluded || !pictures) && front &&
+                                  GetClientRect(game, &rc) && ClientToScreen(game, &corner);
                 if (!show) {
                     if (IsWindowVisible(wnd)) ShowWindow(wnd, SW_HIDE);
                     return 0;
@@ -109,7 +144,22 @@ namespace rt::bench
                     h = (std::min)(static_cast<int>(box.bottom) + 2 * fontSize, static_cast<int>(rc.bottom));
                     top = (rc.bottom - h) / 2;
                 }
-                const bool changed = text != shown || !IsWindowVisible(wnd);
+                if (messages) {  // 0.101.5: as big as its text, at most 3/5 of the screen wide (longer ones wrap)
+                    fontSize = (std::max)(14, static_cast<int>(rc.bottom) / 48);
+                    const HDC   dc = GetDC(wnd);
+                    const HFONT font = MessageFont(fontSize);
+                    const HGDIOBJ before = SelectObject(dc, font);
+                    RECT box{ 0, 0, rc.right * 3 / 5, 0 };
+                    DrawTextW(dc, text.c_str(), -1, &box, DT_CENTER | DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX);
+                    SelectObject(dc, before);
+                    DeleteObject(font);
+                    ReleaseDC(wnd, dc);
+                    w = static_cast<int>(box.right - box.left) + 2 * fontSize;
+                    h = static_cast<int>(box.bottom - box.top) + fontSize;
+                }
+                RECT old{};
+                GetClientRect(wnd, &old);
+                const bool changed = text != shown || !IsWindowVisible(wnd) || old.right != w || old.bottom != h;
                 shown = std::move(text);
                 SetWindowPos(wnd, HWND_TOPMOST, corner.x + (rc.right - w) / 2, corner.y + top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
                 if (changed) InvalidateRect(wnd, nullptr, FALSE);
@@ -129,6 +179,17 @@ namespace rt::bench
                 const HGDIOBJ before = SelectObject(dc, font);
                 SetBkMode(dc, TRANSPARENT);
                 SetTextColor(dc, RGB(255, 210, 90));
+                if (lines) {  // 0.101.5
+                    const HFONT textFont = MessageFont(fontSize);
+                    SelectObject(dc, textFont);
+                    RECT in{ fontSize, fontSize / 2, r.right - fontSize, r.bottom };
+                    DrawTextW(dc, shown.c_str(), -1, &in, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
+                    SelectObject(dc, before);
+                    DeleteObject(textFont);
+                    DeleteObject(font);
+                    EndPaint(wnd, &ps);
+                    return 0;
+                }
                 RECT box = r;
                 DrawTextW(dc, shown.c_str(), -1, &box, DT_CENTER | DT_CALCRECT | DT_NOPREFIX);
                 const int tw = box.right - box.left, th = box.bottom - box.top;
@@ -154,7 +215,10 @@ namespace rt::bench
             RegisterClassExW(&wc);
             const HWND wnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 wc.lpszClassName, L"Starlight benchmark", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, self, nullptr);
-            if (!wnd) return;
+            if (!wnd) {
+                g_noWindow = true;
+                return;
+            }
             SetLayeredWindowAttributes(wnd, 0, 225, LWA_ALPHA);
             SetTimer(wnd, 1, 100, nullptr);
             MSG m;
@@ -162,6 +226,12 @@ namespace rt::bench
                 TranslateMessage(&m);
                 DispatchMessageW(&m);
             }
+        }
+
+        void StartNoticeThread()
+        {
+            static std::once_flag once;
+            std::call_once(once, [] { std::thread(NoticeThread).detach(); });
         }
     }
 
@@ -172,8 +242,27 @@ namespace rt::bench
             g_notice = text;
             g_noticePictures = pictures;
         }
-        static std::once_flag once;
-        if (!text.empty()) std::call_once(once, [] { std::thread(NoticeThread).detach(); });
+        if (!text.empty()) StartNoticeThread();
+    }
+
+    bool Message(const std::string& key, const std::wstring& text, unsigned seconds)  // 0.101.5
+    {
+        if (!BannerCanShow()) return false;
+        {
+            std::lock_guard lock(g_noticeLock);
+            const ULONGLONG until = GetTickCount64() + seconds * 1000ull;
+            const auto same = std::find_if(g_lines.begin(), g_lines.end(), [&](const Line& l) { return l.key == key; });
+            if (same != g_lines.end()) {
+                same->text = text;
+                same->until = until;
+            } else {
+                if (g_lines.size() >= kMaxLines)  // the one that would leave first makes room
+                    g_lines.erase(std::min_element(g_lines.begin(), g_lines.end(), [](const Line& a, const Line& b) { return a.until < b.until; }));
+                g_lines.push_back({ key, text, until });
+            }
+        }
+        StartNoticeThread();
+        return true;
     }
 
     void Results(const std::wstring& text)

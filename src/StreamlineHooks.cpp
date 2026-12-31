@@ -9,6 +9,9 @@
 #include "Report.h"
 #include "Blas.h"  // 0.5.105: SceneSettling
 #include "Soak.h"  // 0.5.205
+#include "DeviceHooks.h"  // 0.104.1: DredMark
+#include "Compare.h"      // 0.112.0: the line between the sides
+#include "Bloom.h"        // 0.113.0: glow around neon
 
 #include <Windows.h>
 #include <d3d12.h>
@@ -65,6 +68,7 @@ namespace rt
         // A wrong or mixed set either fails slInit or crashes the game at start-up, so RR stays off unless the files
         // check out. The reason is kept for an on-screen notice once the player is in game.
         std::string g_rrBlockedReason;
+        std::atomic<bool> g_dlssMissing{ false };  // 0.109.0
 
         bool FileVersion(const std::wstring& path, unsigned (&v)[4])
         {
@@ -134,7 +138,7 @@ namespace rt
                 problem = std::format("Streamline {}.{}.{} is too old (needs 2.14 or newer)", ref[0], ref[1], ref[2]);
             return problem;
         }
-        std::atomic<bool>         g_rrPaused{ false };  // 0.5.13: Ctrl+Numpad 0 switches RR off live (plain DLSS-SR)
+        std::atomic<bool>         g_rrPaused{ false };  // 0.5.13: a key until 0.107.2 switches RR off live (plain DLSS-SR)
         PFn_slDLSSDSetOptions     g_rrSetOptions = nullptr;
         PFn_slIsFeatureLoaded     g_slIsFeatureLoaded = nullptr;
         std::mutex                g_rrLock;
@@ -328,12 +332,23 @@ namespace rt
             return r;
         }
 
+        // 0.112.0: each viewport's upscaled picture, for the comparison's line
+        std::mutex g_outputLock;
+        std::unordered_map<uint32_t, std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> g_outputs;
+
         sl::Result H_slSetTag(const sl::ViewportHandle& viewport, const sl::ResourceTag* tags, uint32_t numTags, sl::CommandBuffer* cmd)
         {
             for (uint32_t i = 0; tags && i < numTags; ++i)  // 0.6.143: remember the render size
                 if (tags[i].type == sl::kBufferTypeScalingInputColor && tags[i].extent.width >= 640u)
                     g_renderSize = (static_cast<std::uint64_t>(tags[i].extent.width) << 32) | tags[i].extent.height;
             g_tagCalls.fetch_add(1);
+            for (uint32_t i = 0; tags && i < numTags; ++i)
+                if (tags[i].type == sl::kBufferTypeScalingOutputColor && tags[i].resource && tags[i].resource->native) {
+                    std::lock_guard lock(g_outputLock);
+                    if (g_outputs.size() > 64) g_outputs.clear();  // viewport ids grow
+                    g_outputs[static_cast<uint32_t>(viewport)] = { static_cast<ID3D12Resource*>(tags[i].resource->native),
+                        static_cast<D3D12_RESOURCE_STATES>(tags[i].resource->state) };
+                }
             for (uint32_t i = 0; tags && i < numTags; ++i) {
                 const sl::ResourceTag& t = tags[i];
                 void* native = t.resource ? t.resource->native : nullptr;
@@ -485,7 +500,7 @@ namespace rt
             return r;
         }
 
-        sl::Result H_slEvaluateFeature(sl::Feature feature, const sl::FrameToken& frame, const sl::BaseStructure** inputs, uint32_t numInputs,
+        sl::Result EvaluateFeature(sl::Feature feature, const sl::FrameToken& frame, const sl::BaseStructure** inputs, uint32_t numInputs,
             sl::CommandBuffer* cmd)
         {
             if (feature == sl::kFeatureDLSS) ReleaseOffViewports(ViewportOf(inputs, numInputs));  // 0.29.1
@@ -529,7 +544,10 @@ namespace rt
                     }
                 }
                 if (use) {
+                    auto* const list = static_cast<ID3D12GraphicsCommandList*>(cmd);  // 0.104.1: markers for the report after a GPU hang
+                    if (list) rt::DredMark(list, L"before DLSS Ray Reconstruction");
                     const sl::Result r = g_slEvaluateFeature(sl::kFeatureDLSS_RR, frame, inputs, numInputs, cmd);
+                    if (list && r == sl::Result::eOk) rt::DredMark(list, L"DLSS Ray Reconstruction finished");
                     if (r == sl::Result::eOk) {
                         {
                             std::lock_guard lock(g_rrLock);
@@ -554,6 +572,22 @@ namespace rt
                 }
             }
             return g_slEvaluateFeature(feature, frame, inputs, numInputs, cmd);
+        }
+
+        sl::Result H_slEvaluateFeature(sl::Feature feature, const sl::FrameToken& frame, const sl::BaseStructure** inputs, uint32_t numInputs,
+            sl::CommandBuffer* cmd)
+        {
+            const sl::Result r = EvaluateFeature(feature, frame, inputs, numInputs, cmd);
+            if (feature == sl::kFeatureDLSS && cmd && (compare::On() || bloom::Wanted())) {  // 0.112.0: on the finished upscale
+                std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES> out{};
+                {
+                    std::lock_guard lock(g_outputLock);
+                    if (const auto it = g_outputs.find(ViewportOf(inputs, numInputs)); it != g_outputs.end()) out = it->second;
+                }
+                bloom::Apply(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd), out.first, out.second);  // 0.113.0
+                compare::Line(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd), out.first, out.second);
+            }
+            return r;
         }
 
         sl::Result H_slSetConstantsImpl(const sl::Constants& c, const sl::FrameToken& frame, const sl::ViewportHandle& viewport);
@@ -729,7 +763,16 @@ namespace rt
         sl::Result H_slGetFeatureFunction(sl::Feature feature, const char* name, void*& fn)
         {
             const sl::Result r = g_slGetFeatureFunction(feature, name, fn);
-            REX::INFO("Starlight: [SL] slGetFeatureFunction {} ({}) '{}' -> {}", feature, FeatureName(feature), name ? name : "?", static_cast<int>(r));
+            // 0.109.0: a feature Streamline dropped is asked for again every frame (5541 lines in one run): then only calls 1, 2, 4, 8...
+            static std::atomic<std::uint64_t> failed{ 0 };
+            const std::uint64_t n = r == sl::Result::eOk ? 0 : failed.fetch_add(1) + 1;
+            if (n == 0 || (n & (n - 1)) == 0)
+                REX::INFO("Starlight: [SL] slGetFeatureFunction {} ({}) '{}' -> {}{}", feature, FeatureName(feature), name ? name : "?", static_cast<int>(r), n ? std::format(" (failed call {})", n) : "");
+            // 0.109.0: the game then renders without its upscaler: a brown picture, and the graphics card stopped 5 s after RT started
+            // (owner, 0.108.0, 2026-12-29).
+            if (feature == sl::kFeatureDLSS && r == sl::Result::eErrorFeatureMissing && !g_dlssMissing.exchange(true))
+                REX::WARN("Starlight: [SL] Streamline dropped DLSS after the start (sl.dlss.dll in the game: {}). The picture is wrong until the game is started again.",
+                    GetModuleHandleW(L"sl.dlss.dll") ? "yes" : "no");
             if (r == sl::Result::eOk && fn && name && std::strcmp(name, "slDLSSSetOptions") == 0) {
                 g_slDLSSSetOptions = reinterpret_cast<PFn_slDLSSSetOptions>(fn);
                 fn = reinterpret_cast<void*>(&H_slDLSSSetOptions);
@@ -862,9 +905,9 @@ namespace rt
     }
 
     bool RayReconstructionWanted() { return g_rrWanted; }
+    bool DlssMissing() { return g_dlssMissing.load(); }  // 0.109.0
     const std::string& RayReconstructionBlockedReason() { return g_rrBlockedReason; }  // 0.5.156
 
-    bool ToggleRrPaused() { return !g_rrPaused.exchange(!g_rrPaused.load()); }
     bool RrPaused() { return g_rrPaused.load(); }  // 0.5.77
     int FrameGenMode() { return g_fgMode.load(); }  // 0.5.90
 

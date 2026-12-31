@@ -3,37 +3,31 @@
 The page a new developer or AI assistant reads first. **Keep it short and current:** replace "Current state" with every
 version bump (AGENTS.md); older notes go to [docs/HISTORY.md](docs/HISTORY.md), per-version detail to [CHANGELOG.md](CHANGELOG.md).
 
-_Last updated: 2026-12-26, version 0.87.6._
+_Last updated: 2026-12-30, version 0.116.0._
 
-## Current state (0.87.6)
+## Current state (0.116.0)
 
-**Now:** getting ready for a GitHub and Nexus update (owner, 2026-12-26). Audited, texts checked, committed and pushed to
-GitHub as 0.87.6. **Not yet uploaded to Nexus** (the owner does that); the public Nexus version is 0.64.2. The Nexus post draft is
-"NEXUS UPDATE 0.87 (BBCode).txt"; the version number the release goes out as is the owner's call.
+**Released 2026-12-30: 0.116.0** (GitHub pre-release with the player zip; the owner uploads to Nexus). The owner tested
+the player zip in game: all working, including start-with-ray-tracing-off, cockpit refraction, sun shafts and skin glow.
+Player zip: `build/release/Starlight Ray Tracing.zip` (`tools/make_release.py`). Tester zip: `build/tester/`.
 
-**Installed:** 0.87.6 in `C:\GTS\mods\[NoDelete] Starlight Dev\SFSE\Plugins\`. Tester zip:
-`build/tester/Starlight 0.87.6 Tester.zip`. Player zip: `build/release/Starlight Ray Tracing.zip` (`tools/make_release.py`).
-The owner's installed `Starlight.ini` is never replaced (it has `iRefitCharacters=8`).
+**Open:**
+- The GPU hang shortly after a load is not fixed. Last seen 2026-12-30 18:25 (0.115.2, driver event 13
+  "MISSING_MACRO_DATA", new), and an RTX 5090 player's on 0.87.6. See "LOAD HANG" and "DRIVER ERRORS BEHIND THE HANGS" in
+  OPEN ISSUES. After any hang read the Windows event 13 entries first.
+- RT lamps reached 6.8-9 ms at some places in the 2026-12-30 runs (0.7 ms elsewhere); not looked into.
+- The player's own helmet is in the RT scene though the game doesn't draw it in first person (owner: leave it for now).
+- `dist/Install-Streamline.ps1` is in the repository, not in the player zip (check Nexus rules on scripts first).
 
-**Not run in game:**
-- 0.87.3 size-jump filter (`BuildInstances.hlsl`, reason 7) against the slowdown the trap caught. Look for "size jumped"
-  and "(a ray pass turned slow)" in the soak log. It does not cover an object that is already big when first seen; the
-  RTX 3080's case may be that.
-- 0.87.4 / 0.87.5 (texts only).
-
-**Watch:** the load hang seen twice today on 0.83.2 / 0.85.0 (OPEN ISSUES; if it happens a third time, try
-`bBounceCache=0`). Bounce cache and character refit are on by default and have not run on AMD or the RTX 3080.
-
-**Settled this week (don't reopen without the owner):** half-rate reflections stay off (owner: "still too active to
-include"); lamp grid off (no gain on NVIDIA); the Ray Reconstruction mask idea (P78) is dropped.
+**Settled, don't reopen without the owner:** half-rate reflections stay off; the lamp grid is off; the Ray
+Reconstruction mask ideas (P78, P98) and P85 are dropped; D-rated features dropped 2026-12-30.
 
 **Owner's direction:** make ray tracing cheaper, AMD very important; "we can't just keep turning things off"; "we need
-everything to reflect". Cyberpunk: observe and learn only, copy none of its code or assets.
+everything to reflect". Other games: observe and learn only, copy none of their code or assets.
 
-**Benchmark:** the development copy runs the chart list (`kChartRun` in `src/main.cpp`: menu settings and levels, no test
-rows); testers and players get the menu settings and levels on NVIDIA (16 rows), plus the test rows on other cards (0.87.6). Every new run goes into `docs/BENCHMARKS.md` (`py -3 tools/bench_table.py`).
-Five-place averages for 0.87 (RTX 5080, 2560x1440 DLSS Quality, FG off): off 113, Low 57, Medium 48, High 45, Ultra 42,
-Insane 18 fps (`tools/make_compare_chart.py`).
+**Benchmarks:** every new run goes into `docs/BENCHMARKS.md` (`py -3 tools/bench_table.py`). The fps figures published
+for 0.87 (RTX 5080, 2560x1440 DLSS Quality, FG off: off 113, Low 57, Medium 48, High 45, Ultra 42, Insane 18) have not
+been measured again since; sun shafts and other additions came after.
 
 Older notes: [docs/HISTORY.md](docs/HISTORY.md).
 
@@ -45,9 +39,9 @@ Older notes: [docs/HISTORY.md](docs/HISTORY.md).
 The full list is [OPEN ISSUES.txt](OPEN%20ISSUES.txt). The ones with history worth knowing:
 
 - **Load-time GPU hangs (0.6.102-0.6.105):** gone since screen learning moved into its own passes (0.6.106); cause not
-  proven. If they return: `iGameFillLamps=0`, Ctrl+Numpad + off, and read "last plugin pass the GPU reached" in the log.
+  proven. If they return: `iGameFillLamps=0`, `bScreenLearning=0`, and read "last plugin pass the GPU reached" in the log.
 - **Steam and fog shadows (0.6.114):** `FogShadow` after `VolumetricLightingProcessLights`; `SteamShadow8/16` replay the
-  indirect dispatch of `ParticleComputeLightingLevel0-3`. Sun in fog is still unshadowed.
+  indirect dispatch of `ParticleComputeLightingLevel0-3`. Sun in fog: sun shafts (0.110.0, on since 0.115.0).
 - **Yellow indoor panes:** the game's see-through passes read the sun shadow maps that RT sun shadows empty.
 - **Fights with exploding character shadows:** on hold; see OPEN ISSUES.
 

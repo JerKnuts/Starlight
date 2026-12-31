@@ -3171,3 +3171,288 @@ P13. NOT ADVISED (0.6.97: needs a noise texture the root signature has no room f
   the camera hides its own shadows; the probe's lamp list only shows lamps within 8 m (the lamp pass centre
   record shows the ones actually used).
 ```
+
+## Handoff notes moved here 2026-12-30 (0.93.3 to 0.116.0)
+
+### As of 0.116.0
+
+**0.116.0 (built, not run in game):** menu switch "Start With Ray Tracing Off" (schema key `startOff`), and two fixes to the
+start-off path (`PollGameOptions` and the F8 handler). Check: switch on, restart, F8 once turns everything on.
+
+**0.115.5:** cockpit refraction is on by default again (P95 done; the owner saw 0.115.4 look fine in the pilot seat). Not
+reported: walking up close to a window on foot.
+
+**0.115.4 (built, not run in game):** the cockpit patches were the player's own helmet, taken for a window (owner: free
+camera shows the canopy fine; probes hit a surface 0.11 m away). Glass nearer than 0.35 m is now skipped. If it checks
+out, turn `bRTCockpitRefraction` on by default (P95 done).
+
+**0.115.3 (built, not run in game): cockpit glass (P95).** In space only patches of the canopy bend. The coverage
+test (fThinGlassMinCoverage=-1) left the same patches: not the cause. Next: `bRTRefractionView=2` (Dev ini) in space and
+read the colours at the unbent parts. Also: the bend fades at the screen edge.
+
+**0.115.2 (run 2026-12-30: no crash; P7 sun shafts and P93 skin glow checked good; P95 canopy picture still to take; a load hang at 18:25 in the next run, see OPEN ISSUES):** the crash report lists all eight kept scene builds (0.115.1 listed four; the GPU can be
+five frames behind). Second look at the 5090 hang: it froze about 12 s after the effects came back (last normal frame 14:38:34.4).
+Ruled out: a low frame rate before it (that scene ran at 37-44 fps in the player's other sessions, once with RT off), mesh table growth, the
+soak monitor's probe sweep (none in the seven saved hangs). New evidence on the owner's PC: Windows event 13 entries from
+nvlddmkm, see "DRIVER ERRORS BEHIND THE HANGS" in OPEN ISSUES. The player's soak log of that session exists and was not sent: ask for it.
+
+**0.115.1 (built, not run in game): from an RTX 5090 player's report.** Hang in "SFRT Blas tlas #6" 18 s after a load on
+0.87.6 (logs in analysis/hang_20261230_5090). Cause unknown; not fixed. Added: build inputs in the crash report
+(`LogSceneBuilds`), `bStartAllOff` wins over a menu left On, no slow-frame guard after a device removal. 0.87.6 has no
+64 MB people's memory blocks and no hair shader, and Frame Generation was off, so if this is the load hang, none of those
+three is needed for it (OptiScaler was loaded: not a clean case). Waiting on the player: their reply about the bright
+cockpit (screenshots, probe) and the crash log of the second crash.
+
+
+**0.115.0: the four A-rated planned features, waiting for the owner to check.** Sun shafts on by default (mode 2,
+strength 3). P93 red light through skin (shader surfTest bit 19, `bRTSkinGlow`, log "[skinglow]"; counter at +1056 of
+the lamp debug tail, now 1088 B). P95 view (`[Debug] bRTRefractionView`, glass pass flag bit 23): next, owner flies a
+ship with it on to see which parts of the canopy bend. P39 script `dist/Install-Streamline.ps1`: tested with NVIDIA's real
+zip on a throwaway folder (install and restore pass); its own download step has not run; check Nexus rules on scripts
+before shipping it.
+
+**0.114.1: P98 dropped (owner) and its test removed.** 0.114.0 sent Ray Reconstruction a disocclusion mask (tagged, per
+the log) and marking half or all of the picture changed nothing visible. P78's two other masks did nothing either.
+
+**0.113.3: P85 dropped (owner) and its counting code removed** (measured: about 28% of copies never reached; at most 0.2-0.35 ms).
+
+**0.113.1: the owner saw the bloom work; default strength 0.4** (code and `dist\Starlight.ini`).
+
+**0.113.0 (P96): neon bloom, built and installed, not yet seen in game.** `src/Bloom.cpp`, `shaders/NeonBloom.hlsl`, after
+`slEvaluateFeature` on DLSS's output (R11G11B10). Dev ini has strength 1; default 0. The log says "[bloom] glow added" when it runs.
+Unknown: the output's brightness units, so the threshold (5 x the average) is a first guess.
+
+
+**Owner 2026-12-29: the split view works** (0.112.1). Asked about more bloom on neon signs: P96, not started.
+
+**0.112.1 (owner): a thin white line at the split** (`compare::Line`, on DLSS's output from the evaluate hook).
+
+**0.112.0 (owner: split view completely RT on and off): fog, glass and water split. Built and installed, not yet seen in game.** Fog:
+`SplitFog` in main.cpp. Glass and water: `SplitDraw` (each draw twice, scissored; `rt::CloneTable` copies table 4 to spare descriptors).
+The log proves both: "[compare] ... copied for the ray-traced side: N of 64 entries exact", "drawn twice so far", "fog N" in the put-back line.
+Few exact entries or wrong textures on glass would mean the game writes those views straight into its shader-visible heap.
+
+
+**0.111.1 (owner: canopy clean; split view works): piloting is detected by SpaceshipHudMenu or a ship camera mode** (the camera modes alone missed the pilot seat).
+Check the log: "ship HUD open" in the seat and "closed" on foot.
+
+**0.111.0 (NOT RUN YET; installed in Dev and Showcase): split view in the developer copy**, Ctrl+Alt+Numpad 1 / 2 / 0 (/ * + -). `g_showcase || g_devCopy`; the dev copy now
+reserves the 128 spare descriptors too.
+
+**0.110.15: test keys Ctrl+Alt+Numpad + (P86, dropped) and Ctrl+Alt+Home removed.** Sun shafts: ini only. Older notes that name these keys or
+wait on P86 are out of date.
+
+**0.110.14: test keys Ctrl+Alt+Insert, End and Numpad - removed** (older notes below still name them). Skin blur route is off by
+`kSkinBlurRoute` in Reflections.cpp. Still in: Home (shafts mode), Numpad + (P86), F6, views, camera track.
+
+**0.110.13: cockpit refraction off while piloting, parked as P95** (owner). The 0.110.11 / 0.110.12 changes are reverted. Free cam is not
+"piloting", so the canopy still warps there.
+
+**0.110.12 (NOT RUN YET; installed in Dev and Showcase): refraction shift capped at Size.y/80** (GlassComposite), because 0.110.11 still looked cracked: large shifts make the
+8-direction edge taper crease the whole pane (reproduced offline). Smooth normals (0.110.11) kept. If clean: default `bRTCockpitRefraction` on.
+
+**0.110.11 (NOT RUN YET; installed in Dev and Showcase): refraction uses smooth vertex normals** (`SmoothNormal`, mesh stream +16 = R10G10B10A2 normals). If the owner confirms
+the canopy is clean, make `bRTCockpitRefraction` default 1 or remove the setting and the piloting check.
+
+**0.110.10 (built, not installed: game open): owner wants to catch the cockpit distortion.** The owner's Dev ini has `bRTCockpitRefraction=1` (default 0). Waiting for a screenshot
+and a Numpad . probe of a bad window; then fix the cause and drop the setting.
+
+**0.110.9 (NOT RUN YET): no glass refraction while piloting** (ship camera states; `rt::SetPiloting`). Check the log's "[camera] piloting" line
+appears in the pilot seat. Walking around or sitting elsewhere in a cockpit keeps refraction.
+
+**0.110.8 (NOT RUN YET; installed in Dev and Showcase): test A is the normal look** (lamp light on people in RT0, soft skin off; owner: "a looks good") and helmet lights 50%.
+Owner 2026-12-29: bare faces and eyes look right. Next build: retire the Ctrl+Alt+Insert route test. Why RT1 light does not show on a face behind a
+visor is unknown. Ctrl+Alt+Insert = previous route and back.
+
+**0.110.7 (NOT RUN YET; installed in Dev and Showcase): faces in helmets, light or shadow?** 0.110.6 did not help: step 3 had counted skin lamp light twice (RT0 + skin blur),
+so it misled. Ctrl+Alt+Insert: normal -> A (old RT0 route, new surfTest bit 18) -> B (no lamp shadows, bit 17). If A: the RT1 / skin-blur light
+does not reach a face behind a visor. If neither: probe the face (Numpad .). Revisit whether 0.110.6 and the 0.110.4 visor removal stay.
+
+**0.110.6 (NOT RUN YET; installed in Dev and Showcase): no worn-part lamp shadows on skin and hair** (`g_faceNoGear`; step 3 of Ctrl+Alt+Insert lit the face). Once the owner
+confirms: turn Ctrl+Alt+Insert back into a plain on / off, and decide whether the 0.110.4 visor removal stays (it did not help by itself).
+
+**0.110.5 (installed in Dev and Showcase): 0.110.4 did not fix dark faces in helmets (owner).** Ctrl+Alt+Insert now turns off one part per press (1-8, 9 = all). Owner reports
+which number lights the face; then fix that part. The 0.110.4 visor removal stays until then (effect unconfirmed).
+
+**0.110.4 (NOT RUN YET; installed in Dev and Showcase): helmet visor left out of the RT scene** (BuildInstances, mesh 252/70), because faces in helmets were dark with RT on and
+fine with Ctrl+Alt+Insert (owner). If it does not launch, go back to 0.110.3. If a face is still dark, probe the visor (Numpad .) for its mesh.
+
+**0.110.3 (NOT RUN YET): more probe pictures for "another person shows on skin"** (also seen as the wall sign on faces). Seen by the
+owner 2026-12-29 (skin only; hair and collar clean; shifts slightly with the camera; Numpad 5 / RR makes no difference; skin light off removes it).
+Probes 21:30:46 (on) / 21:30:52 (off): every blur input saved by 0.102.2 was clean. NEXT: probe with it showing, then
+`py -3 tools/skin_dump.py`: look at "10 final t.." (all Composite reads, incl. the blur's output) and "AO" / "albedo".
+
+**0.110.2 (NOT RUN YET; installed with 0.110.3): helmet lights 10% -> 30%** (`kTinyLampScale`, owner: too dim). Judge against RT off; if faces glow, lower it.
+
+**Shafts in game (0.110.1, 2026-12-29 21:22, RTX 5080):** pass applied, sun direction 0.0 deg from the sun shadows', 0.08-0.11 ms, 6-59% of the
+haze blocked, one start-of-session "[flicker] RT passes skipped" warning and no other. Owner tried 4x and 2x and picked **3x**: the owner's Dev
+ini now has `iRTSunShafts=2`, `iRTSunShaftsStrength=3` (so memory-test starts from here on also create the shafts pipeline). Shipped defaults
+unchanged (off, 8x). Owner: "looks good" at 3x (2026-12-29). Decided: keep 3x in the owner's Dev ini; mod defaults stay off and 8x.
+
+**0.110.1 (NOT RUN YET; installed in Dev and Showcase): strength for the shafts** (8x to start, Ctrl+Alt+End), clearer "sun shadows are off" banner, direction check fixed.
+0.110.0 ran 2026-12-29 21:10 (RTX 5080): pass applied, 4-7% blocked, 0.08 ms; then Sun Shadows were switched off (Numpad 3). Look not judged;
+direction not yet confirmed ("90.0 deg" was the broken check).
+
+**Sun shafts in fog (0.110.0, P7; NOT RUN IN GAME; off by default: `iRTSunShafts=0`).** Test with Ctrl+Alt+Home in the Dev copy, outdoors in
+fog or dust with the sun behind something: off / 1 ray per 4 cells / per cell / blocked sun red. READ in the next log: "[shafts] pipeline
+ready", "[shafts] sun shafts in fog: applied" (else the reason: "bindings differ" would mean another variant of the fog pass), "[shafts] one
+frame: ... % blocked ... deg from the RT sun shadows'" (near 0), "PERF sun shafts" (cost, unmeasured). First use creates the pipeline (a
+~0.25 s stop). `shaders/SunShafts.hlsl`, `src/SunShafts.cpp`; how it works: docs/ARCHITECTURE.md "Fog and steam lamp shadows".
+Leaving it off keeps the memory test's starts comparable: the new code creates nothing until it is switched on.
+
+**Showcase mod (0.109.1: RUNS IN GAME, owner 2026-12-29 01:15, Neon, 2 min, all modes but the clock hand; keys work).** Log: lamp shader split, bounce, reflections and glass put back
+every frame, no errors. Cost at one spot in Neon Core: 50.9 fps before, 48-51 with it on. The first key press of a session stops the game for 0.27 s (pipelines).
+NOT RUN: sunlight (sun put back 0 times). 0.109.2 (NOT RUN YET) keeps only left / right and the sweep (owner); the other shapes: analysis/compare_modes_0.109.1. "[standin]" (0.107.4) counted 1715 in this run:
+Neon objects whose material flips between built-in 1 and 149/165/396, hidden from normal rays either way (mask 0x10 / 0x04), so harmless; no slowdown. The live comparison for videos has its own MO2 mod, `C:\GTS\mods\[NoDelete] Starlight Showcase`
+(zip: `py -3 tools/make_dev.py showcase` -> build/showcase). Same DLL; the empty file `Starlight.showcase` next to the ini switches the keys on
+(`g_showcase`), so copy each new DLL there too. Its installed ini is a copy of the owner's Dev ini (bCharacterMemoryBlocks=0 included). Only one
+Starlight mod enabled at a time. `src/Compare.cpp`, plain Numpad 0 1 2 / * + - (every other key but F8 is off there); docs/ARCHITECTURE.md "Live comparison". The split passed a stand-alone
+test (WARP, all modes). Only the game can show the lamp shader run twice (`CompareLighting`) and the sunless table. READ in the next log:
+"[compare] game lighting: split" and "the game's picture put back". At start it still makes the game's descriptor heap 128 larger (Showcase only).
+No line and labels (owner adds them to the video); the old code is in analysis/compare_labels_0.108.0.
+
+**Brown picture and GPU hang on 0.108.0's first start (2026-12-29 00:52, Neon, logs in analysis/hang_20261229_0052). Cause not proven.** No comparison
+key had been pressed. Streamline loaded sl.dlss.dll at slInit, then dropped it: every slGetFeatureFunction(DLSS) returned 31 (feature missing) from the first
+one, so the game rendered 3440x1440 with no upscaler and Ray Reconstruction never started. Not in any of the 13 other logs checked. New at start in 0.108.0:
+hooks on CreateDXGIFactory2 / slUpgradeInterface / CreateSwapChainForHwnd (now removed) and 128 more descriptors (now Showcase only). A stand-alone
+program with the game folder's Streamline files kept DLSS with the factory hook in place, so the hook is a suspect, not the cause. The hang came 4.6 s after
+the effects started, like the load hangs, but its page fault address was not 0 (0xb1e45530000), as it was in those. bCharacterMemoryBlocks was 0: don't
+count this start for or against the memory test. 0.109.0 Dev, first start (01:07): DLSS and Ray Reconstruction loaded, picture normal (owner), no errors. One start, so not proof. If "Streamline dropped DLSS" shows in a log without Showcase, the cause is something else.
+
+**Sudden slowdown, one cause fixed (0.107.4, not run in game: the owner skipped the test run, 2026-12-29; check the next play log).** Caught 2026-12-29 00:26:14 (0.107.3, starting mine, RTX 5080), logs in
+analysis/slowdown_20261229: RT 19 -> 286 ms for 10 frames, sweep: record 32911, family 0 material 7, mesh 13758, 12952 triangles, ~32 m, 391
+triangles crossed per ray. Built-in materials 1-15 get mask 0x04 (no ray), but the sticky kind (`kStickyFrames`, BuildInstances.hlsl) kept the
+first frame's "solid" for 30 frames: the game rewrites a slot in pieces (inferred from the 10-frame length, which fits 30 minus the ~20 it takes to
+join). Now effect && family 0 && k > 8 counts at once. Look for "[standin]" in the log and "(a ray pass turned slow)" in the soak log. The
+earlier slow objects had content materials (2023, 2006, 845, 109), so expect other cases.
+
+**Character creator (0.107.3; owner 2026-12-29 00:20: new game, creator opened, no crash).** "ChargenMenu" added to `PollMenuPause`, so ray tracing pauses there. The
+player report (OPEN ISSUES, "CRASH ON A NEW GAME") says the crash came BEFORE the creator, with no log, so the cause is not proven. In the log
+look for "full-screen menu opened ChargenMenu: ray tracing paused" and "closed: ray tracing back on".
+That run: the pause came 80 ms before the game freed its DLSS / Frame Generation viewport and opened a new one at 2560x1440, the pattern of the old
+menu hangs (0.49.5). Without the pause, ray tracing would have resumed there at once ("DLSS back on (viewport 1)" in the same millisecond): a likely
+cause, not proven. Closing it at 00:26:05: ray tracing came back at once, no errors, one frame of 139 ms. Not covered: the long walk before it.
+
+
+**Keys (0.107.2).** Settled comparison keys are gone (list in the CHANGELOG; the map at the top of dist/Starlight.ini is complete). Older notes and
+docs/HISTORY.md still name them: use the ini setting. When a test is settled, remove its key in the same version. Free with Ctrl+Alt:
+Home, End, Page Up / Down, Numpad 0-9, *, / . Also free: plain Numpad *, + and -. The sources before the clean-up: analysis/keys_before_0.107.2. Not checked in game: the owner skipped it (2026-12-29).
+
+**Skin colour strength (0.107.0): 0.3 by default since 0.107.1, `fRTSkinColor`; owner: that's it.** In `DlShade`
+(`DlSkinColour`, carried in `GlassMomentIndex` as percent): addD and RT0 on type 3 x albedo^(1+x) / albedo at equal brightness.
+
+**Grey faces (owner, 0.106.0): FIXED in 0.106.2 (owner: colour is back).** The shadow side took red bounce light away from skin. `DlShade`: on type 3
+`shareKept` goes through the game's rule share / (1 - (1 - share) x albedo), RT1 there x `shareKept`, lamp shine x `DlSkinShare`
+(= SkinPercent), albedo ^ (1 + k x (1 - AO)) with k from the game's lamp shader's root constants (`NoteLampConstants`, main.cpp). READ in the next
+log: "[skin] constants of the game's lamp shader" and "the game's skin colour setting is"; no second line = k not found, that part is off.
+If faces are still pale: the game's light through skin (P93), or Ctrl+Alt+Numpad - to off at the same spot.
+
+**SIXTH LOAD HANG (0.106.0, 23:48; logs in analysis/hang_20261228_2348).** Lamps and GI had not run (0 / 0), so the hair shader's size does NOT
+explain it; the paragraph below was wrong to call that likely. First driver error (nvlddmkm 153) 0.07 s after effects started; GPU stopped in
+an execute indirect of one of the game's lists. No banner had been shown before any of the hangs. Next: count starts with
+`bCharacterMemoryBlocks=0` (people's memory as before 0.101.3), about 14 clean ones needed to mean much; on a new hang read "game passes
+recorded on it". Then Frame Generation off, then bBounceCache=0. No tester zip goes out until this is settled.
+TEST RUNNING since 2026-12-28 23:55 (owner's yes): bCharacterMemoryBlocks=0 in the owner's installed ini (backup Starlight.ini.before-memtest).
+Count starts with "bCharacterMemoryBlocks=0" in the log; clean so far: 7 (0.106.2 00:03, 0.107.0 00:07, 0.107.3 00:20 and 00:24, new games; 0.109.0 Dev 01:07, short: RT ran 5 s before the pause menu; 0.109.0 Showcase 01:10 also clean, 40 s of RT; 0.109.1 Showcase 01:15, 2 min, clean; 0.110.0 20:58, 20 min, and 0.110.1 21:20, both with RT: 9). Set it back to 1 afterwards: the crowd stutter is back meanwhile.
+
+**Compare key for character work (0.106.0, developer copy): Ctrl+Alt+Insert.** `g_charOld` / `SetCharOld` (Reflections.cpp): people lit as
+in 0.53.4; fixes stay. Goes through the settings' accessors, plus surfTest bit 131072 (DlShade) and Flags bit 14 in the AO pass. A new
+feature for how people look must be added to it. Log: "[charold]". Ran in game both ways (23:49).
+
+**GPU hangs after a load (2026-12-28, 0.102.0, two starts of two, Neon Core, DLAA 3440x1440 + Frame Generation).** Cause not known.
+0.102.1 to 0.102.4 ran one start each without a hang, three of them with the hair test on. 0.103.0 made the hair lamp shader at startup and
+hung on its first load (22:56, logs in analysis/hang_20261228_2256). 0.104.1 made it 20 s after RT lamps first run: 3 starts,
+no hang. 0.104.2 makes it at startup again, now with the shader cut from 32 to 28 ray queries (one copy of the shadow ray code): 3 starts
+so far, no hang (logs in analysis/starts_0.104.2), so its size is the likely cause. If it still hangs, size is ruled out: set iRTHairShadowDelay=20 again. DON'T SHARE a tester zip until
+several starts have passed. If a hang comes back, try bRTHairShadows=0 first (that gives the 0.101.5 shaders), then Frame Generation off, then
+bBounceCache=0, one at a time, and read the new "recorded after it" and "last frame recorded / finished" lines. Details: LOAD HANG in OPEN ISSUES.txt.
+
+**Hair shadows on the face (P90): on by default since 0.103.0, `bRTHairShadows`.** Owner picked "soft". NEXT: the owner runs the short
+benchmark (Alt+F11, kRound 41/42), then record the cost, empty kRound and set kChartRun back to true. Close clothing too (P91) by default
+since 0.105.0, `bRTClothingShadows`, step 7: `g_closeSolid` (bit 32768) + darker (bit 65536: `clothHit`, 0.7 of the bounce light). Owner: necks look better.
+HAIR FLASH (0.105.1): `StrandReady` decides whether the game's hair data is good for the frame; owner: gone. No "[hair] frame" line in that run, so the trigger is unknown. Shader: `DlShade` with `HAIR_SHADOWS` (RtDlShadeHairCS 4 slots, RtDlShadeHair8CS 8), made in
+the background at startup, or `iRTHairShadowDelay` seconds after RT lamps first run (`MakeHairPipelines`: see the hangs above); the lamp shaders without it stay as the fallback. `g_hairClose` in `LampTailQuery`: 3 =
+four short cone rays (hair within 20 cm), 4 the normal ray leaving that hair out. `PixelPart`: which part the skin pixel is on.
+surfTest bits 1024 on, 2048 show, 4096 + 8192 softness, 16384 count, 32768 clothing too, 65536 its shadows darker. Log: "[hairshadow]" (debug tail 1024..1055).
+
+**Under investigation: a wall sign's picture on people's faces (OPEN ISSUES).** Back in the 0.102.1 run; Ctrl+Alt+Numpad - to "off" (skin
+light not sent through the game's skin blur) removes it. 0.102.2 saves the blur's inputs on the probe key; waiting for the owner's probes,
+then `py -3 tools/skin_dump.py`.
+
+**All on-screen messages are in a top banner (0.101.5; ran in game 2026-12-28, look not commented on yet).** `Announce` (main.cpp) -> `rt::bench::Message` (BenchShot.cpp,
+the benchmark banner's window): up to 5 stacked lines, one per key, 6-20 s. Falls back to the game's corner message in exclusive full
+screen, under Wine or without a window; the log says which once ("[message]").
+
+**DLAA tip and Insane skip (P89, 0.101.0).** The tip came up in game 2026-12-28 (3440x1440, 23.4 fps); since 0.101.5 it is a
+20-second line in the banner. The Insane skip has not run yet. From an RTX 5070 Ti report at 4K DLAA (docs/BENCHMARKS.md).
+`DlaaTip()` in main.cpp: DLSS mode 6, 3.5 million pixels or more, under 30 rendered fps for 10 s, once per start ("[tip]" in the
+log). The benchmark sets `g_skipInsane` after its first row under 15 fps ("Insane left out" in the log and info.txt).
+
+**P87 done and measured (2026-12-28, 0.101.0 run):** darker shadows on people cost 0.18 ms (Ultra, 3440x1440 DLSS Balanced, people on
+about a tenth of the screen). On by default: `bRTCharacterShadowSide` (`sideOn` in DlShade, 80%) and `bRTCharacterCloseShadows`
+(`g_charSelfGap`). The full benchmark is back (0.101.1).
+
+**Crowd stutter fixed (0.101.3, confirmed in game 2026-12-28).** `MakeCharBuffer` (Blas.cpp) places people's buffers in 64 MB heaps
+(`g_charBlocks`; docs/ARCHITECTURE.md). First switch to Ultra in Neon: character step 99.7 -> 7.4 ms, frame 129 -> 33 ms. Left over: one
+60-80 ms frame as Ray Reconstruction starts on a new viewport, after loads and full-screen menus. Studied, nothing built: cause,
+possible fix and risks in OPEN ISSUES; the owner chose to leave it (2026-12-28).
+
+**Not seen in game yet (0.99.4, P88):** people close to the camera are no longer taken for the player's own body: `SetOwnBodyRadius`
+(main.cpp `NoteViewCamera`, 0.6 m, 1.2 m at a run) feeds `OwnRadius()` in BuildInstances; a newcomer takes the slot of a holder
+1.25 x + 1 m away. Watch for the player's own head or body in reflections and shadows (running, sitting).
+
+**Waiting for the owner, 2:** P86, Ctrl+Alt+Numpad + near clothed people and plants under lamps: off / game's lighting /
+types marked (cyan 5, green 2, magenta 4, red 3 skin, yellow 1 and 8 hair, white others). Suits are none of them (plain
+formula); ordinary clothes and plants not seen yet. Hair lighting (P83) is on by default; eyes (P84) dropped.
+
+### Before that (0.93.3)
+
+P42 (cheaper lamp shadows) is closed: the lamp step is measured (docs/PLAN.md) and nothing tried saved 0.5 ms. The full
+benchmark is back. Seen in three runs on 2026-12-27: one RT frame skipped at frame 20 ("TLAS was built on a different
+command list").
+
+Lamp step measured (docs/PLAN.md "P42"): the grate and character shadow ray costs 0.82 of 3.63 ms and is the next
+target (idea: do its work in the soft ray, or trace it only for lamps that matter at the pixel); waiting for the owner.
+The full benchmark is back (`kRound` empty, `kChartRun = true`). The 0.92.0 run's log: no errors, one skipped RT
+frame ("TLAS was built on a different command list"), 5 hitches (worst 93 ms).
+
+**Next: hair under RT lamps (P83, owner said "Start on hair", 2026-12-26; stopped for the night, no code yet).** The game's
+TiledDeferredLight shaders are extracted to `analysis/lamp_shader/` (fx.py pulls them from Shaders.ba2; not yet
+disassembled). Read the branch for G-buffer types 1 and 8, build it into the lamp pass behind a developer key.
+
+**Both soft settings on by default (0.91.0, built, not committed; owner picked 25 cm and 50%).**
+`fRTCharacterShadowSoftness=0.25` (characters-only cutout ray, lamp pass `FadeEnd`/`g_tailOnly`) and `fRTSkinSoftness=0.5`
+(`rt::MergeSkinLight`). MEASURED 2026-12-26 (RTX 5080, Ultra, 3440x1440 DLSS Balanced, Neon Core): soft character shadows cost 0.35 ms (lamp pass 3.56-3.65 ms on, 3.20-3.27 off; frame 22.8 ms, about 1.5%). The skin path's cost is too small to see (frame times on and off overlap). The benchmark is back to the chart run.
+
+**P80 measured (0.88.0; 0.88.1 puts the benchmark back; neither committed):** the guides' mirror ray costs 0.22 ms.
+The owner dropped P80. 0.87.6 is what is public (GitHub release and `build/release` zip).
+
+**Now:** getting ready for a GitHub and Nexus update (owner, 2026-12-26). Audited, texts checked, committed and pushed to
+GitHub as 0.87.6. **Not yet uploaded to Nexus** (the owner does that); the public Nexus version is 0.64.2. The Nexus post draft is
+"NEXUS UPDATE 0.87 (BBCode).txt"; the version number the release goes out as is the owner's call.
+
+**Installed:** 0.116.0 in (and in `[NoDelete] Starlight Showcase`) `C:\GTS\mods\[NoDelete] Starlight Dev\SFSE\Plugins\`. Tester zip:
+`build/tester/Starlight 0.116.0 Tester.zip`. Player zip: `build/release/Starlight Ray Tracing.zip` (`tools/make_release.py`).
+The owner's installed `Starlight.ini` is never replaced (it has `iRefitCharacters=8`).
+
+**Not run in game:**
+- 0.87.3 size-jump filter (`BuildInstances.hlsl`, reason 7) against the slowdown the trap caught. Look for "size jumped"
+  and "(a ray pass turned slow)" in the soak log. It does not cover an object that is already big when first seen; the
+  RTX 3080's case may be that.
+- 0.87.4 / 0.87.5 (texts only).
+
+**Watch:** the load hang seen twice today on 0.83.2 / 0.85.0 (OPEN ISSUES; if it happens a third time, try
+`bBounceCache=0`). Bounce cache and character refit are on by default and have not run on AMD or the RTX 3080.
+
+**Settled this week (don't reopen without the owner):** half-rate reflections stay off (owner: "still too active to
+include"); lamp grid off (no gain on NVIDIA); the Ray Reconstruction mask idea (P78) is dropped.
+
+**Owner's direction:** make ray tracing cheaper, AMD very important; "we can't just keep turning things off"; "we need
+everything to reflect". Cyberpunk: observe and learn only, copy none of its code or assets.
+
+**Benchmark:** the development copy runs the chart list (`kChartRun` in `src/main.cpp`: menu settings and levels, no test
+rows); testers and players get the menu settings and levels on NVIDIA (16 rows), plus the test rows on other cards (0.87.6). Every new run goes into `docs/BENCHMARKS.md` (`py -3 tools/bench_table.py`).
+Five-place averages for 0.87 (RTX 5080, 2560x1440 DLSS Quality, FG off): off 113, Low 57, Medium 48, High 45, Ultra 42,
+Insane 18 fps (`tools/make_compare_chart.py`).
+
+Older notes: [docs/HISTORY.md](docs/HISTORY.md).

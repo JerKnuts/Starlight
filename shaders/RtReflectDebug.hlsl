@@ -170,20 +170,24 @@ static const float kCharSelfGap = 0.2f;
 static const float kCharPartGap = 0.04f;
 static const float kCharPartReach = 0.2f;
 static uint g_partSelf = 0xFFFFFFFEu;
+// 0.110.6: set on skin and hair pixels: other parts (helmet, collar) shade them only from kCharSelfGap, as before 0.62.2 (owner:
+// faces in helmets dark; keep those shadows on clothes and suits). Hair's own short shadows on skin stay.
+static bool g_faceNoGear = false;
 // Dev test (Ctrl+Alt+Numpad 8), character pixels only: 0 normal, 1 with the 4-20 cm limit of 0.62.4, 2 no character shadows.
 static uint g_charCasters = 0u;
+static float g_charSelfGap = kCharSelfGap;  // 0.99.0 (P87): the lamp pass can shorten it on character pixels (test)
 bool CharPastGap(uint inst, float t)
 {
     if (g_charCasters == 3u)  // 0.62.8: test, every pixel: no character blocks at all
         return false;
     if (g_partSelf == 0xFFFFFFFEu)
-        return t > kCharSelfGap;
+        return t > g_charSelfGap;
     if (g_charCasters == 2u)
         return false;
     const bool other = inst != g_partSelf;
     if (g_charCasters == 1u)
         return other && t > kCharPartGap && t <= kCharPartReach;
-    return t > kCharSelfGap || (other && t > kCharPartGap);
+    return t > g_charSelfGap || (other && t > (g_faceNoGear ? kCharSelfGap : kCharPartGap));
 }
 #define PROCEED_ALPHA(q) { uint cand_ = 0; while (q.Proceed()) { if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) { \
     if (++cand_ > 32) q.CommitNonOpaqueTriangleHit(); /* 0.3.2: player candidates count toward the cap too */ \
@@ -825,7 +829,7 @@ static const float3 kFlashlightOffset = float3(0.22f, -0.18f, 0.0f);  // 0.5.249
 // light, not the surface (0.40.1 looked for skin / hair G-buffer types; the face is type 3 and was never dimmed): a spot
 // that only reaches about 25 cm (k >= 16; these: 30.9 and 69.4) and was not placed in the level (helmet, suit, effects).
 static const float kTinyLampK = 16.0f;
-static const float kTinyLampScale = 0.1f;  // 0.41.1: was 0.15 (owner: a little less)
+static const float kTinyLampScale = 0.5f;  // 0.41.1: 0.15 -> 0.1 (owner: a little less); 0.110.2: 0.3 (owner: helmets need brighter lights); 0.110.8: 0.5 (a little brighter)
 float DlAtten(uint type, DlLight l, float3 P, out float3 L, out float range)
 {
     g_dlTailEnd = 0.0f;
@@ -935,6 +939,7 @@ static const float kPlayerBodyGap = 1.2f;  // 0.5.283: m around the camera (or t
 static float g_tailLampDist = -1.0f;
 static float g_tailLampCamDist = 1.0e9f;
 static uint  g_tailHitGroup = 0xFFFFFFFFu;
+static uint  g_tailOnly = 0u;  // 0.90.3: 0 = every cutout blocker, 1 = all but characters, 2 = characters only
 static uint  g_tailCharSkip = 0u;  // 1 = within kCharOwnLightGap of the lamp, 2 = the lamp is at the camera
 static uint  g_tailCharSkipInst = 0xFFFFFFFFu;
 static float g_tailCharSkipT = -1.0f;
@@ -978,6 +983,66 @@ bool LampInsideObject(float3 lampPos, float3 dir, uint inst, float3 placeT)
     }
     return found;
 }
+#ifdef HAIR_SHADOWS
+// 0.102.0 (P90, test): hair close to the skin shades it. Only on skin pixels: the ray starts kHairStart off the skin (was 3 cm)
+// and another part of the person blocks from kHairGap on (was 4 cm) if it is a cutout or of another material family (hair);
+// solid parts keep the old rule, because the head's copy overlaps the neck's.
+static const float kHairStart = 0.006f;
+static const float kHairGap = 0.004f;
+static uint g_hairClose = 0u;  // 0 off, 3 the short soft rays, 4 the normal ray (0.104.2: the sharp mode is gone)
+// 0.102.3: soft: a shadow blurs by (lamp size x blocker distance / lamp distance), so hair 3 cm off the skin stayed sharp (2-3 mm) even
+// with the 25 cm lamp disc. Hair within kHairReach gets short rays of its own, spread over a cone (3); the normal ray leaves it out (4).
+static const float kHairReach = 0.2f;
+static bool g_closeSolid = false;  // 0.104.0 (P91): solid parts (collars, clothes, gear) count like hair
+static uint g_closeKind = 0u;  // 0.105.0: what stopped the last short ray (as in g_closeSeen)
+static float g_hairSoft = 0.0f;  // the cone: sideways per metre
+static uint g_closeSeen = 0u;  // what was met within 30 cm: 1 cutout, 2 other family (both block), 4 solid part up close (left out in mode 1)
+static uint g_closeInst = 0xFFFFFFFFu, g_solidInst = 0xFFFFFFFFu;
+// The part of the person drawn at this pixel: the copy's surface nearest to the drawn depth. PixelInstance takes the first thing
+// on the camera ray, which for skin seen through a fringe is the hair itself, and hair would then not count.
+// 0.104.2: one query does both lookups (skin first, then PixelInstance's rule if no part is found): a second query and a second
+// copy of the shadow ray code made this the largest of all our shaders, the suspect for the GPU hangs after a first load.
+uint PixelPart(float3 posRel, bool skin, out bool found)
+{
+    const float d = length(posRel);
+    uint best = 0xFFFFFFFFu;
+    found = false;
+    [loop] for (uint pass = skin ? 0u : 1u; pass < 2u; ++pass)
+    {
+        const bool near = pass == 0u;
+        RayDesc cr;
+        cr.Origin = PerSceneRows[0].xyz;
+        cr.Direction = posRel / max(d, 1e-4f);
+        cr.TMin = near ? max(d - (0.05f + d * 0.01f), 0.0f) : 0.0f;
+        cr.TMax = near ? d + 0.08f + d * 0.01f : d * 1.05f + 0.5f;
+        RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> cq;
+        cq.TraceRayInline(Scene, near ? RAY_FLAG_CULL_OPAQUE : RAY_FLAG_NONE, kSolidMask, cr);
+        uint c = 0u;
+        float bestGap = 1.0e9f;
+        while (cq.Proceed())
+        {
+            if (cq.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
+                continue;
+            if (++c > (near ? 24u : 64u)) { cq.Abort(); break; }
+            const uint group = cq.CandidateInstanceContributionToHitGroupIndex();
+            if (!near)
+            {
+                if (group != 1u) cq.CommitNonOpaqueTriangleHit();
+                continue;
+            }
+            const float gap = abs(cq.CandidateTriangleRayT() - d);
+            if (group == 2u && gap < bestGap && AlphaPasses(cq.CandidateInstanceID(), cq.CandidatePrimitiveIndex(), cq.CandidateTriangleBarycentrics()))
+            {
+                bestGap = gap;
+                best = cq.CandidateInstanceID();
+            }
+        }
+        if (near && best != 0xFFFFFFFFu) { found = true; break; }
+        if (!near && cq.CommittedStatus() == COMMITTED_TRIANGLE_HIT) best = cq.CommittedInstanceID();
+    }
+    return best;
+}
+#endif
 bool LampTailQuery(float3 origin, float3 dir, float from, float to, float nearSelfGap, float nearOtherGap, float3 posRel,
                    inout uint selfInst, out uint blocker, out float hitT, out bool capped)
 {
@@ -1004,7 +1069,34 @@ bool LampTailQuery(float3 origin, float3 dir, float from, float to, float nearSe
         if (aq.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
             continue;
         const uint hg = aq.CandidateInstanceContributionToHitGroupIndex();
+        if ((g_tailOnly == 1u && hg == 2u) || (g_tailOnly == 2u && hg != 2u))
+            continue;  // 0.90.3
+#ifdef HAIR_SHADOWS
+        bool closePart = false;  // 0.102.0: see g_hairClose
+        uint partKind = 0u;
+        const float gapT = aq.CandidateTriangleRayT();
+        if (g_hairClose != 0u)  // 0.102.3
+        {
+            const uint pi = aq.CandidateInstanceID();
+            const bool other = hg == 2u && pi != g_partSelf;
+            if (g_hairClose == 3u && (!other || gapT <= kHairGap))
+                continue;
+            if (other && (g_hairClose == 3u || gapT < kHairReach - (0.03f - kHairStart)))
+            {
+                AlphaMaterial am3;
+                partKind = LoadAlphaMaterial(pi, am3) ? 1u : ((Lods.Load(pi * 80) & 0x1Fu) != 0u ? 2u : 4u);
+                if ((partKind != 4u || g_closeSolid) != (g_hairClose == 3u))
+                {
+                    if (g_hairClose == 3u) { g_closeSeen |= 4u; g_solidInst = pi; }  // for the log and the view
+                    continue;  // the short rays: solid parts out (unless g_closeSolid); the normal ray: what the short rays take out
+                }
+                closePart = g_hairClose == 3u;
+            }
+        }
+        if (hg == 1u || (hg == 2u && g_charCasters == 3u) || (hg == 2u && !closePart && (g_lampPixelOnChar ? !CharPastGap(aq.CandidateInstanceID(), gapT) : gapT <= 0.02f)))
+#else
         if (hg == 1u || (hg == 2u && g_charCasters == 3u) || (hg == 2u && (g_lampPixelOnChar ? !CharPastGap(aq.CandidateInstanceID(), aq.CandidateTriangleRayT()) : aq.CandidateTriangleRayT() <= 0.02f)))
+#endif
             continue;  // the first-person player casts no shadow (0.5.49); characters skip their own copy (0.5.12; 0.5.246: only on them)
         // 0.5.277: a character right at the lamp's end of the ray doesn't block it: the light is on or in that character (a
         // robot's lamp, the flash where it is hit or fires). Owner: shooting a robot made its shadow "explode" over the walls
@@ -1063,6 +1155,14 @@ bool LampTailQuery(float3 origin, float3 dir, float from, float to, float nearSe
             hitT = candidateT;
             capped = cands > 16;
             g_tailHitGroup = hg;  // 0.5.278
+#ifdef HAIR_SHADOWS
+            if (closePart && candidateT < 0.3f)  // 0.102.0
+            {
+                g_closeSeen |= partKind;
+                g_closeKind = partKind;
+                g_closeInst = instance;
+            }
+#endif
             g_tailObjHit = aq.CandidateObjectRayOrigin() + aq.CandidateObjectRayDirection() * candidateT;  // 0.5.279
             {
                 const float3x4 bx = aq.CandidateObjectToWorld3x4();  // 0.6.46
@@ -3366,6 +3466,9 @@ float CoverageAt(uint2 p)
                max(moments.Load(int3(a.x, b.y, 0)), moments.Load(int3(b, 0))));
 }
 
+// 0.115.4 (P95): a pane nearer than this is not a window. The player's own helmet sits 0.1-0.2 m from the camera (probe:
+// two layers at 0.11 and 0.17 m) and was bent and reflected as cockpit glass, in patches the shape of the helmet.
+static const float kGlassNear = 0.35f;
 [numthreads(8, 8, 1)]
 void Glass(uint3 tid : SV_DispatchThreadID)
 {
@@ -3690,6 +3793,7 @@ void Glass(uint3 tid : SV_DispatchThreadID)
                 {
                     Out.Store(GlassRefrBase + refrIndex, Out.Load(addr));  // neighbours sample the water as drawn now
                     RayDesc gr = wr;
+                    gr.TMin = kGlassNear;
                     gr.TMax = tw - 0.3f;
                     if (covered && gr.TMax > gr.TMin)
                     {
@@ -3754,7 +3858,7 @@ void Glass(uint3 tid : SV_DispatchThreadID)
     pr.Direction = dir;
     // 0.2.67: was 0.5 m, to get past the player's own head. 0.5.82: 0.05 m; the camera ray skips the player since 0.5.69,
     // and glass within 0.5 m of the camera got no reflection: a blank disc on a pane you stand close to.
-    pr.TMin = 0.05f;
+    pr.TMin = kGlassNear;
     pr.TMax = opaque - (0.05f + opaque * 0.01f);
     if (pr.TMax <= pr.TMin)
     {
@@ -4149,7 +4253,8 @@ void GlassComposite(uint3 tid : SV_DispatchThreadID)
     const float tcs = asfloat(c.y);
     const uint packed = GlassRefrMode != 0u ? Out.Load(GlassShiftBase + (p.y * Size.x + p.x) * 4u) : 0u;
     const bool bends = packed != 0u && packed != kRefrStill;
-    if (!(abs(tcs) > 0.0f) && !bends)
+    const bool view = (Flags & (1u << 23)) != 0u && GlassRefrMode != 0u;  // 0.115.0 (P95): the refraction view
+    if (!(abs(tcs) > 0.0f) && !bends && !(view && packed == kRefrStill))
         return;
     // 0.6.82: water pixels are stored at minus the distance and have their own radius. BlurPx carries two half floats:
     // glass radius | water radius << 16. Owner: the pool reflections were very blurry (the glass radius, 8 px at 1440p).
@@ -4193,6 +4298,9 @@ void GlassComposite(uint3 tid : SV_DispatchThreadID)
             }
         }
         bent = shift * max(edge, 0.0f);
+        // 0.115.3 (P95): and to nothing at the screen edge: past it there is no picture, and the last pixels smeared.
+        const float2 rim = min(float2(p), float2(Size) - 1.0f - float2(p));
+        bent *= saturate(min(rim.x, rim.y) / (len + 1.0f));
     }
     // Water's reflection bends with it: take it from where the bent view points (glass reflections stay where they are).
     int2 centre = int2(p);
@@ -4241,6 +4349,17 @@ void GlassComposite(uint3 tid : SV_DispatchThreadID)
             seen = 0.25f * (GlassBehind(sp + float2(-0.6f, -0.2f)) + GlassBehind(sp + float2(0.2f, -0.6f)) +
                             GlassBehind(sp + float2(0.6f, 0.2f)) + GlassBehind(sp + float2(-0.2f, 0.6f)));
         behind = lerp(behind, seen, RtFade());
+    }
+    if (view)  // 0.115.0 (P95): green = bent (brighter = further), yellow to red = bend cut toward the pane's edge,
+    {          // blue = held still on purpose, magenta = glass with no bend worked out
+        float3 c2 = float3(1.0f, 0.0f, 1.0f);
+        if (packed == kRefrStill)
+            c2 = float3(0.0f, 0.2f, 1.0f);
+        else if (bends)
+            c2 = float3(1.0f - saturate(edge), saturate(edge) * (0.25f + 0.75f * saturate(len / 20.0f)), 0.0f);
+        const float lum = max(dot(behind, float3(0.2126f, 0.7152f, 0.0722f)), 0.05f);
+        Out.Store(addr, PackR11G11B10(lerp(behind, c2 * lum * 2.0f, 0.6f)));
+        return;
     }
     Out.Store(addr, PackR11G11B10(behind + sum / wsum * RtFade()));  // 0.5.104: x fade-in
 }
@@ -5936,6 +6055,8 @@ bool AoSkip(uint2 p, GiPix s)
     const uint mt = AoType(p);
     if (mt == 1u || mt == 3u)
         return true;
+    if ((Flags & (1u << 14)) != 0u && (mt == 4u || mt == 8u))  // 0.106.0: people as in 0.53.4 (developer key)
+        return true;
     if (mt != 4u)
         return false;
     if (s.ao < 0.1f)
@@ -6836,10 +6957,51 @@ bool EmPick(uint2 p, float3 Pw, float3 n, out float3 E, out float3 X)
 #endif
 #define DL_SLOTS (DL_EXACT + 1)
 
+// 0.95.0 (P83): hair (types 1 / 8) lit as the game's lamp shader lights it (RT_FINDINGS "Hair in the game's lamp shader"):
+// a Marschner / Karis strand model, read from the DXIL. T = the strand direction, V and L unit vectors, all in one space.
+// Settings per hair type: the game's table (stride 44). Lobes R (surface), TT (through) and TRT (inside and back).
+struct HairRec
+{
+    float scaleR, backR, scaleTT, rough;
+    float4 other;
+    float backStrength, backStart, last;
+};
+float HairSchlick(float c) { const float x = 1.0f - c; return 0.0465f + 0.9535f * x * x * x * x * x; }
+float HairGauss(float x, float B) { const float u = x / B; return exp(-0.5f * u * u) * 0.39894f / B; }
+float3 HairSpec(HairRec h, float3 C, float3 T, float3 V, float3 L)
+{
+    const float sinL = clamp(dot(T, L), -1.0f, 1.0f), sinV = clamp(dot(T, V), -1.0f, 1.0f);
+    const float3 Lp = L - sinL * T, Vp = V - sinV * T;
+    const float cosPhi = dot(Lp, Vp) / sqrt(dot(Lp, Lp) * dot(Vp, Vp) + 1e-4f);
+    const float cosHalfPhi = sqrt(saturate(0.5f + 0.5f * cosPhi));
+    const float cosD = max(cos(0.5f * (acos(sinV) - acos(sinL))), 1e-3f);
+    const float a = 1.0f / (1.19f / cosD + 0.36f * cosD);
+    const float r = clamp(h.rough, 1.0f / 255.0f, 1.0f), r2 = r * r;
+    // R
+    const float shift = 0.1399f * (cosHalfPhi * 0.99755f * sqrt(saturate(1.0f - sinV * sinV)) - 0.0699f * sinV);
+    const float Fr = HairSchlick(sqrt(saturate(0.5f + 0.5f * dot(V, L))));
+    const float R = h.scaleR * 0.25f * cosHalfPhi * HairGauss(sinL + sinV + shift, max(1.4142f * r2 * cosHalfPhi, 1e-4f)) * Fr *
+        lerp(1.0f, h.backR, saturate(-dot(V, L)));
+    // TT
+    const float hh = cosHalfPhi * (1.0f + a * (0.6f - 0.8f * cosPhi));
+    const float Ftt = HairSchlick(cosD * sqrt(saturate(1.0f - hh * hh)));
+    const float3 Ttt = pow(max(C, 1e-5f), sqrt(saturate(1.0f - a * a * hh * hh)) / (2.0f * cosD));
+    const float3 TT = HairGauss(sinL + sinV - 0.035f, max(0.5f * r2, 1e-4f)) * h.scaleTT * Ttt * exp(-3.65f * cosPhi - 3.98f) *
+        (1.0f - Ftt) * (1.0f - Ftt);
+    // TRT
+    const float Ft = HairSchlick(cosD * 0.5f);
+    const float3 TRT = HairGauss(sinL + sinV - 0.14f, max(2.0f * r2, 1e-4f)) * (1.0f - Ft) * (1.0f - Ft) * Ft * h.scaleR *
+        pow(max(C, 1e-5f), 0.8f / cosD) * exp(17.0f * cosPhi - 16.78f);
+    return max(R + TT + TRT, 0.0f);
+}
+
 [numthreads(8, 8, 1)]
 #define DlScreenStrength ProbeAmbient  // 0.6.151: how bright screens and signs light (no probe in the lamp pass)
 #define DlLampRadius SunIntensity  // 0.5.79: lamp size for soft shadows, metres (the lamp pass has no sun term)
 #define DlAlphaRadius Ambient     // 0.5.234: the same for alpha-tested blockers (fRTLampGrateSoftness; no ambient term here)
+#define DlSkinShare GlassMinCoverage  // 0.106.2: share of the lamp light that skin gets (fRTSkinSoftness; SkinMerge scales the diffuse half)
+#define DlSkinColour (float(GlassMomentIndex) * 0.01f)  // 0.107.0: richer skin colour (fRTSkinColor), 0 = as the game's
+#define DlSkinDeepen GlassRoughScale  // 0.106.2: the game's own setting: how much deeper skin's colour gets in creases (0 = not read)
 void DlShade(uint3 tid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
 {
     if (Flags & (1u << 18))  // 0.28.1: before any early return (every thread must reach the barrier)
@@ -6886,11 +7048,12 @@ void DlShade(uint3 tid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
     GameRoughMetal(g, rough, metal);  // 0.5.108: skin/hair from the fallback
     rough = clamp(rough, 0.03f, 1.0f);
     const float3 albedo = GAlbedo[g].rgb;
-    const float3 diffuseColour = albedo * (1.0f - metal);
+    // 0.106.2: skin's colour is deeper in creases (its baked AO), as in the game's lamp shader (RT_FINDINGS "Skin and eyes")
+    const bool skin = (GType[g] & 15u) == 3u && !(Flags & (1u << 10));
+    const float3 diffuseColour = (skin && DlSkinDeepen > 0.0f ? pow(max(albedo, 1e-5f), 1.0f + DlSkinDeepen * (1.0f - saturate(GMat[g].x))) : albedo) * (1.0f - metal);
     // 0.5.252: tinted again (0.5.251 made it untinted for a red desk panel, but that panel's albedo is grey: not the cause).
     // 0.54.0: skin (material type 3) as the game's lamp shader lights it (RT_FINDINGS "Skin and eyes"): reflectance 0.028 and
     // two highlights, their roughness scaled by the two halves of the albedo's alpha (each 0..15 -> 0..2). Flags bit 10 = off.
-    const bool skin = (GType[g] & 15u) == 3u && !(Flags & (1u << 10));
     const float3 f0 = lerp(skin ? 0.028f.xxx : 0.04f.xxx, albedo, metal);
     const uint skinPacked = uint(saturate(GAlbedo[g].a) * 255.0f + 0.5f);
     const float skinR1 = clamp(float(skinPacked >> 4) * (2.0f / 15.0f) * rough, 0.03f, 1.0f);
@@ -6909,6 +7072,66 @@ void DlShade(uint3 tid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
     const float3 V = -normalize(P);
     const float ndv = max(dot(N, V), 1e-4f);
     const float a = rough * rough, a2 = a * a;
+    // 0.95.0 (P83): MinWeight = heap index + 1 of the game's 4th G-buffer (hair: strand direction; leaves: light through),
+    // 0 = not available; the hair table is 8 on. 0.98.0: was FadeStart, which also carries the character shadow test mode.
+    const uint drawnType = GType[g] & 15u;
+    const bool fourthOn = MinWeight > 0.5f;
+    const uint fourthAt = uint(max(MinWeight - 1.0f, 0.0f) + 0.5f);
+    const uint surfTest = uint(BlurPx + 0.5f);  // 0.98.0: bits 8 = cloth and leaf lighting, 16 = mark the types, 32 = no hair,
+                                                // 64 = characters shadow themselves from close up (0.99.0),
+                                                // 128 = less bounce light on their shadowed side (0.99.1), 256 = show where,
+                                                // 512 = count for the [chardark] log (0.100.0)
+    // 0.100.0: 64 and 128 are on by default (bRTCharacterCloseShadows, bRTCharacterShadowSide)
+    // 0.99.1 (P87, test): the strongest lamps at a character pixel, whichever way it faces: whether its own body shades it from
+    // them decides how much of the bounce light it keeps (below). 0.99.2: four, strongest first (was two).
+    // 0.99.3: skin, face, eyes and hair by their surface type too: the person may have no copy in the RT scene (too many people
+    // near, or taken for the player's own body), and then nothing happened (owner). Such a spot is only shaded by its facing.
+    // 0.100.0: asked once, for everything below (0.5.246: which lamp shadow rays skip characters)
+    const bool onCopy = PixelOnCharacter(posRel);
+    const bool sideCopy = (surfTest & 128u) != 0u && onCopy;
+    const bool sideOn = sideCopy || ((surfTest & 128u) != 0u && (drawnType == 1u || drawnType == 3u || drawnType == 4u || drawnType == 8u));
+    float sideE[4] = { 0.0f, 0.0f, 0.0f, 0.0f }, sideRange[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    float sideDist[4] = { 0.0f, 0.0f, 0.0f, 0.0f }, sideLit[4] = { -1.0f, -1.0f, -1.0f, -1.0f };  // -1 = no shadow result
+    float3 sideL[4] = { float3(0, 0, 1), float3(0, 0, 1), float3(0, 0, 1), float3(0, 0, 1) };
+    uint sideIdx[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+    const bool hairOn = fourthOn && (surfTest & 32u) == 0u && (drawnType == 1u || drawnType == 8u);
+    // 0.105.1: hair in a frame without the strand picture: the same wrapped diffuse, no highlights. The plain surface highlight that was
+    // used then flashed.
+    const bool hairBare = !fourthOn && (surfTest & 32u) == 0u && (drawnType == 1u || drawnType == 8u);
+    // 0.98.0 (test): two more branches of the game's lamp shader. Type 5 (likely cloth): a wrapped diffuse, its two settings in
+    // the albedo's alpha. Type 2 (leaves; also glass): light from behind shines through, strength .w and evenness .z.
+    const bool clothOn = drawnType == 5u && (surfTest & 8u) != 0u;
+    const bool leafOn = drawnType == 2u && (surfTest & 8u) != 0u && fourthOn;
+    float2 leafZW = 0.0f;
+    if (leafOn)
+    {
+        Texture2D<float4> fourth = ResourceDescriptorHeap[NonUniformResourceIndex(fourthAt)];
+        leafZW = fourth[g].zw;
+    }
+    // 0.115.0 (P93): the game's light through skin (RT_FINDINGS "Skin and eyes"): red where skin turns away from a lamp and is
+    // shadowed, by the thickness map in the 4th G-buffer .w. Only lamps the game shadows. Flags: surfTest bit 19.
+    float skinThick = 0.0f;
+    if (skin && fourthOn && (surfTest & 524288u) != 0u)
+    {
+        Texture2D<float4> fourthSkin = ResourceDescriptorHeap[NonUniformResourceIndex(fourthAt)];
+        skinThick = saturate(fourthSkin[g].w);
+    }
+    float3 topT[DL_SLOTS];
+    [unroll] for (uint z8 = 0; z8 < DL_SLOTS; ++z8) topT[z8] = 0.0f;
+    bool glowed = false;
+    HairRec hairRec = (HairRec)0;
+    float3 hairT = float3(0.0f, 1.0f, 0.0f);
+    float hairAo = 0.0f;
+    if (hairOn)
+    {
+        const uint strandAt = fourthAt;
+        Texture2D<float4> strandTex = ResourceDescriptorHeap[NonUniformResourceIndex(strandAt)];
+        StructuredBuffer<HairRec> hairTable = ResourceDescriptorHeap[NonUniformResourceIndex(strandAt + 8u)];
+        hairRec = hairTable[uint(saturate(GMatIdx[g].z) * 255.0f + 0.5f)];
+        const float3 tw = DecodeNormalWorld(strandTex[g].xy);
+        hairT = float3(dot(tw, rr), dot(tw, uu), dot(tw, f));
+        hairAo = saturate(2.0f * GMat[g].x * (0.5f + 0.5f * saturate(GMat[g].y)));
+    }
 
     // Strongest few lamps get a shadow ray; the rest are added unshadowed.
     const uint shadowMax = min(LocalShadowMax & 0xFFu, (uint)DL_EXACT);  // 0.4.8: up to 8 (Ultra)
@@ -7058,7 +7281,37 @@ void DlShade(uint3 tid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
         float range;
         const float att = DlAtten(DlType(i), l, P, L, range);
         const float ndl = saturate(dot(N, L));
-        if (!(att * ndl > 1e-6f))
+        if (sideOn && att > 0.0f && !IsCameraLamp(DlType(i), l.pos, l.axis))  // 0.99.1
+        {
+            const float eLamp = dot(l.colour, kLumW) * att;
+            bool placed = false;
+            [unroll] for (int k7 = 3; k7 >= 0; --k7)  // sorted insert
+            {
+                if (placed || !(eLamp > sideE[k7]))
+                    continue;
+                if (k7 < 3)
+                {
+                    sideE[k7 + 1] = sideE[k7]; sideRange[k7 + 1] = sideRange[k7]; sideDist[k7 + 1] = sideDist[k7];
+                    sideL[k7 + 1] = sideL[k7]; sideIdx[k7 + 1] = sideIdx[k7];
+                }
+                if (k7 == 0 || !(eLamp > sideE[max(k7 - 1, 0)]))
+                {
+                    sideE[k7] = eLamp; sideRange[k7] = range; sideDist[k7] = g_dlLampDist; sideL[k7] = L; sideIdx[k7] = i;
+                    placed = true;
+                }
+            }
+        }
+        float3 through = 0.0f;  // 0.115.0 (P93)
+        if (skinThick > 0.001f && att > 0.0f && l.gameShadow)
+        {
+            through = l.colour * att * float3(0.667f, 0.0133f, 0.0033f) * (skinThick * 6.0f * saturate(0.3f - dot(N, L)) / kPi);
+            if (dot(N, L) <= 0.0f)  // facing away: the head itself shades it (the game's shadow maps give 0), no ray needed
+            {
+                sumD += through * RtFade();
+                glowed = glowed || through.r > 0.0f;
+            }
+        }
+        if (!(att * (hairOn || hairBare || clothOn || leafOn ? 1.0f : ndl) > 1e-6f))  // 0.95.0: hair is lit from behind too; 0.98.0: cloth, leaves
             continue;
         const float3 E = l.colour * att * ndl;  // irradiance
         const float3 H = normalize(L + V);
@@ -7072,8 +7325,31 @@ void DlShade(uint3 tid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
         }
         const float vis = 0.5f / (ndl * sqrt(ndv * ndv * (1.0f - a2) + a2) + ndv * sqrt(ndl * ndl * (1.0f - a2) + a2) + 1e-5f);
         const float3 F = f0 + (1.0f - f0) * pow(1.0f - vdh, 5.0f);
-        const float3 d = E / kPi;            // x diffuse colour later
-        const float3 s = E * D * vis * F;
+        float3 d = E / kPi;            // x diffuse colour later
+        float3 s = E * D * vis * F;
+        if (hairOn)  // 0.95.0 (P83): the game's hair lighting: strand highlights, and a wrapped diffuse
+        {
+            d = l.colour * att * (saturate(dot(N, L) + 0.5f) * 0.2122f);  // 2 / (3 pi)
+            s = l.colour * att * hairAo * HairSpec(hairRec, albedo, hairT, V, L);
+        }
+        else if (hairBare)
+        {
+            d = l.colour * att * (saturate(dot(N, L) + 0.5f) * 0.2122f);
+            s = 0.0f;
+        }
+        else if (clothOn)  // 0.98.0
+        {
+            const float w = float(skinPacked >> 4) / 15.0f, e = float(skinPacked & 15u) * 0.4f;
+            const float t5 = saturate((dot(N, L) + w) / (1.0f + w));
+            d = l.colour * att * (t5 > 0.0f ? pow(t5, e) * (e + 1.0f) / (2.0f + 2.0f * w) : 0.0f) / kPi;
+        }
+        else if (leafOn)
+        {
+            const float vl = dot(V, L), through = -vl * vl * dot(N, L);
+            d = l.colour * att * (ndl + max(lerp(through, 0.5f, leafZW.x), 0.0f) * 2.0f * leafZW.y) / kPi;
+        }
+        if (!(max(d.r, max(d.g, d.b)) + max(s.r, max(s.g, s.b)) > 0.0f))
+            continue;  // 0.98.0: nothing from this lamp after all
         if (all(p == Size / 2))  // 0.5.258: the lamps lighting the screen centre, in the order the pass meets them (first 6)
         {
             const uint dbg3 = PitchBytes * Size.y + 192 + min(nDbg, 5u) * 48;  // 6 x 48 B
@@ -7133,6 +7409,7 @@ void DlShade(uint3 tid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
             sumD += topD[weakest];  // the entry it replaces goes in unshadowed
             sumS += topS[weakest];
             topD[weakest] = d; topS[weakest] = s; topW[weakest] = w; topL[weakest] = L; topRange[weakest] = range;
+            topT[weakest] = through;
             topTail[weakest] = g_dlTailEnd;
             topIdx[weakest] = i;
             topDist[weakest] = g_dlLampDist;
@@ -7197,16 +7474,42 @@ void DlShade(uint3 tid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
     }
     const float3 origin = PerSceneRows[0].xyz + posRel + n * (0.03f + viewDist * 0.001f);
     uint selfInst = 0xFFFFFFFEu;  // 0.5.80: looked up only if a shadow ray is blocked right at the surface
-    g_lampPixelOnChar = PixelOnCharacter(posRel);  // 0.5.246
+    g_lampPixelOnChar = onCopy;  // 0.5.246
     if (uint(FadeStart + 0.5f) == 3u)  // 0.62.8: test mode 3 ignores whether the pixel was recognised as a character
         g_charCasters = 3u;
-    if (g_lampPixelOnChar)  // 0.62.2
+#ifdef HAIR_SHADOWS
+    // 0.102.0 (P90): surfTest 1024 = hair close to the skin shades it, 2048 = show what does, 4096 + 8192 = softness 1..3 (0.102.3),
+    // 16384 = count for the log, 32768 = clothing too (0.104.0), 65536 = its shadows darker (0.105.0)
+    const bool hairTest = (surfTest & 1024u) != 0u && drawnType == 3u;
+#endif
+    if (g_lampPixelOnChar && (surfTest & 131072u) == 0u)  // 0.62.2; 0.106.0: 131072 = people as in 0.53.4 (developer key)
     {
+        g_faceNoGear = drawnType == 1u || drawnType == 3u || drawnType == 8u;  // 0.110.6: skin and hair
+#ifdef HAIR_SHADOWS
+        bool ownFound;
+        selfInst = PixelPart(posRel, hairTest, ownFound);
+        if (ownFound)
+        {
+            const uint softStep = (surfTest >> 12) & 3u;
+            g_hairSoft = softStep == 1u ? 0.2f : softStep == 3u ? 0.7f : 0.4f;
+            g_hairClose = 4u;
+            g_closeSolid = (surfTest & 32768u) != 0u && !g_faceNoGear;  // 0.104.0; 0.110.6
+        }
+#else
         selfInst = PixelInstance(posRel);
+#endif
         const uint casters = uint(FadeStart + 0.5f);  // 0.62.3: the lamp pass sends its test mode here (see g_charCasters)
         g_partSelf = selfInst;
         g_charCasters = casters;
+        // 0.99.0 (P87, test): a character's own body shadows itself from a few cm instead of 20 (chin, collar, arms). Our copy
+        // has no facial movement and lags a little, so not from zero, and farther out with distance.
+        if ((surfTest & 64u) != 0u)
+            g_charSelfGap = min(0.05f + 0.01f * viewDist, kCharSelfGap);
     }
+#ifdef HAIR_SHADOWS
+    float clothW = 0.0f, clothAll = 0.0f;  // 0.105.0: the lamps' weight that close clothing stops, and all of it
+    const float3 hairOrigin = PerSceneRows[0].xyz + posRel + n * (kHairStart + viewDist * 0.001f);
+#endif
     // 0.5.224: a lamp giving under 3% of this pixel's lamp light gets no shadow ray. Ultra traced up to 8 shadow rays per pixel
     // at full resolution, most for faint lamps whose shadow can't be seen next to the bright ones (lamp pass up to 12 ms).
     const float3 unW = sumD * diffuseColour + sumS;  // 0.5.259: same measure as w
@@ -7221,6 +7524,10 @@ void DlShade(uint3 tid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
         const uint noiseT = t == DL_EXACT ? 8u : t;  // 0.49.11: the sampled lamp keeps its noise pattern
         if (!(topW[t] > 0.0f))
             continue;
+        // 0.98.0: light through a leaf comes from its other side: start the shadow rays there, or the leaf blocks its own light
+        const bool fromBehind = leafOn && dot(N, topL[t]) < 0.0f;
+        const float3 nT = fromBehind ? -n : n;
+        const float3 originT = PerSceneRows[0].xyz + posRel + nT * (0.03f + viewDist * 0.001f);
         bool lit = true;
         float vis = 1.0f;  // 0.6.17: share of the lamp that gets through (two rays for a dominant lamp)
         uint shadowResult = 1u;  // selected, but below the shadow-ray cutoff or too close
@@ -7265,13 +7572,13 @@ void DlShade(uint3 tid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
             g_shadowLampDist = t == flashlightSlot ? -1.0f : topDist[t];  // 0.6.52: fixture test (not the flashlight)
             g_camLight = t == flashlightSlot;  // 0.41.9
             g_camPast = 0u;
-            hitT = len > 0.1f ? LampShadowHit(origin, dirW, len, viewDist, n, posRel, selfInst, blocker) : -1.0f;
+            hitT = len > 0.1f ? LampShadowHit(originT, dirW, len, viewDist, nT, posRel, selfInst, blocker) : -1.0f;
             lit = hitT < 0.0f;
             vis = lit ? 1.0f : 0.0f;
             if (twoRays && len2 > 0.1f)  // 0.6.17
             {
                 uint blk2 = 0xFFFFFFFFu;
-                const float h2 = LampShadowHit(origin, dir2, len2, viewDist, n, posRel, selfInst, blk2);
+                const float h2 = LampShadowHit(originT, dir2, len2, viewDist, nT, posRel, selfInst, blk2);
                 g_shadowLampDist = -1.0f;
                 vis = (vis + (h2 < 0.0f ? 1.0f : 0.0f)) * 0.5f;
                 if (!lit && h2 < 0.0f)
@@ -7291,31 +7598,95 @@ void DlShade(uint3 tid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
             // 0.5.234: a small disc of its own (fRTLampGrateSoftness, 4 cm), so grate shadows are a little soft, not razor sharp.
             if (lit && topRange[t] > 0.1f && (lampCut & 2u) == 0u)
             {
+              // 0.90.3 (developer test): characters are cutout geometry, so their lamp shadows came from this ray and its
+              // small grate disc (1.2 cm): razor sharp on faces and floors. With FadeEnd > 0 (a disc radius in metres), a
+              // lamp that matters here gets two rays: grates and leaves as before, then characters alone with the wide disc.
+              bool capped = false;
+              const bool splitChar = FadeEnd > 0.0f && t != flashlightSlot && topW[t] >= 0.15f * wTotal;
+#ifdef HAIR_SHADOWS
+              // 0.102.3: the soft hair shadow: four short rays over a cone towards the lamp, after the normal ones. 0.104.2: in the
+              // same loop, so the shadow ray code is in the shader once.
+              const uint normalRays = splitChar ? 2u : 1u;
+              const uint hairRays = g_hairClose == 4u ? 4u : 0u;
+              float hairOpen = 0.0f, clothHit = 0.0f;
+              [loop] for (uint a9 = 0u; a9 < normalRays + hairRays; ++a9)
+#else
+              [loop] for (uint a9 = 0u; a9 < (splitChar ? 2u : 1u); ++a9)
+#endif
+              {
+                if (!lit)
+                    break;
+                g_tailOnly = splitChar ? a9 + 1u : 0u;
                 float3 dirA = rr * topL[t].x + uu * topL[t].y + f * topL[t].z;
                 const float lenA = min(max(topTail[t], topRange[t]), flashCut);  // 0.5.285: + the flashlight's own holder
-                if (DlAlphaRadius > 0.0f)
+                const float discA = a9 == 0u ? DlAlphaRadius : min(FadeEnd, 0.75f * lenA);
+                if (discA > 0.0f)
                 {
                     const float3 ta = normalize(abs(dirA.z) < 0.9f ? cross(dirA, float3(0.0f, 0.0f, 1.0f)) : cross(dirA, float3(1.0f, 0.0f, 0.0f)));
                     const float3 ba = cross(dirA, ta);
                     const float fa = float(Frame & 63u);
-                    const float a1 = Ign(float2(p) + 7.31f * fa + 41.3f * float(noiseT) + 3.0f);
+                    const float a1 = Ign(float2(p) + 7.31f * fa + 41.3f * float(noiseT) + 3.0f + 19.1f * float(a9));
                     const float a2 = Ign(float2(p.yx) + 2.17f * fa + 17.9f * float(noiseT) + 11.0f);
-                    const float ra = DlAlphaRadius * sqrt(a1), pa = 6.2831853f * a2;
+                    const float ra = discA * sqrt(a1), pa = 6.2831853f * a2;
                     const float3 toA = dirA * (lenA + 0.35f) + (ta * cos(pa) + ba * sin(pa)) * ra;  // a point near the lamp
                     dirA = toA / max(length(toA), 1e-4f);
                 }
-                bool capped;
                 // 0.5.268: grows with distance. Far away the game draws a lower-detail rock than our LOD0 copy, so the surface the
                 // pixel sits on and the one the ray starts near drift apart: a probe at 16 m hit its own rock at 0.110 m.
                 const float nearSelfGap = t == flashlightSlot ? 0.10f + 0.012f * viewDist : 0.0f;
                 const float nearOtherGap = t == flashlightSlot ? 0.015f * max(viewDist - 4.0f, 0.0f) : 0.0f;  // 0.5.269
                 g_tailLampDist = topDist[t];  // 0.5.278
                 g_tailLampCamDist = topCamD[t];
-                lit = !LampTailBlocked(origin, dirA, kLampCoverGap, lenA, nearSelfGap, nearOtherGap, posRel, selfInst, blocker, hitT, capped);
+#ifdef HAIR_SHADOWS
+                float3 rayO = originT;
+                float rayFrom = kLampCoverGap, rayTo = lenA;
+                const bool hairRay = a9 >= normalRays;
+                if (hairRay)
+                {
+                    g_tailOnly = 0u;
+                    g_hairClose = 3u;
+                    const float3 dirH = rr * topL[t].x + uu * topL[t].y + f * topL[t].z;
+                    const float3 th = normalize(abs(dirH.z) < 0.9f ? cross(dirH, float3(0.0f, 0.0f, 1.0f)) : cross(dirH, float3(1.0f, 0.0f, 0.0f)));
+                    const float3 bh = cross(dirH, th);
+                    const float fh = float(Frame & 63u), h9 = float(a9 - normalRays);
+                    const float h1 = Ign(float2(p) + 6.13f * fh + 23.9f * float(noiseT) + 5.0f);
+                    const float h2 = Ign(float2(p.yx) + 4.57f * fh + 31.7f * float(noiseT) + 9.0f);
+                    const float rh = g_hairSoft * sqrt((h9 + h1) * 0.25f), ph = 6.2831853f * h2 + 2.39996323f * h9;
+                    dirA = normalize(dirH + (th * cos(ph) + bh * sin(ph)) * rh);
+                    const float up = dot(dirA, n);
+                    if (up < 0.05f)
+                        dirA = normalize(dirA + n * (0.05f - up));  // not into the skin
+                    rayO = hairOrigin;
+                    rayFrom = kHairGap;
+                    rayTo = min(kHairReach, topRange[t]);
+                }
+                g_closeKind = 0u;
+                const bool rayOpen = !LampTailBlocked(rayO, dirA, rayFrom, rayTo, hairRay ? 0.0f : nearSelfGap, hairRay ? 0.0f : nearOtherGap, posRel, selfInst, blocker, hitT, capped);
+                if (hairRay)
+                {
+                    hairOpen += rayOpen ? 0.25f : 0.0f;
+                    clothHit += !rayOpen && g_closeKind == 4u ? 0.25f : 0.0f;
+                }
+                else lit = rayOpen;
+#else
+                lit = !LampTailBlocked(originT, dirA, kLampCoverGap, lenA, nearSelfGap, nearOtherGap, posRel, selfInst, blocker, hitT, capped);
+#endif
                 g_tailLampDist = -1.0f;
                 g_tailLampCamDist = 1.0e9f;
+              }
+              g_tailOnly = 0u;
                 if (!lit) shadowResult = capped ? 5u : 4u;
                 if (!lit) vis = 0.0f;  // 0.6.17
+#ifdef HAIR_SHADOWS
+                if (lit && hairRays != 0u) vis *= hairOpen;
+                if (hairRays != 0u && (surfTest & 65536u) != 0u)  // 0.105.0 (P91): clothing shadows darker (owner), and only those
+                {
+                    if (lit) vis *= 1.0f - clothHit;  // a tighter, deeper edge
+                    clothAll += topW[t];
+                    clothW += topW[t] * clothHit;
+                }
+                if (hairRays != 0u) g_hairClose = 4u;
+#endif
                 // 0.5.278: character-shadow log (owner: "anything else we can add to the log?"). Every pixel where a character
                 // blocks a lamp, or is let through by the own-light rules, is counted (whole screen, running totals), per lamp
                 // (index mod 64), with a sample of the lamp and the hit. Logged when the counts jump (LogCharacterShadows).
@@ -7353,8 +7724,18 @@ void DlShade(uint3 tid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
                 }
             }
         }
+        if ((surfTest & 576u) == 576u && g_lampPixelOnChar && ((p.x | p.y) & 3u) == 0u)  // 0.99.2: [chardark] log, close shadows
+        {
+            Out.InterlockedAdd(PitchBytes * Size.y + 992 + 24u, 1u);
+            if (!lit && blocker == selfInst && hitT <= kCharSelfGap) Out.InterlockedAdd(PitchBytes * Size.y + 992 + 28u, 1u);
+        }
         // 0.5.106: lamp shadows fade in after a load (unshadowed light fades out).
         const float wl = lerp(1.0f - RtFade(), 1.0f, lit ? vis : 0.0f);  // 0.6.17: vis (was lit ? 1 : 1 - fade)
+        if (sideOn)  // 0.99.1
+        {
+            [unroll] for (uint k8 = 0u; k8 < 4u; ++k8)
+                if (topIdx[t] == sideIdx[k8]) sideLit[k8] = wl;
+        }
         if (centre && t == flashlightSlot)
         {
             Out.Store4(shadowDebug, uint4(0x46534844u, shadowResult | (g_camPast << 8), blocker, asuint(hitT)));  // 0.42.2
@@ -7371,10 +7752,30 @@ void DlShade(uint3 tid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
         {
             sumD += topD[t] * wl;
             sumS += topS[t] * wl;
+            const float3 glow = topT[t] * ((1.0f - sqrt(saturate(lit ? vis : 0.0f))) * RtFade());  // 0.115.0 (P93)
+            sumD += glow;
+            glowed = glowed || glow.r > 0.0f;
             if (t == flashlightSlot)
                 flashS = topS[t] * wl;  // 0.6.57: kept at full strength below
         }
     }
+    if (glowed && ((p.x | p.y) & 3u) == 0u)  // 0.115.0: [skinglow] log, 1 pixel in 16, running total
+        Out.InterlockedAdd(PitchBytes * Size.y + 1056u, 1u);
+#ifdef HAIR_SHADOWS
+    if (hairTest && (surfTest & 16384u) != 0u && ((p.x | p.y) & 3u) == 0u)  // 0.102.0: [hairshadow] log (0.103.0: on counted frames): 1 pixel in 16, running totals (1024..1055 of the debug tail)
+    {
+        const uint hc = PitchBytes * Size.y + 1024u;
+        Out.InterlockedAdd(hc, 1u);
+        if (g_hairClose == 0u) Out.InterlockedAdd(hc + 4u, 1u);
+        if ((g_closeSeen & 1u) != 0u) Out.InterlockedAdd(hc + 8u, 1u);
+        if ((g_closeSeen & 2u) != 0u) Out.InterlockedAdd(hc + 12u, 1u);
+        if ((g_closeSeen & 4u) != 0u) Out.InterlockedAdd(hc + 16u, 1u);
+        if (g_closeInst != 0xFFFFFFFFu) Out.Store(hc + 20u, Lods.Load(g_closeInst * 80u));  // a sample: material family and number
+        if (g_solidInst != 0xFFFFFFFFu) Out.Store(hc + 24u, Lods.Load(g_solidInst * 80u));
+        if (g_hairClose != 0u) Out.Store(hc + 28u, Lods.Load(g_partSelf * 80u));
+    }
+    g_hairClose = 0u;
+#endif
     // 0.6.73 (P18): plants shadow lamps the game leaves unshadowed. Those fill lamps get no shadow ray (0.5.38: placed
     // inside or behind walls, they darkened whole rooms once shadowed), so the New Atlantis spaceport ferns cast no shadow
     // from the wall spots right above them (owner probes 20:48:42-52, lamp flags 0x6a210011), while a plant under a
@@ -7489,20 +7890,139 @@ void DlShade(uint3 tid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
     float3 addS = sumS * e * DlScale * LocalLightScale;
     // 0.5.257: 0.5.253's move of the highlights to the diffuse target is undone: the red came from another lamp (see DlAtten).
     const uint addr = p.y * PitchBytes + p.x * 4;
-    const float3 rt0Before = UnpackR11G11B10(Out.Load(addr)), rt1Before = UnpackR11G11B10(Rad.Load(addr));
+    float3 rt0Before = UnpackR11G11B10(Out.Load(addr));
+    float3 rt1Before = UnpackR11G11B10(Rad.Load(addr));
+    // 0.107.0 (owner: "amp up the color a little"): skin's own colour made richer, albedo ^ (1 + x), at the same brightness. On
+    // the lamps' light and the bounce light, which the game's skin blur adds up; every skin pixel comes through here.
+    if (skin && GlassMomentIndex != 0u)
+    {
+        const float3 a0 = max(albedo, 1e-3f), a1 = pow(a0, 1.0f + DlSkinColour * RtFade());
+        const float3 richer = a1 / a0 * (dot(a0, kLumW) / dot(a1, kLumW));
+        addD *= richer;
+        rt0Before *= richer;
+        Out.Store(addr, PackR11G11B10(rt0Before));
+    }
+    // 0.99.1 (P87, test): bounce light fills the dark side of people. Take most of it away where a strong lamp reaches the
+    // person (one ray that only walls and objects stop: characters are cutout geometry) but this spot faces away from it or
+    // their own body is in the way. The lit side keeps it all, and so does everyone no strong lamp shines on.
+    // 0.99.2: the shaded share is of the lamps that reach the person. Of all lamps in range (also those behind walls), the
+    // two strongest were a small part in a room full of lamps, and nothing could be seen (owner).
+    float sideDark = 0.0f;
+    if (sideOn)
+    {
+        float reachE = 0.0f, shadedE = 0.0f, reached = 0.0f;
+        [loop] for (uint k9 = 0u; k9 < 4u; ++k9)
+        {
+            if (!(sideE[k9] > 0.05f * sideE[0]) || !(sideRange[k9] > 0.1f))
+                continue;
+            const float facing = smoothstep(0.0f, 0.5f, dot(N, sideL[k9]));
+            bool reach = sideLit[k9] > 0.0f && facing > 0.0f;  // seen from here: no ray needed
+            if (!reach)
+            {
+                const float3 toLamp = rr * sideL[k9].x + uu * sideL[k9].y + f * sideL[k9].z;
+                uint wall = 0xFFFFFFFFu;
+                g_lampRayFlags = RAY_FLAG_CULL_NON_OPAQUE;
+                g_shadowLampDist = sideDist[k9];
+                reach = LampShadowHit(origin, toLamp, sideRange[k9], viewDist, toLamp, posRel, selfInst, wall) < 0.0f;
+                g_shadowLampDist = -1.0f;
+                g_lampRayFlags = RAY_FLAG_NONE;
+            }
+            if (!reach)
+                continue;
+            reached += 1.0f;
+            reachE += sideE[k9];
+            shadedE += sideE[k9] * (1.0f - (sideLit[k9] < 0.0f ? 1.0f : sideLit[k9]) * facing);
+        }
+        const float shaded = reachE > 0.0f ? shadedE / reachE : 0.0f;
+        // only as far as those lamps matter next to the bounce light (not in daylight or far from any lamp)
+        const float lamps = reachE / kPi * dot(diffuseColour, kLumW) * e * DlScale * LocalLightScale;
+        const float matters = saturate(3.0f * lamps / max(dot(rt0Before, kLumW), 1e-6f));
+        sideDark = shaded * matters * RtFade();
+        // 0.106.2: skin lost its colour here (owner's pictures: red / green in the shadowed parts 9.0 -> 5.2 in a red lobby, where
+        // nearly all the bounce light taken away was red). Shaded skin keeps more of its red, by the rule the game's skin blur
+        // uses for its own occlusion: share / (1 - (1 - share) x albedo). The colourless shine there goes down by the same share.
+        float shareKept = 1.0f - 0.8f * sideDark;
+#ifdef HAIR_SHADOWS
+        if (clothAll > 0.0f)  // 0.105.0 (P91): and the bounce light that fills a shadow cast by clothing
+            shareKept *= 1.0f - 0.7f * (clothW / clothAll) * matters * RtFade();
+#endif
+        rt0Before *= skin ? shareKept / max(1.0f - (1.0f - shareKept) * albedo, 1e-3f) : shareKept.xxx;
+        Out.Store(addr, PackR11G11B10(rt0Before));
+        if (skin)
+        {
+            rt1Before *= shareKept;
+            Rad.Store(addr, PackR11G11B10(rt1Before));
+        }
+        if ((surfTest & 512u) != 0u && ((p.x | p.y) & 3u) == 0u)  // [chardark] log: 1 pixel in 16, running totals (992..1023 of the debug tail)
+        {
+            const uint sc = PitchBytes * Size.y + 992;
+            Out.InterlockedAdd(sc, 1u);
+            Out.InterlockedAdd(sc + 4u, uint(shaded * 255.0f));
+            if (!sideCopy) Out.InterlockedAdd(sc + 8u, 1u);  // 0.99.3: people without a copy (was: how much the lamps matter)
+            Out.InterlockedAdd(sc + 12u, uint(sideDark * 255.0f));
+            Out.InterlockedAdd(sc + 16u, uint(reached));
+            if (sideDark > 0.5f) Out.InterlockedAdd(sc + 20u, 1u);
+        }
+    }
     // 0.53.10: on characters (material types 1 skin, 3 face, 4 eyes and clothes, 8 hair) the diffuse light goes into RT1 too.
     // Composite multiplies RT0 (indirect diffuse) by an ambient occlusion term, which the game's own direct lamp light never
     // gets: eye pixels (AO near zero) lost most of their lamp light and skin came out darker and redder.
     const uint mt = GType[g] & 15u;
-    const bool onChar = mt == 1u || mt == 3u || mt == 4u || mt == 8u;
+    const bool onChar = (mt == 1u || mt == 3u || mt == 4u || mt == 8u) && (surfTest & 262144u) == 0u;  // 0.110.7: own bit
+    // 0.89.0 (P79, Flags bit 21): skin's diffuse light is set aside in a plane after the reservoirs, stamped with this
+    // frame; SkinMerge adds it into the game's direct diffuse so the game's skin blur softens it.
+    // 0.110.7: never together with the old route (bit 18): it put skin's lamp light in twice.
+    const bool toBlur = (Flags & (1u << 21)) != 0u && mt == 3u && (surfTest & 262144u) == 0u;
+    if (toBlur)
+#ifdef HAIR_SHADOWS
+        Rad.Store2(resBase + 2u * resPlane + 16u + (p.y * Size.x + p.x) * 8u, uint2(testView != 2u && (surfTest & 2048u) == 0u ? PackR11G11B10(addD) : 0u, Frame + 1u));
+#else
+        Rad.Store2(resBase + 2u * resPlane + 16u + (p.y * Size.x + p.x) * 8u, uint2(testView != 2u ? PackR11G11B10(addD) : 0u, Frame + 1u));
+#endif
+    if (toBlur && skin)
+        addS *= DlSkinShare;  // 0.106.2: the shine by the same share as the light under it, or skin turns grey
     const float3 add0 = onChar ? float3(0.0f, 0.0f, 0.0f) : addD;
-    const float3 add1 = onChar ? addS + addD : addS;
+    const float3 add1 = onChar ? addS + (toBlur ? float3(0.0f, 0.0f, 0.0f) : addD) : addS;
     if (any(add0 > 0.0f) && testView != 2u)
         Out.Store(addr, PackR11G11B10(rt0Before + add0));
     if (any(add1 > 0.0f) && testView != 2u)
         Rad.Store(addr, PackR11G11B10(rt1Before + add1));
     if (overTile)
         Out.Store(addr, PackR11G11B10((rt0Before + addD) * float3(1.0f, 0.2f, 0.2f) + float3(0.15f, 0.0f, 0.0f)));
+    // 0.98.0 (developer view): the surface types the lamp shader tells apart, in flat colours; plain surfaces (0) dimmed
+    if ((surfTest & 16u) != 0u)
+    {
+        const float3 kMark = drawnType == 5u ? float3(0.0f, 0.6f, 0.6f) : drawnType == 2u ? float3(0.0f, 0.6f, 0.0f)
+            : drawnType == 4u ? float3(0.6f, 0.0f, 0.6f) : drawnType == 3u ? float3(0.6f, 0.0f, 0.0f)
+            : (drawnType == 1u || drawnType == 8u) ? float3(0.6f, 0.6f, 0.0f) : float3(0.6f, 0.6f, 0.6f);
+        const float3 lumBefore = drawnType == 0u ? 0.25f : 0.1f;
+        Out.Store(addr, PackR11G11B10(UnpackR11G11B10(Out.Load(addr)) * lumBefore));
+        Rad.Store(addr, PackR11G11B10(UnpackR11G11B10(Rad.Load(addr)) * lumBefore + (drawnType == 0u ? 0.0f.xxx : kMark)));
+    }
+    if ((surfTest & 256u) != 0u && sideOn)  // 0.99.2 (developer view): red = how much of the bounce light is taken away, grey = none
+    {
+        Out.Store(addr, PackR11G11B10(UnpackR11G11B10(Out.Load(addr)) * 0.1f));
+        Rad.Store(addr, PackR11G11B10(UnpackR11G11B10(Rad.Load(addr)) * 0.1f + (sideCopy ? lerp(float3(0.12f, 0.12f, 0.12f), float3(0.8f, 0.0f, 0.0f), sideDark)
+            : lerp(float3(0.0f, 0.05f, 0.25f), float3(0.0f, 0.1f, 0.9f), sideDark))));  // 0.99.3: blue = no copy in the RT scene
+    }
+#ifdef HAIR_SHADOWS
+    // 0.102.0 (developer view): what shades skin from within 30 cm. Green = a cutout part (each part its own shade), yellow = a part
+    // of another material family, red = a solid part up close that is left out, blue = no copy found here, grey = nothing.
+    if ((surfTest & 2048u) != 0u)
+    {
+        Out.Store(addr, PackR11G11B10(UnpackR11G11B10(Out.Load(addr)) * (drawnType == 3u ? 0.05f : 0.3f)));
+        float3 mark = 0.0f;
+        if (hairTest)
+        {
+            const float tone = float((g_closeInst * 2654435769u) >> 30) / 3.0f;
+            mark = (g_closeSeen & 1u) != 0u ? float3(0.0f, 0.6f, 0.45f * tone) : (g_closeSeen & 2u) != 0u ? float3(0.6f, 0.5f, 0.0f)
+                 : (g_closeSeen & 4u) != 0u ? float3(0.6f, 0.0f, 0.0f) : g_partSelf == 0xFFFFFFFEu ? float3(0.0f, 0.05f, 0.5f) : float3(0.12f, 0.12f, 0.12f);
+        }
+        Rad.Store(addr, PackR11G11B10(UnpackR11G11B10(Rad.Load(addr)) * (drawnType == 3u ? 0.05f : 0.3f) + mark));
+    }
+#endif
+    if (FadeEnd < 0.0f && g_lampPixelOnChar)  // 0.90.2: into RT1, which Composite adds on skin too
+        Rad.Store(addr, PackR11G11B10(UnpackR11G11B10(Rad.Load(addr)) + float3(0.0f, 0.25f, 0.0f)));
     // 0.5.255: debug record at the screen centre, after the image in Out (read back, logged with the Numpad . probe)
     if (all(p == Size / 2))
     {

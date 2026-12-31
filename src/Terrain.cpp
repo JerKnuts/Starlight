@@ -172,12 +172,6 @@ namespace rt
 
     void SetTerrain(bool on) { g_on = on; }
     bool TerrainOn() { return g_on.load(); }
-    bool ToggleTerrain()
-    {
-        const bool on = !g_on.load();
-        g_on = on;
-        return on;
-    }
 
     void NoteTerrainDraw(D3D12_GPU_DESCRIPTOR_HANDLE perScene, D3D12_GPU_DESCRIPTOR_HANDLE perDraw, std::uint64_t frame)
     {

@@ -4,21 +4,12 @@ Target: Starfield 1.16.244 (Steam), an SFSE plugin built with xmake, CommonLibSF
 
 Goal: ray-traced **lighting (GI), shadows and reflections**. Reverse-engineering notes are in [RT_FINDINGS.md](RT_FINDINGS.md), and the design is in [ARCHITECTURE.md](ARCHITECTURE.md). For the current state and the next steps, see [HANDOFF.md](../HANDOFF.md).
 
-## Where things stand (0.5.265, 2026-12-02)
+## Where things stand (0.116.0, 2026-12-30)
 
-Done and working in game:
-
-- **Foundation:** BLAS/TLAS of the live scene, built from the engine's own GPU geometry, stable under streaming and save loads.
-- **Sun shadows:** soft, alpha-tested, replacing the game's cascades.
-- **Reflections:** glossy, at every roughness, including thin glass.
-- **RT lamps:** shadows for the strongest 8 per pixel.
-- **GI:** one bounce, with material emission and last-frame screen feedback.
-- **DLSS Ray Reconstruction:** works with Frame Generation.
-- **Gameplay Options menu:** Ray Tracing On/Off and Quality; 0.6.42: On/Off per effect.
-
-Recent beta-hardening work fixed the long-standing RT03/RT07 shadow flicker, character and object contact-shadow gaps, first-person gun flashes, flashlight shadows and red glare, ground/water tiles entering the RT scene, and glass cubemaps blinking back. The glass fix is confirmed; visible water still needs a regression check on 0.5.265.
-
-2026-12-05 (owner): the beta has no fixed version any more; it goes out when the owner feels it is ready. Until then the work is features and fixes. Before it ships it still needs the big additions planned for 0.6.0 and 0.7.0 (below), then a full one-hour soak on the current build, the remaining regression spots and release packaging. The live checklist is in [OPEN ISSUES.txt](../OPEN%20ISSUES.txt); the test routine and results are in [TESTING.md](TESTING.md).
+The beta is public (GitHub releases and Nexus). Working: sun shadows (planet ground included), reflections, glass with
+refraction, RT lamps, bounce light, ambient occlusion, sun shafts, DLSS Ray Reconstruction with Frame Generation, the
+OSF Settings menu. Main open problem: the graphics card hang shortly after a load. Open items: `OPEN ISSUES.txt`;
+older status notes: [HISTORY.md](HISTORY.md).
 
 ## Before the beta: big additions (owner's pick, 2026-12-03)
 
@@ -37,6 +28,41 @@ Goal: every game-shadowed lamp is shadowed, at a fixed cost per pixel; Ray Recon
 5. **Presets** (done in 0.5.290: full shadow rays with sampling High 3, Ultra 4; Low/Medium unchanged)**:** K, candidates and reuse per quality level. A debug key compares old and new.
 6. **Checks** (still open; the owner released 0.6.0 before them, so they run alongside 0.7.0 testing)**:** Neon (many lamps), a room with lamps behind walls (no leaks), the grate rooms (alpha shadows), flashlight and characters, GPU ms per preset.
 
+### P42: cheaper lamp shadows by leaning on reuse (plan, 2026-12-26; step 1 measured 2026-12-27)
+
+**Where we are.** The reservoir method (ReSTIR DI) is already in, as a hybrid (0.6.0, section above): every lamp the game
+shadows is covered. At High and Ultra the 2 strongest lamps a pixel get their own ray, and one more ray goes to a lamp
+picked from all the others, reused from last frame and two neighbours (M capped at 6). On top: a second soft ray for a
+dominant lamp, a cutout ray (grates, characters), a plant ray and one screen or sign. The lamp pass is 3.6 ms at Ultra
+(RTX 5080, Neon Core). Cyberpunk's path tracer, timed on 2026-12-26 (RTX 5080, a different scene and game, so only a
+rough comparison), spends about 2.9 ms on its lamps with picks and reuse alone.
+
+**What differs.** Ours still traces the strongest lamps separately, and looks at every lamp in the tile for each pixel.
+
+**Step 1 result (0.92.0, 2026-12-27, RTX 5080, Ultra, 3440x1440 DLSS Balanced, Neon Core; each step twice).** Lamp pass
+3.63 ms as now (3.65 / 3.63 / 3.60). Saved by removing: the grate and character shadow ray 0.82 ms (2.80 / 2.81); the
+second soft ray 0.30 (3.33 / 3.33); one top lamp instead of two 0.28 (3.44 / 3.26); every lamp shadow ray 1.77
+(1.86 / 1.85 left: list walk, shading, screen lights). So relying on sampling for the strongest lamps (steps 2-3) is
+worth about 0.3 ms a lamp: under the 0.5 ms mark for one. The larger target is the grate and character ray: it is a
+second ray per lit lamp, beside the soft one.
+
+**Cutout threshold test (0.93.0, 2026-12-27): dropped.** Lamp pass at another Neon Core spot: as now 4.47 / 4.70 ms, over
+10% 4.45 / 4.72, over 20% 4.40 / 4.59. Too little to matter there. Back in 0.93.2 (off by default) to try in the Astral Lounge: on by default only if it saves
+0.5 ms or more and looks the same.
+Astral Lounge result: as now 6.31 / 6.45 / 6.24, over 10% 6.19 / 6.34, over 20% 6.20 / 6.01. Dropped in 0.93.3; P42 closed.
+
+**Steps, each with a way to stop.**
+1. **Measure** (benchmark rows only): the lamp pass as now; with no lamp shadow rays (what walking the list costs); with no
+   second soft ray; with no cutout ray; with 1 and with 0 strongest lamps (the rest sampled). Stop if the most a change
+   could save is under 0.5 ms.
+2. **Look**: 1 and 0 strongest lamps on a developer key: noise, shadow edges, grates, characters, the flashlight. The code
+   may assume at least one strongest lamp (the plant ray does); check that first.
+3. **If it is noisy, better reuse**: a separate neighbour pass on this frame's picks, a visibility check on borrowed
+   picks, and tune the M cap. Its own cost counts against the saving.
+4. **Only if step 1 shows the list walk is a large share**: look at a few candidate lamps a pixel, chosen by strength,
+   instead of all of them in the tile.
+5. **Ship** as the High and Ultra default only if the owner sees no difference (cheaper, not off), with an ini switch back.
+
 ### 0.7.0: richer bounce light (multi-bounce GI and sky light)
 
 Today GI is one bounce, plus emission and last-frame screen feedback. Rays that leave the screen and hit nothing add nothing.
@@ -48,14 +74,98 @@ Today GI is one bounce, plus emission and last-frame screen feedback. Rays that 
 
 ### Planned features from research
 
+DONE 2026-12-30: P7 sun shafts on by default, P93 light through skin, P95 cockpit refraction (0.115.5). BUILT, waiting
+for a check: P39 install script.
+
+DROPPED by the owner 2026-12-30: P20, P29, P41, P44, P47, P54 to P59, P70, P71, P99, P100 (see `OPEN ISSUES.txt`).
+
+P98 Ray Reconstruction disocclusion mask, P97 ready-picked glow and sky samples for bounce rays, P99 one shared
+camera-ray pass, P100 pixel lists for later bounces (all from Resident Evil Requiem path tracing, 2026-12-29; details in
+`OPEN ISSUES.txt`). P98 tested in 0.114.0 (no visible effect) and dropped in 0.114.1; the others not started. With P100: a random early stop for weak bounce paths (inferred from Requiem).
+
+P96 bloom on neon signs (owner, 2026-12-29): our own glow pass on bright, saturated points; not ray tracing. DONE 0.113.0, on at 0.4 since 0.113.1.
+P95 glass refraction back in ship cockpits (2026-12-29): off while piloting since 0.110.13. DONE 0.115.5.
+
 P8 update (2026-12-25): opacity micromaps work through NVAPI with inline rays (tested outside the game); next is
 measuring what the alpha test costs now, to size the gain (benchmark row "alpha test off", 0.79.0, not run).
 
 P81. A strength slider per effect in the menu (seen at Rabbit's Native Raytracing 2026-12-26; owner to decide).
 P78. (DROPPED 2026-12-26) Ray Reconstruction mask against ghosting: no visible effect; see OPEN ISSUES.txt.
 P79. Ray Reconstruction subsurface scattering guide for skin (same).
-P80. RR specular hit distance from the reflection rays instead of an extra mirror ray (same).
+    FOUND 2026-12-26: the guide is luminance(colour after the skin blur - colour before it), (r + 2g + b) / 4, not a skin mask (Streamline RR guide). The game has that blur: SeparableSSS (PSO 11880, two full-screen draws). Needs the image from before and after it; not built.
+    BEFORE BUILDING (2026-12-26, read from code and notes, not checked in game): the game's blur works on its direct diffuse (#6912/#6911), and with RT Lamps on the game's lamps are emptied from that; our lamp light is added at Composite, after the blur. So indoors the guide would be nearly empty, and skin under RT lamps gets no softening at all. Waiting for the owner.
+    PLAN 2026-12-26 (owner: soften lamp skin; not built): put skin's lamp diffuse into the game's direct diffuse just before SeparableSSS. Details in docs/RT_FINDINGS.md "Skin blur and the direct light packing".
+    DONE 0.91.0: on by default at 50% (fRTSkinSoftness); cost not measured yet. Run in game: works, faces a tad bright at 100%; 0.89.1 steps 100/85/70%. Owner to pick.
+P80. (DROPPED 2026-12-26, owner) RR specular hit distance from the reflection rays instead of an extra mirror ray (same). MEASURED 0.88.0 (RTX 5080, Ultra, 3440x1440 DLSS Balanced): the guides pass takes 0.30 ms with its mirror ray and 0.08 without, so the ray costs 0.22 ms of a 27.5 ms frame (0.8%).
 (Cyberpunk capture list closed 2026-12-26: P76 and P42 done; P8 and P77 not planned.)
+P85. (DROPPED 2026-12-29, owner: at most 0.2-0.35 ms) Let rays say which moving shapes matter (found 2026-12-27 in a Cyberpunk recording: its hit shaders count, per
+  flagged mesh, how often rays hit it; inferred: that steers which shapes get updated first). For us: count ray hits per
+  character copy and spend the copy slots and updates on the ones rays actually reach. Measure what the copies cost and
+  how many are never hit first. Not started.
+    MEASURED 2026-12-27 (owner's Ultra benchmarks of 12-2x, RTX 5080): character skinning plus their ray structures cost
+    0.6-0.65 ms in New Atlantis, the Lodge and (latest) the Seaweed Farm, 0.8-1.0 in Neon Core, 1.3 in the Astral
+    Lounge (2.6-2.7 in older runs there). That is the ceiling; the share of copies no ray hits is not measured.
+P83. Light hair under RT lamps the way the game does (found 2026-12-26 after the Cyberpunk face capture, which has its
+  own hair data). Our lamp pass shades only skin (type 3) specially; hair (types 1 and 8, "likely hair" in RT_FINDINGS)
+  gets the plain formula, while the game's lamp shader (PSO 11809) has its own branch. Read that branch first. Not started.
+  READ 2026-12-27 (details in docs/RT_FINDINGS.md "Hair in the game's lamp shader"): the game lights hair by strand
+  direction (a three-lobe hair model), ours does not. Needs the strand buffer and the hair material table bound.
+  0.94.0 view confirmed in game. 0.95.0 (Ctrl+Alt+Numpad +, off by default): owner 2026-12-27 "looks much better". DONE 0.96.0: on by default (bRTHairLighting); no measurable cost (0.96.0 benchmark, lamps 3.20/3.24 ms on, 3.27/3.17 off).
+P87. Darker shadows on clothes, suits and faces (owner, 2026-12-27). Bounce light on characters (P61) fills them, and
+  kCharSelfGap (20 cm) keeps a body from shadowing itself close up. 0.99.0 (60% / 30% bounce light all over): BAD, skin
+  went evenly dark (owner). 0.99.1: own shadows from about 5 cm; less bounce light on the side the body itself shades: no
+  visible change (owner; the keys arrived). IN TEST 0.99.2 (Ctrl+Alt+Home, off by default): counts only lamps that reach
+  the person, 80%, a view of where it acts and [chardark] numbers in the log. RESULT 2026-12-28: nothing seen (owner);
+  the person looked at had no copy in the RT scene. IN TEST 0.99.3: close people get a copy first, faces and hair work
+  without one, blue in the view = no copy. SEEN 2026-12-28 (owner's screenshot): red on the shaded lower body, neck and
+  under the arms, grey on the lit shoulders; 51-72% darkened on average, 0-4% without a copy (10% in the last line).
+  Owner 2026-12-28: "About right", 80% stays.
+  DONE 0.100.0: both on by default (owner), bRTCharacterShadowSide and bRTCharacterCloseShadows. Cost: 0.18 ms (RTX 5080, Ultra, 3440x1440 Balanced).
+P94. Glass and water split cleanly in the live comparison (found 2026-12-29, 0.108.0). DONE in 0.112.0, to be checked in game. Before: both sides kept the game's reflection there and the
+  ray-traced side adds its own. Would need the game's glass and water drawn twice, once with its reflection hidden. Glass and water draws are made twice (SplitDraw).
+P93. The game's light through skin under RT lamps (found 2026-12-29 while looking into grey faces). The game's lamp shader adds a red glow where skin turns
+  away from a lamp and is partly shadowed: (0.667, 0.0133, 0.0033) x 4th G-buffer .w x 6 x (1 - sqrt(shadow)) x saturate(0.3 - N.L) x albedo.
+  Our lamp pass leaves it out, so ears, noses and shadow edges lack that red. The 4th G-buffer is already bound for hair. Not started.
+P92. Hair flicker (owner's video, 2026-12-28 23:33). (a) One-frame bright flash on top of the hair at 20 s: our hair lighting dropped out for
+  that frame and the plain surface highlight showed. FIXED 0.105.1 (StrandReady, hairBare), owner: gone; the trigger is not known
+  (no "[hair] frame" log line in that run). (b) At 35 s the hair smears and changes while the head turns fast; no one-frame flash there. Possibly
+  Ray Reconstruction on moving hair; to compare with it off (Numpad 5) if the owner still sees it.
+P91. Closer shadows from clothing on skin under RT lamps (owner's screenshot of a neck in a high collar, 2026-12-28). Collars, chins and gear shade
+  skin only from about 7 cm (4 cm rule, 3 cm ray start), so a collar next to the neck does nothing. DONE 0.105.0: on by default (bRTClothingShadows),
+  such parts count like hair does (P90, soft), and their shadows are darker (owner). Owner: necks look better. Cost to be measured. RISKS: eyelids, lips, the edge where skin parts meet, sleeves and gloves.
+  ALSO FOUND: bounce light rays on people start 5 cm off the skin and ignore the person's own parts within 20 cm, and AO leaves skin
+  out, so chins and collars never block bounce light on a neck. Where lamps are blocked, bRTCharacterShadowSide already takes
+  up to 80% of it. If necks stay too bright with the test, that is next: probe a neck (Numpad .) for its lamp and bounce share.
+P90. Hair shadows on the head and face under RT lamps (owner's request, 2026-12-28). DONE 0.103.0: on by default, soft (owner's pick), bRTHairShadows. Cost to be measured (short benchmark). Hair blocks as material family 3 or 2, never as a cutout; lamps only. Hair is already a part of
+  its own in people's RT copies, and its gaps are tested (AlphaPasses). It shades the face only from about 4 cm away, because on a
+  face pixel: the lamp ray starts 3 cm off the skin (originT in DlShade), hits in the first 3 cm are looked past (kLampCoverGap)
+  and another part of the person blocks only past 4 cm (kCharPartGap). A fringe or hair by the cheek is closer than that.
+  IDEA: on skin pixels (type 3) only, start about 0.5 cm off and let other parts block from under 1 cm; the face itself stays
+  ignored as now. RISKS: eyebrows, eyelashes and beards may be parts of their own and would darken the skin under them (not known
+  whether they can be told from hair); our copy has no facial movement and can lag, so shadows may crawl when people talk or turn;
+  a dark scalp at the hairline. COST: one short extra ray per skin pixel (which part it is on), more steps per shadow ray; to be measured. Lamps only; sun shadows would be a separate step.
+P89. Help players on DLAA or no upscaler at high resolutions (found 2026-12-28, RTX 5070 Ti log at 4K DLAA, 9 fps): a short
+  on-screen tip when ray tracing is on, the render size is very large and the frame rate low ("DLSS Quality or Performance makes ray
+  tracing much faster"). And the benchmark should skip Insane when Ultra ran under about 15 fps: that step reset this GPU.
+  BUILT 0.101.0, both. The tip came up in game 2026-12-28; a 20-second banner line since 0.101.5 (ran 2026-12-28). Insane skip: not run yet.
+  DLAA only: with no upscaler or another one the plugin doesn't know the render size.
+P88. People close to the camera without a copy in the RT scene (found 2026-12-28, 0.99.2 log): no RT shadow, reflection or
+  own shadow. Likely: anyone within 1.2 m counts as the player's own body, and in crowds a slot is only given up by someone
+  1.5 x + 5 m away. Tried only inside the P87 test in 0.99.3 (0.5 m standing still; 1.25 x + 1 m); if good, for everyone.
+  CONFIRMED 2026-12-28 (0.99.3 log): the player's own parts sat within 0.29 m of the camera (standing or walking, no
+  running seen), the person 0.79-0.96 m away. With the test off that person counted as the player and had no copy; with
+  it on, every part had one. Slot handovers 3-76 per 600 frames (0.99.2 run: 0-96). DONE 0.99.4: on for everyone (0.6 m, 1.2 m at a run),
+  also for things people carry. CHECK in game: the own head or body in reflections or shadows, running and sitting.
+P86 (dropped by the owner 2026-12-29) . Light cloth and leaves under RT lamps the way the game does (found 2026-12-27, the unread branches of its lamp
+  shader; docs/RT_FINDINGS.md). Type 5 (likely cloth): wrapped diffuse; type 2 (leaves, also glass): light through from
+  behind. Ours lights both like any surface. IN TEST 0.98.0 (Ctrl+Alt+Numpad +, off by default).
+  The "clothes are not type 4" result above (0.97.0) is doubtful: that blue marker was faint. 0.98.0 marks every type.
+  SEEN 2026-12-27 (type view): a spacesuit is none of types 1-5 and 8 (white), so the game's plain formula: nothing to
+  gain on suits. Eyes are type 4, skin 3, hair and beard 1 or 8. Ordinary clothes and plants not seen yet.
+P84. The same for eyes (type 4): the game uses a second normal, a darker rim and its own highlight. IN TEST 0.97.0 (also clothes).
+  RESULT 2026-12-27: it ran (marker view: eyes green) but the owner saw no difference. Clothes were NOT marked, so
+  the clothes seen are not type 4 (the AO pass comment saying so may be wrong). DROPPED in 0.97.1. Not started.
+P82. (owner, 2026-12-26) Softer character shadows (on the ground too). DONE 0.91.0: on by default at 25 cm (fRTCharacterShadowSoftness). MEASURED 2026-12-26 (RTX 5080, Ultra, 3440x1440 DLSS Balanced, Neon Core): soft character shadows cost 0.35 ms (lamp pass 3.56-3.65 ms on, 3.20-3.27 off; frame 22.8 ms, about 1.5%). The skin path's cost is too small to see (frame times on and off overlap). Sun and contact shadows unchanged.
 P77. Per-cell lamp reservoirs for hits (ReGIR; Cyberpunk capture 2026-12-25; see OPEN ISSUES.txt).
 P76. (DONE 0.83.1, on by default. Sized 0.82.0: at most 2.0 ms indoors, 1.0 outdoors on an RTX 5080. First build 0.83.0, off by default; on a 5080 saves 1.8 ms in the lounge, 0.8 in New Atlantis.) Sparse bounce-cache update pass (Cyberpunk capture 2026-12-25; see OPEN ISSUES.txt). Also informs P8 (opacity
 micromaps through NVAPI), P71 and P72.
@@ -171,7 +281,7 @@ Details, ranked by fit with what Starlight already has (written 2026-12-04, duri
 1. **ReSTIR GI (reuse of bounce-light samples).** Ouyang et al. 2021. Each GI cell keeps a reservoir of its best ray hit (position, normal, light) and reuses last frame's and its neighbours', as the 0.6.0 lamp reservoirs do. Less noise, and small bright things (screens, lamp panels) light a room evenly instead of in rare spikes, so the 4x-exposure clamp from 0.4.6 can loosen. Builds on the 0.5.287/0.5.289 reservoir and reprojection code.
 2. **Screens and neon signs as real lights (north star item 2).** Add the instances with a learned glow (0.5.109/0.5.145) or material emission to the lamp sampler as area lights, with one sampled shadow ray (RTXDI handles mesh lights this way). Neon would get coloured, shadowed light from its signs; today it only comes through GI rays that happen to hit them. **Started in 0.6.11** (`bScreenLights`): GI rays find glowing instances, a per-frame list keeps the brightest 256, the lamp pass samples one with RIS and one shadow ray; GI subtracts their light so it isn't counted twice. Next: in-game check, then flipbook screens and reflections.
 3. **Cache quality (SHaRC practice).** Jitter the lookup position by up to half a cell (hides the cube grid), cap accumulation lower where the light changes, and drop entries whose neighbours disagree strongly (hash collisions). Small; do it if 0.6.8 shows blocks, leaks or breathing.
-4. **Fog and smoke lit by RT lamps.** The game's volumetric fog is shadowed by its own shadow maps, not by our RT shadows, so light shafts can disagree with RT shadows. Needs the game's froxel volume found first. Post-beta.
+4. **Fog and smoke lit by RT lamps** (lamps done 0.6.114; sun shafts built 0.110.0, off by default, not yet run in game). The game's volumetric fog is shadowed by its own shadow maps, not by our RT shadows, so light shafts can disagree with RT shadows. Needs the game's froxel volume found first. Post-beta.
 5. **Speed: opacity micromaps and shader execution reordering.** Up to 2.3x / 2x in Microsoft's best cases; alpha-tested foliage would gain most. Both need Agility SDK 1.619 / Shader Model 6.9, but the game ships D3D12Core 1.608 and its exe pins that version. NVAPI's own micromap API might work on RTX 40/50 regardless; unverified. SER only applies to raygen shaders, not our inline RayQuery compute passes.
 6. **Glass refraction (P31).** A slab shift (0.6.137-0.6.142), shelved, on again by default since 0.32.0 (ini only).
    Findings: `docs/future/GLASS_REFRACTION.md`.
@@ -341,7 +451,7 @@ Ultra, DLSS Quality, mostly FG on. Neon, then Jemison / MAST.
 
 Neon is the reference scene. Still missing, by visual impact:
 
-1. **Every light shadowed (ReSTIR DI).** Only the 8 strongest lamps per pixel get a shadow ray today. Per-pixel reservoirs with spatial and temporal reuse would shadow all of them at a fixed cost. **This is the biggest gap.**
+1. **Every light shadowed (ReSTIR DI).** Done as a hybrid in 0.6.0 (strongest lamps traced, the rest sampled with reuse). Open: the cost, see "P42: cheaper lamp shadows by leaning on reuse".
 2. **Emissive surfaces as direct light sources.** Put emissive triangles in the light list that item 1 samples. This needs the family 7 material decoded.
 3. **Multi-bounce GI with a world-space radiance cache** (a SHaRC-style hash grid).
 4. **Sky light and sky visibility** for GI rays that escape.

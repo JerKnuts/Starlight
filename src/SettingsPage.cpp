@@ -33,6 +33,7 @@ namespace rt::osf
                 REX::WARN("Starlight: OSF Settings: cannot read 'rayTracing' (status {})", static_cast<std::uint32_t>(status));
                 return;
             }
+            g_client.GetBool(kMod, "startOff", &v.startOff);  // 0.116.0
             for (int e = 0; e < 8; ++e) {
                 if (const auto status = g_client.GetBool(kMod, kEffectKey[e], &v.effect[e]); status != Status::Ok) {
                     REX::WARN("Starlight: OSF Settings: cannot read '{}' (status {})", kEffectKey[e], static_cast<std::uint32_t>(status));
@@ -88,6 +89,21 @@ namespace rt::osf
         tasks->AddTask([e, on] {
             if (const auto status = g_client.SetBool(kMod, kEffectKey[e], on); status != OSFSettings::API::Status::Ok)
                 REX::WARN("Starlight: OSF Settings: cannot set '{}' (status {})", kEffectKey[e], static_cast<std::uint32_t>(status));
+        });
+    }
+
+    void SetRayTracing(bool on)
+    {
+        const auto* tasks = SFSE::GetTaskInterface();
+        if (!tasks) return;
+        {
+            const std::scoped_lock lock(g_lock);
+            if (!g_have) return;
+            g_values.rayTracing = on;  // so the next read can't see the old value
+        }
+        tasks->AddTask([on] {
+            if (const auto status = g_client.SetBool(kMod, "rayTracing", on); status != OSFSettings::API::Status::Ok)
+                REX::WARN("Starlight: OSF Settings: cannot set 'rayTracing' (status {})", static_cast<std::uint32_t>(status));
         });
     }
 

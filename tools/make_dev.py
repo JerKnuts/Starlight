@@ -3,11 +3,14 @@
 # Numpad 0-9 = the menu's settings, Numpad . probe), Ultra, soak monitor on without pictures, profiler on (the benchmark's GPU times need it), overlay off.
 # No Streamline/DLSS files (the page tells players where to get them), no Starlight.dev.
 # Run after a build: py -3 tools/make_release.py
-import os, re, shutil, zipfile
+# py -3 tools/make_dev.py showcase: build/showcase/Starlight Showcase.zip instead (0.109.0): the same plugin with the comparison keys for
+# recording (the empty file Starlight.showcase) and without the developer keys.
+import os, re, shutil, sys, zipfile
+SHOW = "showcase" in sys.argv[1:]
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the project folder (tools/..)
 ver = open(os.path.join(R, 'VERSION')).read().strip()
-name = "Starlight Dev"  # 0.46.7: MO2 cuts a file name at "(", so no parentheses
-base = os.path.join(R, 'build', 'dev')
+name = "Starlight Showcase" if SHOW else "Starlight Dev"  # 0.46.7: MO2 cuts a file name at "(", so no parentheses
+base = os.path.join(R, 'build', 'showcase' if SHOW else 'dev')
 out = os.path.join(base, name)
 if os.path.isdir(out):
     shutil.rmtree(out)
@@ -33,7 +36,7 @@ os.makedirs(os.path.join(out, 'Scripts'))
 shutil.copy2(os.path.join(R, r'dist\Scripts\SFRT_OptionsQuest.pex'), os.path.join(out, 'Scripts'))
 shutil.copytree(os.path.join(R, r'dist\SFSE\Plugins\OSF'), os.path.join(plug, 'OSF'))
 shutil.copytree(os.path.join(R, r'dist\textures'), os.path.join(out, 'textures'))
-open(os.path.join(plug, 'Starlight.dev'), 'wb').close()
+open(os.path.join(plug, 'Starlight.showcase' if SHOW else 'Starlight.dev'), 'wb').close()
 shutil.copy2(os.path.join(R, 'LICENSE'), os.path.join(out, 'LICENSE.txt'))
 lic = os.path.join(out, 'Third-party licenses')
 os.makedirs(lic)
@@ -47,6 +50,23 @@ readme = f"""Starlight {ver} DEV build (owner's development copy)
 ==========================================================
 Same plugin as the release, with every developer key: the empty file SFSE\\Plugins\\Starlight.dev switches on the Ctrl / Alt key combinations, the overlay (F7) and benchmark pictures. The ini is the full development ini (key map at its top), profiler and soak monitor on.
 Install it as its own mod and enable only one of Dev / Release at a time (both hold Starlight.dll and Starlight.esm).
+"""
+if SHOW:
+    readme = f"""Starlight {ver} SHOWCASE build (for recording videos)
+=====================================================
+The same plugin as Starlight, plus ray tracing off and on side by side in one live picture while you play. NumLock must be on. The only keys:
+
+  F8        all ray tracing off / on
+
+  Numpad 1  left / right: ray tracing off left, on right
+  Numpad 2  sweep across
+  Numpad 0  back to normal play
+
+  Numpad /  swap the sides           Numpad +  faster
+  Numpad *  hold the movement still  Numpad -  slower
+
+No labels and no line are drawn: add them to the video. It costs frame rate, because the game's own lamps and sun shadows run too.
+Install it as its own mod and enable only one Starlight mod at a time (Dev, Tester, Showcase or the release: all hold Starlight.dll).
 """
 open(os.path.join(out, 'README.txt'), 'wb').write(readme.replace('\n', '\r\n').encode())
 

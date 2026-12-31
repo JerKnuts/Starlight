@@ -9,6 +9,7 @@
 #include "MemTrack.h"  // 0.33.0
 #include <intrin.h>
 #include "Soak.h"  // 0.5.205
+#include "Blas.h"  // 0.102.1: effect markers for the removal report
 
 #include <dxgi1_4.h>
 #include <winternl.h>  // NTSTATUS, for d3dkmthk.h
@@ -107,8 +108,10 @@ namespace rt
             SIZE_T                      cpuStart = 0;
             UINT64                      gpuStart = 0;  // 0 when not shader visible
             UINT                        count = 0;
+            UINT                        spare = 0;     // 0.108.0: of these, ours at the end
             std::unique_ptr<BufferView[]> views;
             std::unique_ptr<ID3D12Resource*[]> owned;  // 0.5.14: shader-visible heaps only
+            std::unique_ptr<SIZE_T[]>   from;      // 0.112.0: where each was copied from (CloneTable), shader-visible only
             ~Heap()
             {
                 if (!owned) return;
@@ -232,8 +235,18 @@ namespace rt
         // ---- device hooks ------------------------------------------------------------------
 
         using CreateHeapFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_DESCRIPTOR_HEAP_DESC*, REFIID, void**);
+        std::atomic<UINT> g_spareWanted{ 0 };  // 0.108.0
         HRESULT STDMETHODCALLTYPE H_CreateDescriptorHeap(ID3D12Device* d, const D3D12_DESCRIPTOR_HEAP_DESC* desc, REFIID riid, void** out)
         {
+            D3D12_DESCRIPTOR_HEAP_DESC grown{};
+            UINT spare = 0;
+            if (desc && desc->Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV && (desc->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) &&
+                desc->NumDescriptors >= 65536 && desc->NumDescriptors + g_spareWanted.load() <= 1000000) {
+                spare = g_spareWanted.load();
+                grown = *desc;
+                grown.NumDescriptors += spare;
+                desc = &grown;
+            }
             const HRESULT hr = reinterpret_cast<CreateHeapFn>(g_orig[kCreateDescriptorHeap])(d, desc, riid, out);
             if (SUCCEEDED(hr) && desc && out && *out && desc->Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) {
                 auto* heap = static_cast<ID3D12DescriptorHeap*>(*out);
@@ -241,9 +254,11 @@ namespace rt
                 h->cpuStart = heap->GetCPUDescriptorHandleForHeapStart().ptr;
                 h->gpuStart = (desc->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) ? heap->GetGPUDescriptorHandleForHeapStart().ptr : 0;
                 h->count = desc->NumDescriptors;
+                h->spare = spare;
                 h->views = std::make_unique<BufferView[]>(desc->NumDescriptors);
                 // 0.5.14 shader-visible heaps; 0.5.17 every CBV/SRV/UAV heap (copies take their reference from the source slot)
                 h->owned = std::make_unique<ID3D12Resource*[]>(desc->NumDescriptors);  // zeroed
+                if (h->gpuStart && spare) h->from = std::make_unique<SIZE_T[]>(desc->NumDescriptors);
                 std::unique_lock lock(g_heapLock);
                 // Drop heaps whose address range the new heap reuses (the old one was released).
                 const SIZE_T end = h->cpuStart + SIZE_T(h->count) * g_increment;
@@ -251,7 +266,7 @@ namespace rt
                     return o->cpuStart < end && h->cpuStart < o->cpuStart + SIZE_T(o->count) * g_increment;
                 });
                 if (h->gpuStart && h->count >= 4096) {
-                    REX::INFO("Starlight: shader-visible CBV/SRV/UAV heap created: {} descriptors", h->count);
+                    REX::INFO("Starlight: shader-visible CBV/SRV/UAV heap created: {} descriptors ({} of them ours)", h->count, h->spare);
                 }
                 g_heaps.push_back(std::move(h));
             }
@@ -448,6 +463,7 @@ namespace rt
                 if (t) {
                     SetOwnedFrom(heap, index, s ? sheap : nullptr, sindex);  // 0.5.17
                     *t = s ? *s : BufferView{};
+                    if (heap->from) heap->from[index] = src + SIZE_T(i) * g_increment;
                     BlankIfProbe(d, heap, t, dst + SIZE_T(i) * g_increment);  // 0.5.130
                 }
             }
@@ -807,6 +823,42 @@ namespace rt
     }
     bool DredMarksOn() { return g_dredMarks; }
 
+    namespace
+    {
+        struct ListPass { std::atomic<const void*> list{ nullptr }; std::atomic<const char*> pass{ nullptr }; std::atomic<std::uint64_t> frame{ 0 }; };
+        constexpr std::uint64_t kListPasses = 8192;
+        ListPass                   g_listPasses[kListPasses];
+        std::atomic<std::uint64_t> g_listPassAt{ 0 };
+    }
+    void NoteListPass(const void* list, const char* pass, std::uint64_t frame)
+    {
+        thread_local const void* lastList = nullptr;
+        thread_local const char* lastPass = nullptr;
+        thread_local std::uint64_t lastFrame = ~0ull;
+        if (list == lastList && pass == lastPass && frame == lastFrame) return;
+        lastList = list;
+        lastPass = pass;
+        lastFrame = frame;
+        auto& e = g_listPasses[g_listPassAt.fetch_add(1, std::memory_order_relaxed) % kListPasses];
+        e.list.store(list, std::memory_order_relaxed);
+        e.pass.store(pass, std::memory_order_relaxed);
+        e.frame.store(frame, std::memory_order_relaxed);
+    }
+    static std::string ListPasses(const void* list)  // the last 16, oldest first
+    {
+        std::vector<std::string> found;
+        const std::uint64_t at = g_listPassAt.load();
+        for (std::uint64_t k = 1; k <= (std::min)(at, kListPasses) && found.size() < 16; ++k) {
+            const auto& e = g_listPasses[(at - k) % kListPasses];
+            if (e.list.load() != list) continue;
+            const char* p = e.pass.load();
+            found.push_back(std::format("{} ({})", p ? p : "another pass", e.frame.load()));
+        }
+        std::string s;
+        for (auto it = found.rbegin(); it != found.rend(); ++it) s += (s.empty() ? "" : ", ") + *it;
+        return s.empty() ? "none noted" : s;
+    }
+
     ID3D12Resource* FindUploadBuffer(D3D12_GPU_VIRTUAL_ADDRESS va, std::uint64_t& offset)
     {
         std::lock_guard lock(g_uploadLock);
@@ -950,6 +1002,8 @@ namespace rt
         std::vector<const wchar_t*>    g_crumbNames;             // id - 1 -> label (string literals)
         std::uint32_t                  g_crumbSeq = 0;
         bool                           g_crumbFailed = false;
+        struct CrumbRec { std::uint32_t id = 0; std::uint64_t frame = 0; };
+        std::array<CrumbRec, 1024>     g_crumbRing{};            // 0.102.1: the last markers recorded, by number
     }
 
     void PassCrumb(ID3D12GraphicsCommandList2* list, const wchar_t* what)
@@ -987,6 +1041,7 @@ namespace rt
             id = static_cast<std::uint32_t>(g_crumbNames.size());
         }
         ++g_crumbSeq;
+        g_crumbRing[g_crumbSeq % g_crumbRing.size()] = { id, LatestRecordedFrame() };  // 0.102.1
         const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER p{ g_crumbBuf->GetGPUVirtualAddress(), (g_crumbSeq << 8) | id };
         const D3D12_WRITEBUFFERIMMEDIATE_MODE mode = D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT;
         list->WriteBufferImmediate(1, &p, &mode);
@@ -1007,6 +1062,21 @@ namespace rt
             for (const wchar_t* c = g_crumbNames[id - 1]; *c; ++c) name += static_cast<char>(*c);
             REX::WARN("Starlight: last plugin pass the GPU reached before the removal: '{}' (marker {} of {} recorded)", name,
                 v >> 8, g_crumbSeq & 0xFFFFFF);
+            // 0.102.1: what was recorded right after it (in recording order: other threads' lists can be in between), and
+            // which frame each effect was recorded and finished for: where between two passes the GPU stopped.
+            const std::uint32_t reached = v >> 8, last = g_crumbSeq & 0xFFFFFF;
+            if (last >= reached && last - reached < g_crumbRing.size() - 1) {
+                std::string next;
+                for (std::uint32_t s = reached; s <= last && s < reached + 13; ++s) {
+                    const CrumbRec& r = g_crumbRing[(g_crumbSeq - (last - s)) % g_crumbRing.size()];
+                    if (!r.id || r.id > g_crumbNames.size()) continue;
+                    std::string nm;
+                    for (const wchar_t* c = g_crumbNames[r.id - 1]; *c; ++c) nm += static_cast<char>(*c);
+                    next += std::format("{}{} (frame {})", next.empty() ? "" : ", ", nm, r.frame);
+                }
+                REX::WARN("Starlight: that marker and the ones recorded after it: {}", next);
+            }
+            REX::WARN("Starlight: effects, last frame recorded / finished by the GPU: {}", MarkStates());
         }
     }
 
@@ -1023,6 +1093,7 @@ namespace rt
             reason == DXGI_ERROR_DEVICE_REMOVED ? "removed (page fault or similar)" : "other");
         soak::Event("GPU", std::format("GPU DEVICE REMOVED, reason {:#x}: the DRED report is in Starlight.log", static_cast<unsigned>(reason)));  // 0.5.205
         LogLastCrumb();  // 0.6.105
+        LogSceneBuilds();  // 0.115.1
         ID3D12DeviceRemovedExtendedData* dred = nullptr;
         if (!g_dredOn || FAILED(device->QueryInterface(IID_PPV_ARGS(&dred))) || !dred) {
             REX::WARN("Starlight: DRED data unavailable ({})", g_dredOn ? "QueryInterface failed" : "DRED not enabled");
@@ -1030,7 +1101,9 @@ namespace rt
         }
         D3D12_DRED_PAGE_FAULT_OUTPUT fault{};
         if (SUCCEEDED(dred->GetPageFaultAllocationOutput(&fault))) {
-            REX::INFO("Starlight: DRED page fault at GPU VA {:#x}", fault.PageFaultVA);
+            // 0.115.1: 0 = no address was reported. Readers took "page fault at 0x0" for a bad memory access.
+            if (fault.PageFaultVA) REX::INFO("Starlight: DRED page fault at GPU VA {:#x}", fault.PageFaultVA);
+            else REX::INFO("Starlight: DRED reports no page fault address");
             LogAllocations("existing", fault.pHeadExistingAllocationNode);
             LogAllocations("recently freed", fault.pHeadRecentFreedAllocationNode);
         }
@@ -1071,7 +1144,8 @@ namespace rt
         const auto logList = [&](const std::string& name, const void* list, UINT done, UINT count, const D3D12_AUTO_BREADCRUMB_OP* hist,
                                  const D3D12_DRED_BREADCRUMB_CONTEXT* ctx, UINT nctx) {
             REX::INFO("Starlight: DRED   unfinished command list '{}' ({:p}): {} of {} ops done", name, list, done, count);
-            for (UINT i = done > 3 ? done - 3 : 0; i < count && i < done + 3; ++i) {
+            if (done) REX::INFO("Starlight: DRED     game passes recorded on it (frame): {}", ListPasses(list));  // 0.106.1
+            for (UINT i = done > 24 ? done - 24 : 0; i < count && i < done + (done ? 12u : 3u); ++i) {  // 0.106.1: was 3 either way
                 const char* on = opName(hist[i]);
                 REX::INFO("Starlight: DRED     op {}{}: {}", i, i == done ? " (<- GPU stopped here)" : "",
                     on ? std::string(on) : std::to_string(static_cast<int>(hist[i])));
@@ -1239,6 +1313,69 @@ namespace rt
         const UINT64 index = (tableBase.ptr - h->gpuStart) / g_increment + offset;
         if (index >= h->count) return false;
         out.ptr = h->cpuStart + SIZE_T(index) * g_increment;
+        return true;
+    }
+
+    void SetSpareDescriptors(std::uint32_t count) { g_spareWanted = count; }
+    // 0.112.0: the game's table copied into our spare slots, for drawing something a second time with one entry changed
+    // (the live comparison). An entry is copied from where the game copied it from, if that still holds the same thing;
+    // otherwise it gets an empty view, never one made from a pointer that may be freed.
+    int CloneTable(ID3D12Device* device, D3D12_GPU_DESCRIPTOR_HANDLE table, std::uint32_t entries, std::uint32_t at,
+        D3D12_GPU_DESCRIPTOR_HANDLE& out)
+    {
+        struct Entry { SIZE_T src = 0; BufferView view; };
+        D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
+        D3D12_GPU_DESCRIPTOR_HANDLE gpu{};
+        if (!device || entries > 64 || !SpareDescriptor(table, at + entries - 1, cpu, gpu) || !SpareDescriptor(table, at, cpu, gpu)) return -1;
+        Entry e[64];
+        UINT increment = 0;
+        {
+            std::shared_lock lock(g_heapLock);
+            Heap* h = HeapForGpu(table.ptr);
+            if (!h || !h->from) return -1;
+            increment = g_increment;
+            const UINT64 first = (table.ptr - h->gpuStart) / g_increment;
+            for (std::uint32_t i = 0; i < entries && first + i < h->count - h->spare; ++i) {
+                const BufferView& v = h->views[first + i];
+                e[i].view = v;
+                Heap* sh = nullptr;
+                UINT sindex = 0;
+                const SIZE_T src = h->from[first + i];
+                const BufferView* s = src ? SlotForCpu(src, &sh, &sindex) : nullptr;
+                if (s && !sh->gpuStart && s->texture == v.texture && s->resource == v.resource && s->cbv == v.cbv && s->gpuva == v.gpuva &&
+                    s->sizeBytes == v.sizeBytes && s->viewDim == v.viewDim)
+                    e[i].src = src;
+            }
+        }
+        int copied = 0;
+        for (std::uint32_t i = 0; i < entries; ++i) {
+            const D3D12_CPU_DESCRIPTOR_HANDLE dst{ cpu.ptr + SIZE_T(i) * increment };
+            if (e[i].src) {
+                device->CopyDescriptorsSimple(1, dst, D3D12_CPU_DESCRIPTOR_HANDLE{ e[i].src }, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                ++copied;
+            } else if (e[i].view.cbv) {
+                const D3D12_CONSTANT_BUFFER_VIEW_DESC d{ e[i].view.gpuva, static_cast<UINT>(e[i].view.sizeBytes) };
+                device->CreateConstantBufferView(&d, dst);
+            } else {
+                D3D12_SHADER_RESOURCE_VIEW_DESC d{};
+                d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                d.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                d.Texture2D.MipLevels = 1;
+                device->CreateShaderResourceView(nullptr, &d, dst);
+            }
+        }
+        out = gpu;
+        return copied;
+    }
+    bool SpareDescriptor(D3D12_GPU_DESCRIPTOR_HANDLE anyHandle, std::uint32_t index, D3D12_CPU_DESCRIPTOR_HANDLE& cpu, D3D12_GPU_DESCRIPTOR_HANDLE& gpu)
+    {
+        std::shared_lock lock(g_heapLock);
+        Heap* h = HeapForGpu(anyHandle.ptr);
+        if (!h || index >= h->spare) return false;
+        const UINT at = h->count - h->spare + index;
+        cpu.ptr = h->cpuStart + SIZE_T(at) * g_increment;
+        gpu.ptr = h->gpuStart + UINT64(at) * g_increment;
         return true;
     }
 

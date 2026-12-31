@@ -203,7 +203,7 @@ Tools: `tools/capture_data.py` (replays the export's resources.bin read order: c
 
 **#132 is a reserved (tiled) 4 GB buffer.** Its 64 KB tiles are mapped from heaps as geometry streams in (UpdateTileMappings).
 
-**Mesh record** (#11006, 52 B, ~27.7k): +0 **position stream handle**, +4/+16/+20 further attribute streams (normal/UV/tangent sized, packed after positions), +12/+24 other streams, **+28 bone weight stream** (skinned; dword = boneIndex16 | weight16/65535), **+32 index count**, **+36 first index** (uint16 units from #132 byte 0), +40 flags/bones-per-vertex, **+44 vertex count**, **+48 position scale** (float, e.g. 2⁻¹², 2⁻¹⁵). Typical in-pool layout: [positions 6 B/vertex][attribute streams][uint16 indices], each 256-B aligned. **Validated: 2000/2000 meshes have every index < vertex count.**
+**Vertex normals (2026-12-29, terrain capture):** mesh record **+16** = normal stream handle, 4 B per vertex, R10G10B10A2_UNORM (xyz*2-1,\nobject space); median cos 0.993 with triangle normals over 44,004 triangles.\n\n**Mesh record** (#11006, 52 B, ~27.7k): +0 **position stream handle**, +4/+16/+20 further attribute streams (normal/UV/tangent sized, packed after positions), +12/+24 other streams, **+28 bone weight stream** (skinned; dword = boneIndex16 | weight16/65535), **+32 index count**, **+36 first index** (uint16 units from #132 byte 0), +40 flags/bones-per-vertex, **+44 vertex count**, **+48 position scale** (float, e.g. 2⁻¹², 2⁻¹⁵). Typical in-pool layout: [positions 6 B/vertex][attribute streams][uint16 indices], each 256-B aligned. **Validated: 2000/2000 meshes have every index < vertex count.**
 
 **Meshlet record** (#131, 32 B): +12 low 16 bits = index count, +28 first index; other fields = packed bounding sphere/cone floats. A mesh's meshlets are contiguous, but the mesh record already gives the whole range (+36/+32).
 
@@ -287,6 +287,20 @@ Shaders were pulled from the capture with the scratch `pso_blobs.py` and disasse
   - t2: `.x` = specular/ambient occlusion (min'd with a sampled AO), **`.y` = roughness** (saturated), `.z` = likely metalness.
   - t4: **material type** (uint, low 4 bits). Types 1 and 8 take roughness from a material table (t14 + 12, indexed by t5.z × 255) instead of the G-buffer: probably skin and hair.
 - **`Composite#0` (PSO 11846)** adds the two Indirect targets (sampled at output resolution) to the direct light. Direct diffuse and direct specular are packed per pixel as 14-bit log luminance + 9-bit + 9-bit chroma (t1 R16G16 + t2 RGBA8 = TiledDeferredLight's #6912 / #6911). Indirect diffuse is multiplied by a multi-bounce AO term using the albedo (t3). Output = HDR scene colour.
+
+### Skin blur and the direct light packing (read from the two shaders, 2026-12-26; analysis/sss)
+
+- Frame order: TiledDeferredLight, `Indirect#0` (our passes), `SeparableSSS` (two full-screen draws), `Composite`.
+- Direct light is two textures: #6912 R16G16 (.x diffuse, .y specular luminance) and #6911 RGBA8 (.xy diffuse, .zw specular chroma).
+- Luminance code = (ln Y + 20) x 409.6, 14 bits, stored / 16383; 0 = black. Read back as exp((code + 0.5) x 40/16384 - 20).
+- Chroma is CIE u'v' x 820, stored / 511 (so about 2 codes a step in the 8-bit texture).
+- `SeparableSSS` blurs only the diffuse pair, takes samples only from material type 3 (skin), and discards where the per-pixel
+  scattering width or strength is 0. It writes #11403 / #11404, then back into #6912 / #6911.
+- `Composite` adds the direct diffuse to our RT0 sum with no exposure or albedo step: both are in the same units.
+- Skin's bounce light (2026-12-28): `Composite` adds the indirect diffuse for type 3 nowhere. `SeparableSSS` does: it samples its t2 (the
+  indirect diffuse), blurs it with the same kernel, times the AO term, and adds it to the direct pair. Its other inputs: t3 albedo,
+  t4 AO, t5 blur width and strength (.xy), t6 surface type, t7 a second AO, t8 depth.
+
 - **R1 survey (0.2.24, in-game, 3440×1440 output):** `GatherIndirect` makes one `DrawInstanced(3, 1)` with two RTVs, both **R11G11B10_FLOAT 3440×1440** (RT0 diffuse, RT1 specular), viewport 3440×1440, DSV bound. The graphics root signature has 4 tables: param 1 = global scene table (same as compute, +0/+1 CBVs, +34 PerScene 53 KB, +37 SceneShadowData 1280 B), param 2 = sampler table, param 3 = space3 table, **param 4 = the space4 table, with table offset = register number**:
 
   | t (space4) | format (view) | size | meaning |
@@ -430,10 +444,38 @@ The shader branches on G-buffer type (t8 & 15). Registers: t5 albedo, t6 normal,
 **Type 3 (skin):**
 - Two specular lobes: albedo.a x 255 packs two 4-bit scales (each x 2/15) applied to the roughness. D = lerp(D_high, D_low, 0.65). Visibility and Fresnel use the base roughness.
 - F0 = lerp(0.028, albedo, metal), against 0.04 for other types.
-- Diffuse colour = pow(albedo, 1 + k x (1 - min(AO, t10-derived term))), k = cbuffer b0 space0 row 0 .y (value not read).
-- Light through: (0.667, 0.0133, 0.0033) x 4th G-buffer .w x 6 x (1 - sqrt(shadow)) x saturate(0.3 - N.L), times albedo, light colour and 1/pi. Only where the pixel is partly shadowed.
+- Diffuse colour = pow(albedo, 1 + k x (1 - min(AO, t10-derived term))), k = cbuffer b0 space0 row 0 .y (12 bytes: three root constants; read at run time since 0.106.2, value in the log).
+- Light through: (0.667, 0.0133, 0.0033) x 4th G-buffer .w x 6 x (1 - sqrt(shadow)) x saturate(0.3 - N.L), times albedo, light colour and 1/pi. Added wherever shadow < 1, fully shadowed included (checked in the DXIL 2026-12-30; ported in 0.115.0).
 
 **Type 4 (eyes):** a second normal from the 4th G-buffer .xy, .z drives a limbal darkening term, its own diffuse and specular. **Types 1 and 8** share a branch (likely hair, not skin as some older comments say).
+
+## Hair in the game's lamp shader (2026-12-27, TiledDeferredLight DXIL from Shaders.ba2; not checked in game)
+
+Types 1 and 8 take a Marschner / Karis strand model (R, TT and TRT lobes; constants F0 0.0465 and cuticle shift 0.035 as
+in the published model), not a surface highlight:
+- **Strand direction:** from the 4th G-buffer (t9 there) .xy, decoded like a normal. Dot products of it with the light and
+  view directions drive every lobe.
+- **Material:** a structured buffer, stride 44, indexed by t5.z x 255 (roughness at +8; more values at +0, +4, +12,
+  +32, +36, not decoded).
+- **Ours:** `GameRoughMetal` gives types 1/8 a fixed roughness of 0.5 with the normal, so RT lamps light hair like a
+  matte-to-satin surface.
+- **Found in game (0.94.0):** in the lamp shader's compute table the strand direction is entry +12 (RGBA8) and the hair
+  table +20 (256 entries). Settings: +0 R and TRT scale, +4 R backlit multiplier, +8 TT scale, +12 roughness, +32 / +36
+  light through hair (strength, start). Highlights x saturate(2 x AO x (0.5 + 0.5 x roughness channel)); diffuse =
+  2/(3 pi) x saturate(N.L + 0.5). Ported as a test in 0.95.0.
+- **To port:** bind the 4th G-buffer (not in GatherIndirect's table; its t3 is a two-channel R16G16) and the material
+  table. Where to catch them is the first thing to find.
+
+## The other surface types in the game's lamp shader (2026-12-27, same DXIL; names of the types inferred)
+
+- **Type 5:** standard highlight (F0 0.04); diffuse = albedo/pi x t^e x (e+1) / (2(1+w)), t = saturate((N.L + w)/(1+w)), with
+  w = high 4 bits of the albedo's alpha / 15 and e = low 4 bits x 0.4.
+- **Type 4:** the same wrapped diffuse, times a ring darkening from the 4th G-buffer's .z; highlight with F0 = metalness; a
+  second highlight on the 4th G-buffer's normal (.xy) with roughness .w, off where .z > 0.5.
+- **Type 2:** standard highlight; diffuse = albedo/pi x (N.L + T), T = max(0, lerp(-(V.L)^2 x N.L, 0.5, .z)) x 2 x .w x (1 - a
+  shadow term), .z and .w from the 4th G-buffer.
+- Seen in the 0.98.0 type view (2026-12-27): eyes 4, skin 3, hair and beard 1 or 8; a spacesuit is none of 1-5 and 8.
+- **Type 13** joins types 1 and 8 in some tests; not read. Everything else: the plain formula.
 
 ## Effects vs glass in the TLAS (2026-11-20, 0.2.62 F8 glass dumps in Neon)
 
@@ -643,3 +685,18 @@ Export: `analysis/cpp_export_terrain` (needed `export-to-cpp --force`), `analysi
   stays in NON_PIXEL | PIXEL between its UAV updates. Root 1 = scene table, root 2 = samplers, root 5 = 2 constants.
 - Plugin route (0.65.0 does this without the patch records): in the DeferredGBuffer pass take the bindings at the DrawInstanced with 2 vertices, copy `cb2`, keep the
   height SRV; a compute pass makes vertex grids around the camera (one per level, ring shaped), one BLAS each.
+
+## Sun in the game's fog (VolumetricLightingProcessLights, read and checked 2026-12-29)
+
+- In DXIL, `dx.op` Exp (21) and Log (23) are **base 2** (HLSL exp2 / log2 compile to them alone; exp / log get a multiply). Reading them as
+  natural cost an hour.
+- All 384 variants of the near-fog shader share one root signature (flag: heap directly indexed). Tables: root 1 (space2) +0 shared frame data;
+  root 3 (space3) +0 PerScene, +3 SceneShadowData, +4 terrain constants; root 4 (space4) +0 material volume (uint2: scattering, direction,
+  density), +1 output, +2 light ranges, +4 light features, +5 light records, +7 transmittance above, +8 fog constants.
+- Froxels: 256x192x96, 0.5 to 200 m, depth = near + (far - near) * ((z + j) / 96)^2, j = blue noise + frame x 0.618 (7 frames), read at the
+  cell's middle.
+- The sun is a separate block, added and then multiplied by the density's colour: transmittance x colour x Henyey-Greenstein (g = cell's
+  direction byte x constant) x visibility x two constants x the light's feature .w. Visibility = min(cascade x cloud layers, far terrain
+  height shadow); it is 1 when the light lacks flag 0x100000 or there are no cascades. The cloud layers use the sun direction of the
+  cascade the cell falls in (the last cascade's differs by 1e-5, visible as several % with clouds 1.5-3 km up).
+- Full formula: `shaders/SunShafts.hlsl`, checked against the game's shader bytecode on a capture's constants (blocked everywhere: within 1%).

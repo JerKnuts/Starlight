@@ -1,4 +1,4 @@
-# Starlight - Starfield Ray Tracing 0.87.6
+# Starlight - Starfield Ray Tracing 0.116.0
 
 _Called "Starfield RT" (StarfieldRT.dll, GitHub repository StarfieldRT) before 0.5.264._
 
@@ -10,26 +10,35 @@ An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global ill
 
 | Effect | What it does | Toggle (NumLock on) |
 |---|---|---|
+| Neon bloom | A glow around bright, strongly coloured points such as neon signs (not ray tracing; needs DLSS). On at 0.4 | `fRTNeonBloom` in the ini |
 | Sun shadows | Ray-traced, soft (several rays toward the sun's disc plus a penumbra filter), alpha-tested foliage and fences. They replace the game's shadow cascades. On planets the near ground is in the ray-traced scene (0.65.0, `bTerrain`) | Numpad 3 |
 | Reflections | Glossy RT reflections at every roughness, replacing the game's cubemaps. Lit by the sun, the game's lamps and emissive surfaces | Numpad 0 cycles off / on / debug views |
-| Thin glass | RT reflections on windows and other see-through surfaces, with a smoke filter | Numpad 4 (Ctrl = debug colours) |
-| RT lamps | Every lamp is lit by rays and every lamp the game shadows casts ray-traced soft shadows (0.6.0: the strongest few with a full shadow ray, the rest sampled and reused across frames and neighbours). The game's fill lamps (placed lamps it never shadows) are lit and shadowed by rays too (`iGameFillLamps`) | Numpad 2 compares with the game's lamps; Ctrl+Alt+Numpad 2 compares old and new lamp shadows |
+| Thin glass | RT reflections on windows and other see-through surfaces, with a smoke filter; what is behind a pane shifts as through real glass, also from a pilot seat (0.115.5) | Numpad 4 (reflections), Numpad 7 (refraction) |
+| RT lamps | Every lamp is lit by rays and every lamp the game shadows casts ray-traced soft shadows (0.6.0: the strongest few with a full shadow ray, the rest sampled and reused across frames and neighbours). The game's fill lamps (placed lamps it never shadows) are lit and shadowed by rays too (`iGameFillLamps`) | Numpad 2 compares with the game's lamps |
 | GI | One-bounce diffuse GI, with material emission and last frame's lighting at hits | Numpad 1 (Ctrl+Numpad 5 = debug view) |
-| Ambient occlusion | Short rays darken bounce light and RT lamp light in creases, under objects and in corners (`bRTAO`, `fRTAOStrength`, `fRTAORadius`). On clothes and hair, not skin, faces or eyes; not on sunlight | Numpad / or the menu: RT Ambient Occlusion (development copy also Alt+Numpad * = view) |
+| Ambient occlusion | Short rays darken bounce light and RT lamp light in creases, under objects and in corners (`bRTAO`, `fRTAOStrength`, `fRTAORadius`). On clothes and hair, not skin, faces or eyes; not on sunlight | Numpad / or the menu: RT Ambient Occlusion |
 | Steam and fog | Lamp light in the game's steam, dust and fog is blocked by what is really in the way (up to 60-80 m) | Follows RT lamps |
-| Screens and signs | Video screens and glowing signs light their surroundings with shadows (High and up; `fScreenLightStrength`), learned as they come into view | Ctrl+Alt+Numpad 7 |
-| DLSS Ray Reconstruction | NVIDIA's AI denoiser runs in place of DLSS-SR whenever DLSS is on. Works with Frame Generation | Numpad 5 (or Ctrl+Numpad 0) |
-
+| Sun shafts in fog | Sunlight in the game's fog is blocked behind buildings and under roofs, so beams stand between the shadows (up to 200 m). On by default since 0.115.0 | `iRTSunShafts`, `iRTSunShaftsStrength` |
+| Screens and signs | Video screens and glowing signs light their surroundings with shadows (High and up; `fScreenLightStrength`), learned as they come into view | `bScreenLights` |
+| DLSS Ray Reconstruction | NVIDIA's AI denoiser runs in place of DLSS-SR whenever DLSS is on. Works with Frame Generation | Numpad 5 |
+- **Soft character shadows (0.91.0):** lamp shadows from characters on floors, walls, faces and bodies are softened (`fRTCharacterShadowSoftness`, 0 = off).
+- **Hair under ray traced lamps (0.96.0):** lit as the game lights it, with highlights that follow the strands (`bRTHairLighting`).
+- **Hair shadows (0.103.0):** under RT lamps, hair casts soft shadows on the face, head and neck (`bRTHairShadows`). Since 0.105.0 collars and other close clothing do too (`bRTClothingShadows`).
+- **Darker shadows on people (0.100.0):** the side of a person that lamps don't reach gets less bounce light (`bRTCharacterShadowSide`), and chins, collars and arms cast shadows from close up (`bRTCharacterCloseShadows`). Both on by default, 0 = off.
+- **Softer lamp light on skin (0.91.0): off since 0.110.8**, because it left faces in helmets dark (`fRTSkinSoftness` has no effect).
+- **Red light through skin (0.115.0):** ears, noses and faces lit from behind glow softly red under RT lamps (`bRTSkinGlow`).
+- **Richer skin colour (0.107.0):** faces and hands get a little more colour under ray traced light, at the same brightness (`fRTSkinColor`, 0 = the game's own colour).
 - **Release keys (0.46.7, owner):** the release zip has only **F8**, **Alt+F11** (benchmark), **Numpad 0-9** (the menu's settings: 0 Reflections, 1 Bounce Lighting, 2 RT Lamps, 3 Sun Shadows, 4 Glass Reflections, 5 Ray Reconstruction, 6 Water Reflections, 7 Glass Refraction on / off; **Numpad /** RT Ambient Occlusion; 8 steps Reflection Amount through levels 1-5; 9 steps Ray Tracing Quality Low to Insane) and **Numpad .** (probe). Every Ctrl / Alt combination works only with `Starlight.dev` (development copies keep them). The plain Numpad keys are the same in every copy. NumLock must be on.
 - **F8** switches every RT effect off and back on, to compare with the game. Since 0.83.2 it also stops building the ray tracing scene, so RT takes a few seconds to come back, as after a load.
+- **DLAA tip (0.101.0):** on DLAA at 2560x1440 or more and under 30 fps, a banner at the top of the screen (20 seconds, once per start) says DLSS Quality or Performance is much faster. The benchmark leaves Insane out when Ultra runs under 15 fps.
 - **Alt+F11** runs the benchmark (0.44.7; Alt added in 0.46.7): hands off, about 4 minutes, longer on AMD, it steps through every setting and writes the frame rates to `SFSE\Logs\Starlight Logs\Bench <date time>`. Stand still with the view you want measured; press Alt+F11 again to cancel. `iBenchmarkKey=0` turns the key off.
 - Every hotkey shows a short message on screen. The key map is at the top of `Starlight.ini` (the release ini lists only the release keys).
 
 **Known limits:**
 - It can crash or freeze, mostly around loading screens and menus. [OPEN ISSUES.txt](OPEN%20ISSUES.txt) lists what is known.
 - Screens light the room only once the camera or a ray has seen them.
-- Sunlight in fog isn't shadowed (no sun shafts) while RT sun shadows are on.
-- Made and tested on an RTX 5080, with a little testing on an RTX 3080 and RTX 5090. AMD has had very little: ray tracing is much slower there, and Bounce Lighting and RT Lamps start off (`bNonNvidiaSafeStart`).
+- Sun shafts need RT sun shadows on, and reach no farther than 200 m.
+- Made and tested on an RTX 5080, with a little testing from players with other NVIDIA cards (RTX 3080, 5070 Ti, 5090). AMD has had very little: ray tracing is much slower there, and Bounce Lighting and RT Lamps start off (`bNonNvidiaSafeStart`).
 - Lamp shadows from weaker lamps are sampled, so they can be slightly grainy until Ray Reconstruction settles them.
 
 ## Requirements
@@ -39,7 +48,15 @@ An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global ill
 - A GPU with DXR Tier 1.1 (NVIDIA RTX 20-series or newer, AMD RX 6000 or newer). Ray Reconstruction is NVIDIA only.
 - For Ray Reconstruction: the NVIDIA Streamline **2.14.16** runtime (not bundled: download it yourself from NVIDIA) with `sl.dlss_d.dll`, plus `nvngx_dlssd.dll` 310.9.16, installed over the game's own Streamline files. Every `sl.*.dll` must come from the same version: a mixed set crashes at start-up. Watch for MO2 Root Builder, which once caused exactly that.
 
-## Install (Mod Organizer 2)
+`dist/Install-Streamline.ps1` can do that step: it downloads NVIDIA's release, checks it, backs up your files and copies
+the new ones next to `Starfield.exe` (`-Restore` undoes it). New in 0.115.0; if its download fails, pass the zip with `-Zip`.
+
+## Install
+
+Players: take the zip from [Releases](https://github.com/JerKnuts/Starlight/releases) or the
+[Nexus page](https://www.nexusmods.com/starfield/mods/19006) and install it as a mod (Mod Organizer 2 or Vortex).
+
+From this repository, after a build (Mod Organizer 2):
 
 1. Put `Starlight.dll` and `Starlight.ini` in a mod at `SFSE\Plugins\`.
 2. For the in-game options, put `Starlight.esm` at the mod's root and `Scripts\SFRT_OptionsQuest.pex` in its `Scripts\` folder. Both are in [dist/](dist/).
@@ -48,10 +65,10 @@ An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global ill
 
 ## Settings
 
-- **With OSF Settings** (optional, 1.3.0 for the preview pictures): open it (F10) and choose **Starlight - Ray Tracing**. It has the options below, applies them live and keeps them across saves. The Gameplay Options are then ignored.
+- **With OSF Settings** (optional, 1.3.0 for the preview pictures): open it (F10) and choose **Starlight - Ray Tracing**. It has the options below, applies them live and keeps them across saves. The Gameplay Options are then ignored. It also has **Start With Ray Tracing Off**: ray tracing stays off when the game starts, and **F8** turns it on (0.116.0).
 - **In game:** Settings > Gameplay Options > **Starlight - Ray Tracing** has these options. They apply live, are saved with the game, and need `Starlight.esm`.
   - **Ray Tracing** (On / Off; Off is the same as F8).
-  - **Ray Tracing Quality** (Low / Medium / High / Ultra, starts at Medium; the menu's choice overrides the ini's levels). Low has no ray-traced glass reflections.
+  - **Ray Tracing Quality** (Low / Medium / High / Ultra / Insane, starts at Medium; the menu's choice overrides the ini's levels). Low has no ray-traced glass reflections; Insane is much slower than Ultra.
   - `iReflectionQuality=5` / `iShadowQuality=5` in the ini selects **Insane** (every range and count maxed, full-resolution GI; much slower) until the menu's quality is changed.
   - **Reflection Amount** has 5 equal levels (0.46.1; level 3 is the default, level 1 the old Low, level 5 the old Maximum).
   - Each switch's hint states its **performance impact** (0.44.1), from five benchmark places at Ultra, 2560x1440 (0.48.x): Reflections, Bounce Lighting and RT Lamps Medium (about 5 to 6 ms, +23-29% fps when off), Glass Reflections and Ray Reconstruction Low (about 1.5 to 1.8 ms, +7%), Sun Shadows Low (0.2 ms, +1%), Glass Refraction and Water Reflections Low (0.2 ms or less, +0-1%).
@@ -105,7 +122,7 @@ py -3 tools\make_options_esm.py
 | `dist/` | Files that ship: the ini, the esm, the compiled script, the OSF Settings page and its pictures (`tools/make_previews.py`) |
 | `papyrus/` | Source of the options script |
 | `tools/` | The shader build script, the esm generator, and the reverse-engineering scripts for PIX captures |
-| `docs/` | [ARCHITECTURE.md](docs/ARCHITECTURE.md), [PLAN.md](docs/PLAN.md), [TESTING.md](docs/TESTING.md) (regression routine), [RT_FINDINGS.md](docs/RT_FINDINGS.md) (reverse-engineering notes), [HISTORY.md](docs/HISTORY.md) (old handoff notes) |
+| `docs/` | [ARCHITECTURE.md](docs/ARCHITECTURE.md), [PLAN.md](docs/PLAN.md), [TESTING.md](docs/TESTING.md) (regression routine), [BENCHMARKS.md](docs/BENCHMARKS.md), [RT_FINDINGS.md](docs/RT_FINDINGS.md) (reverse-engineering notes), [HISTORY.md](docs/HISTORY.md) (old handoff notes), [OPEN_ISSUES_ARCHIVE.md](docs/OPEN_ISSUES_ARCHIVE.md) |
 | `external/` | CommonLibSF (GPL-3.0) and the NVIDIA Streamline SDK headers (MIT) |
 
 ### Reverse-engineering tools

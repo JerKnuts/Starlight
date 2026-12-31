@@ -75,7 +75,8 @@ INSTALL
 - By hand: copy the SFSE, Scripts and textures folders and Starlight.esm into Starfield's Data folder, then enable Starlight.esm.
 
 USE
-- Load a save and ray tracing is on.
+- Load a save and ray tracing is on. To start with it off instead, turn on "Start With Ray Tracing Off" in the menu (or set
+  bStartAllOff=1 in Starlight.ini) and press F8 when you want it.
 - Keys (NumLock on for the numpad; each key shows a message on screen):
     F8         all ray tracing off / back on, to compare with the game's own look
     Alt+F11    hands-off benchmark (about 4 minutes, longer on AMD), again to cancel

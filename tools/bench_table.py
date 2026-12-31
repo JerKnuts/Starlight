@@ -121,6 +121,10 @@ def write(runs):
                                   'ultra half-rate fps', 'low half-rate fps')] for r in latest])
     doc += ['', 'On cards other than NVIDIA the benchmark leaves Bounce Lighting and RT Lamps off, so their "Ultra" and "High"',
             'are doing less work than the same level on NVIDIA.', '', '## Reports without a finished benchmark', '',
+            '- RTX 5070 Ti 16 GB, 0.64.2, 3840x2160 **DLAA** (renders all 8.3 million pixels), The Lodge, 2026-12-24: RT off 40 fps',
+            '  (looks capped: card at 79% load), Low 13.5, Medium 9.7, High 8.8, Ultra 8.8; the GPU was reset in the Insane step. Ultra ray',
+            '  tracing 91.8 ms: bounce 25.1, reflections 20.6, lamps 32.2, glass 8.5, scene 1.5. That is 11.1 ms per million pixels; the',
+            '  RTX 5080 at the same place (0.87.2, rendering 1704x940) takes 10.6. The slowness is the pixel count, not the card.',
             '- RX 7700 XT 12 GB, 0.64.2, no upscaler, Medium, up to 3840x1620, The Lodge (interior, logs of 2026-12-24, medians):',
             '  Bounce Lighting and RT Lamps off: 21 fps, ray tracing 33 ms (reflections 25, glass 5, scene 1.6; no sun indoors).',
             '  RT Lamps on: 2 fps, the lamp pass alone 402 ms (7 samples). With Bounce Lighting on as well it was switched off',

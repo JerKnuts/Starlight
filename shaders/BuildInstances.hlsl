@@ -50,7 +50,7 @@ cbuffer Params : register(b0)
     uint  LeaveFrom;
     uint  LeaveTo;
     uint  LeaveKinds;
-    uint  LeavePad;
+    uint  Spare19;       // 0.104.3: was OwnBodyRadius (0.99.4)
 };
 // 0.5.134: 1 bit per record: objects the game doesn't draw (phantom detector in the sun pass).
 RWByteAddressBuffer PhantomBits : register(u4);
@@ -67,6 +67,7 @@ static const uint kForceNonOpaque = 0x8;       // D3D12_RAYTRACING_INSTANCE_FLAG
 static const uint kHashOff = 4096;
 static const uint kHashSlots = 1u << 19;  // per table
 static const uint kDupCounts = 4088;
+static const uint kStandInOff = 4072;  // 0.107.4: big stand-ins left out at once, counted since start; the last one's record
 static const uint kWatchOff = 3200;  // 0.5.172: 64 B about one watched record (diagnostic)
 // 0.5.183: detail-swap census. Counts at kLodSwapOff: [kind * 16 + family], kind 0 = LOD entry 0 switched down to one of
 // entries 1-3, 1 = back up to a mesh that isn't one of them, 2 = another mesh at the same level (re-streamed into a new
@@ -205,6 +206,29 @@ bool LeftoverRun(uint id)
 bool Upright(float4 q) { return abs(q.x) + abs(q.y) <= 0.03f; }
 // The first-person rig follows the view: yaw, then pitch, never a sideways roll (y w = x z). A ragdoll rolls.
 bool NoRoll(float4 q) { return abs(q.y * q.w - q.x * q.z) < 0.05f; }
+// 0.104.3 (P88): is this skinned part the player's own (third-person) body? `rel` = camera - part. It sits within 0.3 m of the camera
+// (sideways) and trails up to about 1.2 m behind at a run; other people get as close as 0.55 m. A radius alone can't tell them apart:
+// 1.2 m for everyone took people looked at from close up for the player, and 0.99.4's radius that grew with the speed did so while
+// walking up to them (their shadows went out and came back; owner's video). So a part that was right at the camera is remembered
+// (LodPrev +20 bit 15) and stays the player's out to 1.3 m; anything else only within 0.5 m.
+// 0.105.0: people come as close as 0.4 m when the player bumps into them. In first person the game never draws the player's own body and
+// does draw the people in view ([chardark] parts lists, 0.99.3), so there a part it draws is somebody else. Third person as before.
+static const float kOwnSet = 0.35f, kOwnNear = 0.5f, kOwnKeep = 1.3f;
+bool OwnCan(uint id, float3 rel, float4 q)
+{
+    return rel.z > -0.6f && rel.z < 2.5f && Upright(q) && ((AlphaTest & 0x80000000u) != 0u || (Lods.Load(id * 80u + 8u) & 0x40000000u) == 0u);
+}
+bool OwnKeep(uint id, float3 rel, float4 q)
+{
+    if (!OwnCan(id, rel, q))
+        return false;
+    const float d = length(rel.xy);
+    return d < kOwnSet || (d < kOwnKeep && (AlphaTest & 64u) != 0u && id < kLodRecords && (LodPrev.Load(id * 32u + 20u) & 0x8000u) != 0u);
+}
+bool OwnPart(uint id, float3 rel, float4 q)
+{
+    return OwnKeep(id, rel, q) || (length(rel.xy) < kOwnNear && OwnCan(id, rel, q));
+}
 
 [numthreads(64, 1, 1)]
 void main(uint3 tid : SV_DispatchThreadID)
@@ -362,6 +386,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     bool beam = false;     // 0.24.15: a laser beam (see below)
     bool litPanel = false;  // 0.41.4: a solid glowing sign or panel
     uint hitGroup = 0;  // 0.2.67: 1 = the player's own (first-person) body: rays ignore it within kHeadRadius of the camera
+    bool ownKeep = false;    // 0.104.3: a skinned part remembered as the player's own body
     bool rigidRec = false;   // 0.5.205: soak journal: a rigid record
     uint jMesh = 0u;         // 0.5.205: the mesh it uses
     uint why = 1u;           // 0.5.205: why it is left out (see JournalNote)
@@ -423,6 +448,8 @@ void main(uint3 tid : SV_DispatchThreadID)
             if (SkinRadius > 0.0f)
             {
                 const float dist = length(t - PerSceneRows[0].xyz);
+                const bool ownPart = OwnPart(id, PerSceneRows[0].xyz - t, q);  // 0.104.3
+                ownKeep = OwnKeep(id, PerSceneRows[0].xyz - t, q);
                 // 0.6.54: big skinned props (a 16 m cloth banner around a flagpole, 5 bones) rank by distance / (half size / 2 m):
                 // their shadow is far bigger than a character part's, but nearer NPC parts took all 128 slots, so from ~20 m on
                 // the banner left the RT scene and its pole cast only a thin line (owner screenshots 21:25). Objects up to 2 m half
@@ -445,15 +472,27 @@ void main(uint3 tid : SV_DispatchThreadID)
                     // slots on Medium, so a ship's loading ramp (2 bones) had no copy and lamp light went through it (owner
                     // probes on New Atlantis). Same tests as in the slot loop below. Not while the body test (bits 29-30)
                     // needs the player's copies.
+                    uint seen = 0u;  // 0.99.3: for the log: sideways distance (cm), 1 << 16 = own body by the 1.2 m rule, 17 = by
+                                     // OwnPart, 18 = drawn, 19 = upright, 20 = sorted behind everyone
+                    {
+                        const float3 o9 = PerSceneRows[0].xyz - t;
+                        const bool body = o9.z > -0.6f && o9.z < 2.5f && Upright(q);
+                        seen = min(uint(length(o9.xy) * 100.0f), 0xFFFFu) | (body && length(o9.xy) < 1.2f ? 1u << 16 : 0u) |
+                               (ownPart ? 1u << 17 : 0u) |
+                               ((Lods.Load(id * 80 + 8) & 0x40000000u) != 0u ? 1u << 18 : 0u) | (Upright(q) ? 1u << 19 : 0u);
+                    }
                     if (((AlphaTest >> 29) & 3u) == 0u)
                     {
                         const float3 own = PerSceneRows[0].xyz - t;
-                        const bool under = length(own.xy) < 1.2f && own.z > -0.6f && own.z < 2.5f && Upright(q);
+                        const bool under = ownPart;
                         const bool drawn = (Lods.Load(id * 80 + 8) & 0x40000000u) != 0;
                         const bool rig = !Upright(q) && NoRoll(q) &&
                                          length(own) < ((drawn && (AlphaTest & 0x80000000u) == 0u) ? 1.5f : 6.0f);
                         if (under || rig)
+                        {
                             rank = 1.0e6f;  // still a candidate: it takes a slot only if one is spare
+                            seen |= 1u << 20;
+                        }
                     }
                     uint c;
                     SkinCands.InterlockedAdd(0, 1u, c);
@@ -468,7 +507,7 @@ void main(uint3 tid : SV_DispatchThreadID)
                         // 0.62.7: the part's shape (index count, first index, vertex count), read in the same frame as its mesh
                         // number: the CPU reads this list frames later, when the number can point at another part.
                         const uint3 shape = uint3(Meshes.Load(skinMesh * 52 + 32), Meshes.Load(skinMesh * 52 + 36), Meshes.Load(skinMesh * 52 + 44));
-                        SkinCands.Store4(32 + c * 32, uint4(shape, 0u));
+                        SkinCands.Store4(32 + c * 32, uint4(shape, seen));
                     }
                 }
                 for (uint i = 0; i < SkinSlotCount; ++i)
@@ -483,6 +522,11 @@ void main(uint3 tid : SV_DispatchThreadID)
                         // leaving a face hit their own copy: splotchy faces and hair.
                         flags |= kForceNonOpaque;
                         hitGroup = 2;
+                        // 0.110.4: a helmet's visor (252 indices, 70 vertices; 0.41 notes) is glass, but our rays met it as a solid
+                        // shell a few cm before the face and it blocked the lamps and sun there (owner: faces in helmets dark).
+                        const uint vm = Lods.Load(id * 80 + 4);
+                        if (vm < MeshCount && Meshes.Load(vm * 52 + 32) == 252u && Meshes.Load(vm * 52 + 44) == 70u)
+                            valid = false;
                         // 0.2.67: the player in first person: an actor standing right under the camera (feet within
                         // 0.75 m sideways, 0.3..2.5 m below). The game hides its head in first person, but the RT copy
                         // has it: it showed up in every reflection. Non-opaque + tag, so rays can skip the head.
@@ -490,7 +534,7 @@ void main(uint3 tid : SV_DispatchThreadID)
                         // 0.4.5: 1.5 m sideways (was 0.75): running, the body lags or leans and dropped out of the tag
                         // 0.4.6: parts anchored near head height (helmet, head, pack) sit level with the camera: rel.z
                         // down to -0.6 (0.4.5 started at 0.5 and missed them; they showed in windows). 1.2 m sideways.
-                        if (length(rel.xy) < 1.2f && rel.z > -0.6f && rel.z < 2.5f && Upright(q))  // 0.49.1: not a body on the floor
+                        if (ownPart)  // 0.49.1: not a body on the floor; 0.104.3: see OwnPart
                         {
                             flags |= kForceNonOpaque;
                             hitGroup = 1;
@@ -691,7 +735,7 @@ void main(uint3 tid : SV_DispatchThreadID)
                     if (sid >= InstanceRecords || (sid > id ? sid - id : id - sid) > 64u)
                         continue;
                     const float3 srel = PerSceneRows[0].xyz - asfloat(Instances.Load3(sid * 96 + 32));
-                    if (length(srel.xy) < 1.2f && srel.z > -0.6f && srel.z < 2.5f && Upright(asfloat(Instances.Load4(sid * 96 + 16))))
+                    if (OwnPart(sid, srel, asfloat(Instances.Load4(sid * 96 + 16))))
                     {
                         flags |= kForceNonOpaque;
                         hitGroup = 1;
@@ -699,8 +743,9 @@ void main(uint3 tid : SV_DispatchThreadID)
                     }
                 }
             }
-            if (hasPrev && ((pst & 0x8000u) != 0u) != (hitGroup == 1u))
-                LodPrev.Store(id * 32u + 20u, (pst & ~0x8000u) | (hitGroup == 1u ? 0x8000u : 0u));
+            const bool ownBit = rigidRec ? hitGroup == 1u : ownKeep;  // 0.104.3: skinned parts keep it with or without a copy
+            if (hasPrev && ((pst & 0x8000u) != 0u) != ownBit)
+                LodPrev.Store(id * 32u + 20u, (pst & ~0x8000u) | (ownBit ? 0x8000u : 0u));
             // 0.2.3: distance culling (k bounds the half-extent; sqrt(3) k covers the box corners).
             if (valid && CullDistance > 0.0f && length(t - PerSceneRows[0].xyz) - k * 1.7320508f > CullDistance)
             {
@@ -778,7 +823,17 @@ void main(uint3 tid : SV_DispatchThreadID)
                 if (effect != keep)
                 {
                     run = run + 1u;
-                    if (run >= kStickyFrames) { keep = effect; run = 0u; }
+                    // 0.107.4: a big family 0 stand-in goes out at once; only the way back waits. The slowdown caught in the
+                    // starting mine (2026-12-29 00:26:14): record 32911, material 7, 12952 triangles, ~32 m, 391 triangles
+                    // crossed per camera ray, every ray pass 5-30x slower for 10 frames (3 s at 3 fps). The slot is rewritten in
+                    // pieces, so the first frame read as solid and the 30 frames below kept it in.
+                    const bool bigStandIn = effect && type == 0u && k > 8.0f;
+                    if (bigStandIn)  // also before its mesh is built: that is when it is caught
+                    {
+                        Counter.InterlockedAdd(kStandInOff, 1u);
+                        Counter.Store(kStandInOff + 4u, id);
+                    }
+                    if (run >= kStickyFrames || bigStandIn) { keep = effect; run = 0u; }
                 }
                 else
                 {

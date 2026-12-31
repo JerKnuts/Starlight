@@ -25,6 +25,7 @@ namespace rt
         int  tlasMaxInstances = 262144;  // TLAS instance slots (instance records beyond this are ignored)
         int  tlasMaxExtent = 1000;       // leave out instances larger than this (world units half-extent): sky/planet shells
         bool alphaTest = true;
+        bool charBlocks = true;          // 0.106.1: [RT] bCharacterMemoryBlocks: people's memory cut from 64 MB blocks (0.101.3); off = one piece each
         int  refitEvery = 8;             // 0.81.0 (P72); 0.83.3 on: refit character BLASes, full rebuild every N updates (0 = off)
         bool glassSeparate = true;       // 0.2.44; 0.2.50: on, only reflection rays skip the tagged see-through materials: glass (material flags +108 bit 0 clear) gets instance mask 0x02, solid 0x01
         float skinRadius = 20.0f;        // 0.2.32: skinned characters within this distance join the RT scene (0 = none)
@@ -37,7 +38,6 @@ namespace rt
     // 0.71.0 (P71): build the per-frame TLAS with PREFER_FAST_BUILD instead of PREFER_FAST_TRACE: the player's switch and
     // the benchmark's own steps.
     void SetFastTlasBuild(bool on);
-    bool FastTlasBuild();
     void SetBenchFastTlas(bool on);
     void SetFarCharacterSkip(bool on);  // 0.48.0 (off only in the benchmark's test step)
     D3D12_GPU_VIRTUAL_ADDRESS GetTlasAddress();
@@ -47,16 +47,16 @@ namespace rt
     // when tracking isn't available, so the old time-based delays still apply). LatestRecordedFrame() = newest frame marked.
     enum MarkSlot : std::uint32_t { kMarkScene = 0, kMarkSun, kMarkReflections, kMarkGi, kMarkLamps, kMarkRrGuides, kMarkGlass,
                                     kMarkGiCapture, kMarkSlots = 16 };
+    std::string MarkStates();  // 0.102.1: per effect: last frame recorded / finished by the GPU
     void MarkRecorded(ID3D12GraphicsCommandList* list, std::uint32_t slot, std::uint64_t frame);
     bool FrameDone(std::uint64_t frame);
     // 0.48.15 (audit S6): FrameDone for freeing memory: a marker that never arrives is given up on only after later work finished.
     bool SafeToFree(std::uint64_t frame);
     std::uint64_t LatestRecordedFrame();
-    // 0.5.184: every rigid object uses its LOD entry 1 mesh (stable while the game swaps detail). Alt+Numpad 1 toggles.
+    // 0.5.184: every rigid object uses its LOD entry 1 mesh (stable while the game swaps detail). a key until 0.107.2 toggles.
     // The TLAS build and every ray pass read it in the same frame (BuildInstances AlphaTest bit 2, sun AlphaFlags bit 9,
     // reflection Flags bit 21, probe ProbeFlags bit 0).
     bool RigidLod1();
-    bool ToggleRigidLod1();
     // 0.5.271: firefight diagnostics (BuildInstances AlphaTest bits 7-8): 1 = characters left out of the RT scene
     // (Alt+Numpad 6), 2 = rigid objects next to a character copy in the record list left out (Alt+Numpad 9).
     std::uint32_t SceneLeaveOut();
@@ -106,6 +106,8 @@ namespace rt
     // 0.5.104: 0 while settling, then rises to 1 over about 0.75 s (reflections, GI and thin glass fade in after a load).
     float RtFadeIn();
     void WatchInstanceRecord(std::uint32_t record);  // 0.5.172 diagnostic
+    // 0.115.1: for the GPU crash report: what the last few scene-list builds ("SFRT Blas tlas") were given to work on.
+    void LogSceneBuilds();
     // 0.5.185: Alt+Numpad . (mark): log the character events of the last 8 seconds on the next frame.
     // 0.6.65: throw away everything learned about objects (BLASes, per-object state, caches); applied on the next frame.
     void RequestSceneReset(const char* why, bool keepMeshes = false);

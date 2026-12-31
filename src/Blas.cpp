@@ -170,9 +170,8 @@ namespace rt
         std::vector<PendingFree> g_pendingFrees;
         std::uint64_t g_pageBytes = 0;
 
-        void FreeRange(std::int32_t page, std::uint64_t offset, std::uint64_t size)
+        void FreeRange(std::map<std::uint64_t, std::uint64_t>& f, std::uint64_t offset, std::uint64_t size)
         {
-            auto& f = g_pages[page].freeRanges;
             auto it = f.emplace(offset, size).first;
             if (it != f.begin()) {  // merge with the previous range
                 auto prev = std::prev(it);
@@ -232,7 +231,7 @@ namespace rt
         {
             std::erase_if(g_pendingFrees, [frame](const PendingFree& p) {
                 if (frame - p.frame <= kGraveyardFrames || !SafeToFree(p.frame)) return false;  // 0.5.203: + GPU completion
-                FreeRange(p.page, p.offset, p.size);
+                FreeRange(g_pages[p.page].freeRanges, p.offset, p.size);
                 return true;
             });
         }
@@ -905,12 +904,16 @@ namespace rt
         constexpr std::uint64_t kSkinCandBytes = 16 + kSkinCandidates * 32;  // 0.62.7: + the part's shape
         constexpr std::uint64_t kSkinStaleFrames = 30;  // a slot whose instance stopped being a candidate is freed after this
 
+        // 0.101.3: where a character buffer lives in g_charBlocks (block -1: a buffer of its own)
+        struct CharSlice { std::int32_t block = -1; std::uint64_t offset = 0, size = 0; };
+
         struct SkinSlot
         {
             std::uint32_t          instance = ~0u, mesh = 0, vcount = 0, icount = 0, firstIndex = 0;
             std::uint64_t          lastSeen = 0;
             ComPtr<ID3D12Resource> vb, ib, blas;  // 0.2.35: ib = own clamped 32-bit indices
             std::uint64_t          vbBytes = 0, ibBytes = 0, blasBytes = 0, scratchBytes = 0, scratchOffset = 0;
+            CharSlice              vbAt, ibAt, blasAt;  // 0.101.3
             bool                   builtThisFrame = false;
             // 0.48.0: what the BLAS holds, so a far character's copy can be left as it is for a frame or two
             float                  dist = 0.0f;
@@ -1219,12 +1222,138 @@ namespace rt
 
         // Before the instance pass: pick slots from the read-back candidates, skin them and build their BLASes, and
         // fill this frame's slot table. Records compute work (the caller resets the root signature afterwards).
+        // 0.101.2: which part of the character step takes the time when many people enter the scene at once (57-59 ms in one frame,
+        // 0.101.0 soak). Lap(p) puts the time since the last lap on part p; a step of 10 ms or more writes one line.
+        struct SkinClock
+        {
+            enum Part { kReadBack, kChoose, kSizes, kBlocks, kVertexBuf, kIndexBuf, kStructBuf, kScratchBuf, kRecordSkin, kRecordBuild, kFinish, kParts };
+            using Clock = std::chrono::steady_clock;
+            std::uint64_t     frame;
+            Clock::time_point start = Clock::now(), last = start;
+            double            ms[kParts]{};
+            std::uint32_t     made[kParts]{}, fresh = 0, copies = 0;
+            std::uint64_t     bytes = 0;
+
+            explicit SkinClock(std::uint64_t f) : frame(f) {}
+            void Lap(Part p)
+            {
+                const auto now = Clock::now();
+                ms[p] += std::chrono::duration<double, std::milli>(now - last).count();
+                last = now;
+            }
+            void Made(Part p, std::uint64_t size)
+            {
+                Lap(p);
+                ++made[p];
+                bytes += size;
+            }
+            ~SkinClock()
+            {
+                Lap(kFinish);
+                const double total = std::chrono::duration<double, std::milli>(last - start).count();
+                static std::uint32_t s_lines = 0;
+                const bool many = made[kVertexBuf] + made[kIndexBuf] + made[kStructBuf] >= 30;  // 0.101.3: shows the blocks at work
+                if ((total < 10.0 && !many) || s_lines >= 200) return;
+                ++s_lines;
+                const std::string text = std::format(
+                    "frame {}: the character step took {:.1f} ms ({} new, {} copies updated): reading back {:.1f}, choosing people {:.1f}, sizes {:.1f}, "
+                    "new memory blocks {:.1f} ({}), new vertex buffers {:.1f} ({}), new index buffers {:.1f} ({}), new structures {:.1f} ({}), scratch {:.1f} ({}), "
+                    "recording poses {:.1f}, recording builds {:.1f}, finishing {:.1f}; {:.1f} MB made",
+                    frame, total, fresh, copies, ms[kReadBack], ms[kChoose], ms[kSizes], ms[kBlocks], made[kBlocks], ms[kVertexBuf], made[kVertexBuf], ms[kIndexBuf], made[kIndexBuf],
+                    ms[kStructBuf], made[kStructBuf], ms[kScratchBuf], made[kScratchBuf], ms[kRecordSkin], ms[kRecordBuild], ms[kFinish],
+                    static_cast<double>(bytes) / 1048576.0);
+                REX::INFO("Starlight: [skincpu] {}", text);
+                soak::Line("SKINCPU", text);
+            }
+        };
+
+        // 0.101.3: character buffers are placed in a few 64 MB blocks. Each was a committed resource, about 0.17 ms of processor
+        // time a piece whatever its size: 576 of them took 96 ms of one frame when 192 people came in at Ultra (0.101.2 run).
+        // Every buffer is still a resource of its own, so the state changes around the builds are as before.
+        constexpr std::uint64_t kCharBlockBytes = 64ull * 1024 * 1024;
+        struct CharBlock { ComPtr<ID3D12Heap> heap; std::map<std::uint64_t, std::uint64_t> freeRanges; };
+        struct CharRetired { std::uint64_t frame; ComPtr<ID3D12Resource> res; CharSlice at; };
+        std::vector<CharBlock>   g_charBlocks;
+        std::vector<CharRetired> g_charRetired;
+        bool                     g_charPlaced = false;  // something was placed this frame: one aliasing barrier before its first use
+
+        // Same wait as g_graveyard. Nothing is placed between a range's return and the resource's release at the end of the erase.
+        void ReleaseCharBuffers(std::uint64_t frame)
+        {
+            std::erase_if(g_charRetired, [frame](const CharRetired& r) {
+                if (frame - r.frame <= kGraveyardFrames || !SafeToFree(r.frame)) return false;
+                if (r.at.block >= 0) FreeRange(g_charBlocks[r.at.block].freeRanges, r.at.offset, r.at.size);
+                return true;
+            });
+        }
+
+        bool FindCharSlice(std::uint64_t size, CharSlice& at)  // best fit
+        {
+            std::uint64_t best = ~0ull;
+            for (std::int32_t i = 0; i < static_cast<std::int32_t>(g_charBlocks.size()); ++i)
+                for (const auto& [off, sz] : g_charBlocks[i].freeRanges)
+                    if (sz >= size && sz < best) { best = sz; at = { i, off, size }; }
+            if (best == ~0ull) return false;
+            auto& f = g_charBlocks[at.block].freeRanges;
+            f.erase(at.offset);
+            if (best > size) f.emplace(at.offset + size, best - size);
+            return true;
+        }
+
+        // Replaces res by a buffer of size bytes (a multiple of 64 KB, which is also the placement alignment). Null on failure.
+        void MakeCharBuffer(ID3D12Device* device, std::uint64_t frame, ComPtr<ID3D12Resource>& res, CharSlice& at, std::uint64_t size,
+            D3D12_RESOURCE_STATES state, SkinClock& clock)
+        {
+            if (res) g_charRetired.push_back({ frame, std::move(res), at });
+            res.Reset();
+            at = {};
+            static bool s_blocksFailed = false;
+            if (g_settings.charBlocks && !s_blocksFailed && !FindCharSlice(size, at)) {
+                D3D12_HEAP_DESC hd{};
+                hd.SizeInBytes = (std::max)(kCharBlockBytes, size);
+                hd.Properties.Type = D3D12_HEAP_TYPE_DEFAULT;
+                hd.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+                hd.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
+                CharBlock b;
+                if (SUCCEEDED(device->CreateHeap(&hd, IID_PPV_ARGS(&b.heap)))) {
+                    b.heap->SetName(L"Starlight character memory");
+                    b.freeRanges.emplace(0, hd.SizeInBytes);
+                    g_charBlocks.push_back(std::move(b));
+                    FindCharSlice(size, at);
+                    REX::INFO("Starlight: [charmem] memory block {} for character copies ({} MB)", g_charBlocks.size(), hd.SizeInBytes >> 20);
+                } else {
+                    s_blocksFailed = true;
+                    REX::WARN("Starlight: [charmem] no memory block for character copies: each buffer is made on its own from now on");
+                }
+                clock.Made(SkinClock::kBlocks, 0);
+            }
+            if (at.block >= 0) {
+                D3D12_RESOURCE_DESC desc{};
+                desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+                desc.Width = size;
+                desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+                desc.SampleDesc.Count = 1;
+                desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+                if (SUCCEEDED(device->CreatePlacedResource(g_charBlocks[at.block].heap.Get(), at.offset, &desc, state, nullptr, IID_PPV_ARGS(&res)))) {
+                    res->SetName(state == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE ? L"Starlight acceleration structure" : L"Starlight buffer");
+                    g_charPlaced = true;
+                    return;
+                }
+                res.Reset();
+                FreeRange(g_charBlocks[at.block].freeRanges, at.offset, at.size);
+                at = {};
+            }
+            res = CreateGpuBuffer(device, size, state);
+        }
+
         void UpdateSkinned(ID3D12Device5* device5, ID3D12GraphicsCommandList4* list4, D3D12_GPU_DESCRIPTOR_HANDLE table,
             const BufferView& meshes, D3D12_GPU_VIRTUAL_ADDRESS perScene, std::uint64_t frame)
         {
             const std::uint32_t ring = static_cast<std::uint32_t>(frame % kRing);
             std::uint32_t* tbl = g_skin.tableMapped[ring];
             soak::CpuScope cpuSkin(soak::kCpuSkin);  // 0.5.208
+            SkinClock clock(frame);  // 0.101.2
             if (g_skinBounds.frame[ring] && g_skinBounds.mapped[ring] && FrameDone(g_skinBounds.frame[ring])) {  // 0.5.208: bounds of frame - kRing
                 const std::uint64_t f = g_skinBounds.frame[ring];
                 const std::uint32_t stamp = static_cast<std::uint32_t>(f + 1);
@@ -1418,10 +1547,11 @@ namespace rt
             }
             const std::uint32_t meshCount = static_cast<std::uint32_t>(meshes.sizeBytes / kMeshStride);
 
+            clock.Lap(SkinClock::kReadBack);
             // Candidates recorded kRing frames ago (instance, mesh, distance), nearest first.
             // 0.6.54: dist is the slot rank (distance, divided by half size / 2 m for skinned props over 2 m: BuildInstances);
             // real is the true distance, for the log.
-            struct Cand { std::uint32_t instance, mesh; float dist, real; std::uint32_t icount, first, vcount; };
+            struct Cand { std::uint32_t instance, mesh; float dist, real; std::uint32_t icount, first, vcount, seen; };
             std::vector<Cand> cands;
             if (g_skin.frames >= kRing && g_skin.candsMapped[ring]) {
                 const std::uint32_t* c = g_skin.candsMapped[ring];
@@ -1432,7 +1562,7 @@ namespace rt
                     float d, r;
                     std::memcpy(&d, &e[2], 4);
                     std::memcpy(&r, &e[3], 4);
-                    cands.push_back({ e[0], e[1], d, r, e[4], e[5], e[6] });
+                    cands.push_back({ e[0], e[1], d, r, e[4], e[5], e[6], e[7] });
                 }
                 std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.dist < b.dist; });
             }
@@ -1472,6 +1602,8 @@ namespace rt
             };
             for (const auto& c : cands)
                 if (const SkinSlot* s = holder(c.instance)) slotDist[s - g_skin.slots] = c.dist;
+            // 0.99.4 (P88; 0.99.3 only in a test): with every slot held by people within about 8 m, someone right in front of the
+            // player could not take one (the holder had to be over 1.5 x + 5 m away). Now 1.25 x + 1 m.
             for (const auto& c : cands) {
                 SkinSlot* hit = nullptr;
                 std::uint32_t prevInst = ~0u;  // 0.5.185
@@ -1488,7 +1620,7 @@ namespace rt
                 if (!hit) {
                     std::uint32_t farSlot = ~0u;
                     for (std::uint32_t i = 0; i < slotCount; ++i)
-                        if (slotDist[i] > c.dist * 1.5f + 5.0f && (farSlot == ~0u || slotDist[i] > slotDist[farSlot])) farSlot = i;
+                        if (slotDist[i] > c.dist * 1.25f + 1.0f && (farSlot == ~0u || slotDist[i] > slotDist[farSlot])) farSlot = i;
                     if (farSlot != ~0u) {
                         auto& s = g_skin.slots[farSlot];
                         prevInst = s.instance; fresh = true; hit = &s; hit->instance = ~0u; slotDist[farSlot] = c.dist;
@@ -1511,6 +1643,7 @@ namespace rt
                     continue;
                 }
                 if (fresh) {
+                    ++clock.fresh;
                     if (prevInst != ~0u) {
                         ++g_charStats.handovers;
                         soak::CharEvent(soak::kCharHandover, c.real, c.instance, 0, hit->mesh);  // 0.5.205; 0.5.207: + distance; 0.5.210: + who
@@ -1534,12 +1667,32 @@ namespace rt
                 hit->dist = c.real;
             }
             if (over) ++g_charStats.overCapFrames;
+            if (static std::uint64_t s_nearLog = 0; rt::CharDarkOn() && frame - s_nearLog >= 180) {  // 0.99.3: who is close, and has a copy?
+                s_nearLog = frame;
+                std::vector<const Cand*> close;
+                std::uint32_t behind = 0;
+                for (const auto& c : cands) {
+                    if (c.seen >> 20 & 1u) ++behind;
+                    if ((c.seen & 0xFFFFu) < 250u) close.push_back(&c);
+                }
+                std::sort(close.begin(), close.end(), [](const Cand* a, const Cand* b) { return (a->seen & 0xFFFFu) < (b->seen & 0xFFFFu); });
+                std::string line;
+                for (std::size_t i = 0; i < close.size() && i < 40; ++i) {
+                    const std::uint32_t v = close[i]->seen;
+                    line += std::format(" {:.2f}{}{}{}{}{}", (v & 0xFFFFu) / 100.0f, v >> 17 & 1u ? "o" : v >> 16 & 1u ? "w" : "", v >> 18 & 1u ? "d" : "",
+                        v >> 19 & 1u ? "" : "t", v >> 20 & 1u ? "b" : "", holder(close[i]->instance) ? "+" : "-");
+                }
+                REX::INFO("Starlight: [chardark] parts near: {}, slots {}, without {}, sorted behind everyone {}; within 2.5 m sideways of the camera {} "
+                          "(metres; o = own body, w = was own body before 0.99.3, d = drawn, t = tilted, b = behind everyone, + has a copy, - none):{}",
+                    cands.size(), slotCount, over, behind, close.size(), line);
+            }
             if (over != g_charLastOver) {  // 0.5.185: only when the number changes
                 NoteChar(frame, over ? std::format("{} character(s) beyond the {} slots get no shadow copy (nearest {:.1f} m)", over, slotCount, overNearest)
                                      : std::string("every nearby character has a shadow copy again"));
                 g_charLastOver = over;
             }
 
+            clock.Lap(SkinClock::kChoose);
             // Size buffers for the active slots.
             std::uint64_t scratchTotal = 0;
             std::vector<SkinSlot*> active;
@@ -1565,16 +1718,18 @@ namespace rt
                 }
                 const std::uint64_t vbNeed = std::uint64_t(s.vcount) * 12;
                 if (vbNeed > s.vbBytes) {
-                    if (s.vb) g_graveyard.emplace_back(frame, std::move(s.vb));
-                    s.vb = CreateGpuBuffer(device5, (vbNeed + 65535) & ~65535ull, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                    clock.Lap(SkinClock::kSizes);
+                    MakeCharBuffer(device5, frame, s.vb, s.vbAt, (vbNeed + 65535) & ~65535ull, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, clock);
                     s.builtInstance = ~0u;  // 0.62.10: a new buffer holds no pose yet
                     s.vbBytes = s.vb ? ((vbNeed + 65535) & ~65535ull) : 0;
+                    clock.Made(SkinClock::kVertexBuf, s.vbBytes);
                 }
                 const std::uint64_t ibNeed = std::uint64_t(s.icount) * 4;
                 if (ibNeed > s.ibBytes) {
-                    if (s.ib) g_graveyard.emplace_back(frame, std::move(s.ib));
-                    s.ib = CreateGpuBuffer(device5, (ibNeed + 65535) & ~65535ull, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                    clock.Lap(SkinClock::kSizes);
+                    MakeCharBuffer(device5, frame, s.ib, s.ibAt, (ibNeed + 65535) & ~65535ull, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, clock);
                     s.ibBytes = s.ib ? ((ibNeed + 65535) & ~65535ull) : 0;
+                    clock.Made(SkinClock::kIndexBuf, s.ibBytes);
                 }
                 D3D12_RAYTRACING_GEOMETRY_DESC geom{};
                 geom.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
@@ -1600,10 +1755,12 @@ namespace rt
                     info.ScratchDataSizeInBytes = (std::max)({ info.ScratchDataSizeInBytes, up.ScratchDataSizeInBytes, up.UpdateScratchDataSizeInBytes });
                 }
                 if (info.ResultDataMaxSizeInBytes > s.blasBytes) {
-                    if (s.blas) g_graveyard.emplace_back(frame, std::move(s.blas));
+                    clock.Lap(SkinClock::kSizes);
                     const std::uint64_t sz = (info.ResultDataMaxSizeInBytes + 65535) & ~65535ull;
-                    s.blas = CreateGpuBuffer(device5, sz, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+                    MakeCharBuffer(device5, frame, s.blas, s.blasAt, sz, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, clock);
+                    s.builtVa = 0;  // 0.101.3: an address can come back, and this one holds nothing yet
                     s.blasBytes = s.blas ? sz : 0;
+                    clock.Made(SkinClock::kStructBuf, s.blasBytes);
                 }
                 if (!s.vb || !s.ib || !s.blas) {
                     ++g_charStats.allocFails;
@@ -1616,11 +1773,14 @@ namespace rt
                 scratchTotal += s.scratchBytes;
                 active.push_back(&s);
             }
+            clock.Lap(SkinClock::kSizes);
+            clock.copies = static_cast<std::uint32_t>(active.size());
             if (scratchTotal > g_skin.scratchBytes) {
                 if (g_skin.scratch) g_graveyard.emplace_back(frame, std::move(g_skin.scratch));
                 const std::uint64_t sz = (std::max<std::uint64_t>)((scratchTotal + (1ull << 20) - 1) & ~((1ull << 20) - 1), 4ull << 20);
                 g_skin.scratch = CreateGpuBuffer(device5, sz, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 g_skin.scratchBytes = g_skin.scratch ? sz : 0;
+                clock.Made(SkinClock::kScratchBuf, g_skin.scratchBytes);
             }
             g_charStats.maxActive = (std::max)(g_charStats.maxActive, static_cast<std::uint32_t>(active.size()));
             soak::CharsNow(static_cast<std::uint32_t>(cands.size()), static_cast<std::uint32_t>(active.size() + skipped), slotCount, over);  // 0.5.205
@@ -1692,6 +1852,12 @@ namespace rt
                         g_skinDump.rows.push_back({ static_cast<std::uint32_t>(s - g_skin.slots), s->instance, s->mesh, s->vcount, s->icount / 3, dist });
                     }
                 }
+            }
+            clock.Lap(SkinClock::kFinish);  // the logs and probes above
+            if (std::exchange(g_charPlaced, false)) {  // 0.101.3: new buffers may lie where a retired one was
+                D3D12_RESOURCE_BARRIER ab{};
+                ab.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING;  // null, null: any placed resource
+                list4->ResourceBarrier(1, &ab);
             }
             // Skin, then build every active slot's BLAS (each with its own scratch range).
             list4->SetComputeRootSignature(g_skin.rootSig.Get());
@@ -1809,6 +1975,7 @@ namespace rt
             }
             list4->ResourceBarrier(static_cast<UINT>(bar.size()), bar.data());
             timer::Stamp(list4, timer::kSceneSkinned);  // 0.69.0
+            clock.Lap(SkinClock::kRecordSkin);
             for (auto* s : active) {
                 D3D12_RAYTRACING_GEOMETRY_DESC geom{};
                 geom.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
@@ -1858,6 +2025,7 @@ namespace rt
             }
             for (auto& b : bar) std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
             list4->ResourceBarrier(static_cast<UINT>(bar.size()), bar.data());
+            clock.Lap(SkinClock::kRecordBuild);
             if ((g_settings.skinGuard || (soak::Enabled() && soak::GetSettings().characterSizes)) && !g_skinBounds.failed) {  // 0.5.208; 0.5.215: + guard
                 if (!g_skinBounds.rb[ring]) {
                     D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
@@ -2219,6 +2387,16 @@ namespace rt
             return true;
         }
 
+        // 0.115.1: the hang in "SFRT Blas tlas #6" has come back on several PCs, and nothing said what that build was given.
+        // Kept for the last few builds and printed after a device removal: a buffer that moved or grew just before shows here.
+        struct SceneBuild {
+            std::uint64_t frame = 0, inst = 0, lods = 0, meshes = 0, materials = 0, veg = 0, bounds = 0;
+            std::uint32_t scan = 0, limit = 0, meshCount = 0, capacity = 0, active = 0, table = 0;
+        };
+        std::array<SceneBuild, 8> g_sceneBuilds{};
+        std::uint64_t g_sceneBuildCount = 0;
+        std::mutex g_sceneBuildLock;
+
         // Records: BLAS address table, instance-descriptor dispatch, TLAS build. Caller restores compute state.
         bool BuildTlas(ID3D12Device5* device5, ID3D12GraphicsCommandList4* list4, D3D12_GPU_DESCRIPTOR_HANDLE table,
             const BufferView& meshes, D3D12_GPU_VIRTUAL_ADDRESS perScene, std::uint64_t frame)
@@ -2272,6 +2450,16 @@ namespace rt
                 }
                 g_tlas.dupMesh = g_tlas.counterMapped[slot][16];   // 0.5.102
                 g_tlas.dupPlace = g_tlas.counterMapped[slot][17];
+                {  // 0.107.4
+                    static std::uint32_t s_standIns = 0, s_standInLines = 0;
+                    const std::uint32_t n = g_tlas.counterMapped[slot][18];
+                    if (n > s_standIns && s_standInLines < 100) {
+                        ++s_standInLines;
+                        REX::INFO("Starlight: [standin] frame {}: big stand-in object(s) the game doesn't draw left out at once: {} (since start {}, last record {})",
+                            frame - kRing, n - s_standIns, n, g_tlas.counterMapped[slot][19]);
+                    }
+                    s_standIns = n;
+                }
                 if (soak::Enabled()) {  // 0.5.205: scene counts and the scene journal of frame - kRing
                     soak::SceneStats st;
                     st.instances = g_tlas.activeCount;
@@ -2489,6 +2677,7 @@ namespace rt
             consts[16] = g_testFrom.load();
             consts[17] = g_testTo.load();
             consts[18] = g_testKinds.load() | listBits;
+            consts[19] = 0u;  // spare (0.104.3)
             g_tlas.listWhy[slot].clear();
             if (listBits) {
                 std::lock_guard lock(g_listLock);
@@ -2563,6 +2752,12 @@ namespace rt
             cuav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
             // Pass 0: reset the counter (0.5.102: and clear the duplicate hash tables). Pass 1: pack active instances.
             // Pass 2: null the tail up to the limit.
+            {   // 0.115.1
+                const std::scoped_lock lock(g_sceneBuildLock);
+                g_sceneBuilds[g_sceneBuildCount++ % g_sceneBuilds.size()] = { frame, inst.gpuva, lods.gpuva, meshes.gpuva,
+                    haveMaterials ? materials.gpuva : 0, haveVeg ? veg.gpuva : 0, haveBounds ? bounds.gpuva : 0, instances, limit,
+                    meshCount, g_tlas.capacity, g_tlas.activeCount, rt::HeapIndexOf(table) };
+            }
             rt::DredMark(list4, L"SFRT Blas tlas #5");
             list4->Dispatch(diag && g_tlas.lodPrev ? (2 * (1u << 19)) / 64 : clearLeft ? (1u << 19) / 64 : 1u, 1, 1);  // 0.5.201: the hash clear only with diagnostics
             list4->ResourceBarrier(1, &cuav);
@@ -2584,6 +2779,7 @@ namespace rt
             list4->ResourceBarrier(1, &ctr);
             list4->CopyBufferRegion(g_tlas.counterReadback[slot].Get(), 0, g_tlas.counter.Get(), 0, 64);  // 0.2.44 glass, 0.2.67 player, 0.5.100 size-culled, 0.5.101 breakdown
             list4->CopyBufferRegion(g_tlas.counterReadback[slot].Get(), 64, g_tlas.counter.Get(), 4088, 8);  // 0.5.102 duplicates
+            list4->CopyBufferRegion(g_tlas.counterReadback[slot].Get(), 72, g_tlas.counter.Get(), 4072, 8);  // 0.107.4 big stand-ins (kStandInOff)
             list4->CopyBufferRegion(g_tlas.counterReadback[slot].Get(), 128, g_tlas.counter.Get(), 3200, 64);  // 0.5.172 watched record
             list4->CopyBufferRegion(g_tlas.counterReadback[slot].Get(), 256, g_tlas.counter.Get(), 3264, 192);  // 0.5.183 detail swaps
             list4->CopyBufferRegion(g_tlas.counterReadback[slot].Get(), 192, g_tlas.counter.Get(), kBigOff, 16);  // 0.34.3 big objects near the camera
@@ -2730,7 +2926,6 @@ namespace rt
     }
 
     void SetFastTlasBuild(bool on) { g_fastTlas = on; }  // 0.71.0
-    bool FastTlasBuild() { return g_fastTlas.load(); }
     void SetBenchFastTlas(bool on) { g_benchFastTlas = on; }
     void SetFarCharacterSkip(bool on) { g_farCharSkip = on; }
     D3D12_GPU_VIRTUAL_ADDRESS GetTlasAddress() { return g_tlasAddress.load(); }
@@ -2812,6 +3007,16 @@ namespace rt
         std::uint64_t m = 0;
         for (const auto& r : g_markRec) m = (std::max)(m, r.load());
         return m;
+    }
+
+    std::string MarkStates()  // 0.102.1: for the report after a device removal
+    {
+        static constexpr const char* kNames[] = { "scene", "sun", "reflections", "GI", "lamps", "RR guides", "glass", "image capture" };
+        const volatile std::uint32_t* marks = g_marks.load();
+        std::string s;
+        for (std::uint32_t i = 0; i < std::size(kNames); ++i)
+            s += std::format("{}{} {} / {}", s.empty() ? "" : ", ", kNames[i], g_markRec[i].load(), marks ? marks[i] : 0u);
+        return s;
     }
 
     static bool LaterWorkFinished(std::uint32_t stuckSlot, std::uint64_t stuckFrame)  // 0.48.15
@@ -2939,12 +3144,6 @@ namespace rt
     }
     namespace { std::atomic<bool> g_rigidLod1{ true }; }  // 0.5.184
     bool RigidLod1() { return g_rigidLod1.load(std::memory_order_relaxed); }
-    bool ToggleRigidLod1()
-    {
-        bool cur = g_rigidLod1.load();
-        while (!g_rigidLod1.compare_exchange_weak(cur, !cur)) {}
-        return !cur;
-    }
 
     bool AlphaTestOn() { return g_settings.alphaTest; }
     void RefitCounts(std::uint64_t& refits, std::uint64_t& fullBuilds)
@@ -3063,6 +3262,19 @@ namespace rt
         }
     }
 
+    void LogSceneBuilds()  // 0.115.1
+    {
+        const std::unique_lock lock(g_sceneBuildLock, std::try_to_lock);  // the crash report never waits
+        if (!lock.owns_lock()) return;
+        const std::uint64_t kept = (std::min<std::uint64_t>)(g_sceneBuildCount, g_sceneBuilds.size());  // 0.115.2: all (was 4): the GPU can be kRing (5) frames behind
+        for (std::uint64_t i = g_sceneBuildCount - kept; i < g_sceneBuildCount; ++i) {
+            const SceneBuild& s = g_sceneBuilds[i % g_sceneBuilds.size()];
+            REX::INFO("Starlight: scene build recorded for frame {}: {} records scanned, limit {} (capacity {}, {} active), {} meshes, "
+                      "table at heap index {}; instances {:#x}, lods {:#x}, meshes {:#x}, materials {:#x}, vegetation {:#x}, bounds {:#x}",
+                s.frame, s.scan, s.limit, s.capacity, s.active, s.meshCount, s.table, s.inst, s.lods, s.meshes, s.materials, s.veg, s.bounds);
+        }
+    }
+
     void WatchInstanceRecord(std::uint32_t record)  // 0.5.172
     {
         if (g_watchRecord.exchange(record + 1) != record + 1)
@@ -3115,6 +3327,7 @@ namespace rt
         }
         // Release buffers retired long enough ago that the GPU can no longer be using them.
         std::erase_if(g_graveyard, [frame](const auto& g) { return frame - g.first > kGraveyardFrames && SafeToFree(g.first); });  // 0.5.203
+        ReleaseCharBuffers(frame);   // 0.101.3
         ReleasePendingFrees(frame);  // 0.2.7: BLAS ranges retired long enough ago go back to their page
         ReleaseEmptyPages(frame);    // 0.25.1
         // 0.5.203 (audit H1): this frame reuses the ring slots of frame - kRing (TLAS address upload, counter read-back, skin

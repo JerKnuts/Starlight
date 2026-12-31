@@ -1,4 +1,5 @@
 #pragma once
+#include <filesystem>
 // RT reflections (PLAN.md Phase 2). R2: debug views written over the game's probe specular
 // (Indirect#0 SV_Target1), right after GatherIndirect's full-screen draw.
 
@@ -15,6 +16,13 @@ namespace rt
         float debugScale = 1.0f;      // brightness of the debug views
         bool  debugViews = false;     // 0.5.231: [Debug] bReflectionDebugViews: Numpad 0 also cycles the debug views (they hung the GPU in 0.5.230)
         float maxDistance = 3000.0f;  // mirror ray length, world units
+        float rtCharacterSoftness = 0.25f;  // 0.91.0: [RT] fRTCharacterShadowSoftness: lamp shadows FROM characters, metres (0 = off)
+        bool  glassReasons = false;          // 0.115.3 (P95): bRTRefractionView=2: colour why the glass pass stops at a pixel
+        bool  refractionView = false;        // 0.115.0 (P95): [Debug] bRTRefractionView: colour glass by how it is bent
+        bool  rtSkinGlow = true;             // 0.115.0 (P93): [RT] bRTSkinGlow: the game's red light through skin, under RT lamps
+        float rtSkinSoftness = 0.5f;        // 0.91.0: [RT] fRTSkinSoftness: share of lamp light on skin put through the game's skin blur (0 = off)
+        float rtSkinColor = 0.3f;           // 0.107.0: [RT] fRTSkinColor: how much richer skin's colour is under RT light (0 = as the game's)
+        bool  rrMirrorRay = true;     // 0.88.0 (P80) benchmark test: false = the RR guides' hit-distance ray meets an empty scene
         float sunIntensity = 1.0f;    // 0.2.26 R3: placeholder hit lighting (R4 calibrates against the game's units)
         float ambient = 0.15f;
         // 0.2.27 (R4)
@@ -70,6 +78,12 @@ namespace rt
         int   giRays = 1;               // 0.4.8: rays per trace cell (Ultra: 2)
         float screenGlowBoost = 2.0f;   // 0.5.144: GI light from self-lit surfaces (screens, signs) x this ([RT] fScreenGlowBoost)
         bool  giLightCache = true;      // 0.6.3: [RT] bGILightCache: GI hits read a world-space cache of GI light (multi-bounce)
+        bool  rtHairLighting = true;    // 0.96.0 (P83): [RT] bRTHairLighting: hair in RT lamps as the game lights it (strand model)
+        bool  rtCharacterShadowSide = true;    // 0.100.0 (P87): [RT] bRTCharacterShadowSide: less bounce light on people's shadowed side
+        unsigned rtHairShadowDelay = 0;        // 0.104.2: [RT] iRTHairShadowDelay: seconds of RT lamps before hair shadows start (0 = at once)
+        bool  rtClothingShadows = true;        // 0.105.0 (P91): [RT] bRTClothingShadows: close clothing too, with darker shadows (needs rtHairShadows)
+        bool  rtHairShadows = true;            // 0.103.0 (P90): [RT] bRTHairShadows: hair close to the skin casts soft lamp shadows on it
+        bool  rtCharacterCloseShadows = true;  // 0.100.0 (P87): [RT] bRTCharacterCloseShadows: people shadow themselves from about 5 cm (was 20)
         bool  rtLampSkin = true;        // 0.54.0: [RT] bRTLampSkin: skin in RT lamps as the game lights it (two highlights, 0.028)
         bool  terminatorFix = true;     // 0.6.5: [RT] bRTShadowTerminatorFix: lamp shadows skip the object's own facets where light grazes a curved surface
         bool  reflLightCache = true;    // 0.6.5: [RT] bReflectionLightCache: off-screen reflection hits read the GI light cache too
@@ -155,6 +169,7 @@ namespace rt
         D3D12_GPU_VIRTUAL_ADDRESS   vegMaterials = 0, alphaParams = 0;  // 0.2.49: alpha test for reflection rays
         std::uint32_t               vegMaterialCount = 0, alphaParamsCount = 0;
         D3D12_GPU_VIRTUAL_ADDRESS   contactData = 0;  // contact-shadow Data CBV (row 5 = sun direction, camera space)
+        std::uint64_t               gameFrame = 0;    // 0.96.0: to tell whether the hair capture is from this frame
     };
 
     // Records the debug view on `list` (caller restores compute state and the PSO). Returns a reason string.
@@ -181,21 +196,17 @@ namespace rt
     int DirectLightsMode();
     // 0.57.0: ray-traced ambient occlusion, after GI and RT lamps: darkens RT0 near other geometry. Live test controls.
     const char* RecordAo(ID3D12Device* device, ID3D12GraphicsCommandList* list, const ReflectionInputs& in, ID3D12Resource* rt0);
-    bool  ToggleAo();          // returns: now on
-    bool  ToggleAoView();      // the occlusion alone on grey; returns: now shown
-    float CycleAoStrength();   // 0.5, 1, 1.3, 1.6, 2; returns the new strength
-    float CycleAoRadius();     // 0.5, 1, 2 m; returns the new radius
     void  SetAoMenuOff(bool off);  // 0.62.0: the menu's RT Ambient Occlusion switch (and its benchmark step)
     // 0.5.7: RR raw mode (reflections and GI unfiltered while DLSS Ray Reconstruction runs). Toggle returns the new state.
     void SetRrRaw(int mode);  // 0.5.149: 0 filters, 1 raw, 2 mixed
     // 0.5.13: Ctrl+Numpad 4: the untagged-window fallback of the thin-glass pass on/off. Returns the new state.
     bool ToggleThinGlassFallback();
-    bool ToggleThinGlassScoreGate();  // 0.5.61: Alt+Numpad 4
+    bool ToggleThinGlassScoreGate();  // 0.5.61: a key until 0.107.2
     bool ToggleThinGlassScreenColours();  // 0.5.95: Shift+Numpad 4
-    bool ToggleReflectSmoke();        // 0.5.71: Alt+Numpad 7
+    bool ToggleReflectSmoke();        // 0.5.71: a key until 0.107.2
     bool ToggleReflSourceView();      // 0.5.72: Alt+Numpad 0
-    bool ToggleReflShadeCache();      // 0.5.75: Alt+Numpad 5
-    float AdjustThinGlassStrength(float factor);  // 0.5.81: Alt+Numpad + / -; returns the new fThinGlassStrength
+    bool ToggleReflShadeCache();      // 0.5.75: a key until 0.107.2
+    float AdjustThinGlassStrength(float factor);  // 0.5.81: a key until 0.107.2; returns the new fThinGlassStrength
     int CycleRrRaw();
     // 0.5.0: DLSS Ray Reconstruction guide images at the DLSS input size, written on `list` (caller restores compute state
     // when it returns "applied"). GetRrGuides: diffuse albedo, specular albedo, normal+roughness, specular hit distance,
@@ -206,7 +217,7 @@ namespace rt
     void NoteColorBeforeTransparency(ID3D12Resource* tex);
     Microsoft::WRL::ComPtr<ID3D12Resource> GetColorBeforeTransparency();
     void SetColorBeforeTransparency(bool on);
-    bool ToggleColorBeforeTransparency();  // Ctrl+Numpad 2; returns the new state
+    bool ToggleColorBeforeTransparency();  // a key until 0.107.2; returns the new state
     int ToggleDirectLights();
     // 0.3.3: after the OIT composite: keep this frame's lit image (HDR target, RENDER_TARGET state) and per-pixel distance
     // (depth SRV heap index) for next frame's GI. Caller restores compute state when it returns "applied".
@@ -224,17 +235,15 @@ namespace rt
     bool ToggleLocalLights();
     float CycleLocalLights();  // 0.5.192: Numpad 5, 100% -> 50% -> 25% -> off
     float LocalLightScaleNow();
-    bool ToggleFeatureBit(int bit);  // 0.6.97: 0 window glow off, 1 short rough rays off, 2 ray reuse off, 3 hit lamps off, 5 no game ambient in GI, 6 fill lamps off, 7 video screen learning on, 8 steam and fog shadows on, 9 shown red
     void SetFillLamps(int mode);  // 0.6.101: [RT] iGameFillLamps
     // 0.6.114 (P7): RT lamp shadows in the game's fog volume and on steam, on by default (0.6.115). Ctrl+Numpad - goes
     // on -> off -> on with blocked light shown red (test). CycleAirShadows returns 0 off, 1 on, 2 red.
-    int CycleAirShadows();
-    // 0.6.142: Alt+Numpad 5 steps the bounces 1 -> 2 -> 3 over the ini value; the benchmark clears it.
+    // 0.6.142: a key until 0.107.2 steps the bounces 1 -> 2 -> 3 over the ini value; the benchmark clears it.
     void SetCoverCheck(bool on);  // 0.24.13: run the roof check
     int CameraRoofHits();         // how many of 9 rays up from the camera hit something (-1 = no recent answer)
     int  GlassRefractionMode();  // 0.44.2
+    void SetPiloting(bool piloting);    // 0.110.9: glass refraction is left out while piloting a ship
     void SetGlassRefraction(int mode);  // 0.6.137: [RT] iGlassRefraction: 0 off, 1 window pane, 2 thick glass
-    int CycleGiBounces();
     void ClearGiBouncesKey();
     bool SetAirShadows(bool on);  // 0.6.122 (benchmark): returns whether they were on
     bool AirShadowsWanted();
@@ -254,27 +263,31 @@ namespace rt
         UINT64                      countOffset;
     };
     const char* RecordSteamShadow(ID3D12Device* device, ID3D12GraphicsCommandList* list, const SteamInputs& in);
-    int CycleFillLamps();  // 0.6.100: Ctrl+Numpad /: 0 all on, 1 off except spot lamps, 2 all off
-    bool ToggleGiEmission();  // 0.36.0: debug: GI ignores material emission (Ctrl+Alt+Numpad 6); true = emission on
-    bool ToggleGiSky();  // 0.6.1: debug: GI sky light (0.6.3: and light cache) on/off (Ctrl+Alt+Numpad 1)
-    bool ToggleTerminatorFix();  // 0.6.5: debug: lamp shadow terminator fix on/off (Ctrl+Alt+Numpad 3)
-    int CycleScreenLights();    // 0.6.11: debug: screens and signs as lights (Ctrl+Alt+Numpad 7): returns the strength, 0 = off
     void ClearScreenLightsKey();
-    bool ToggleGiRestir();  // 0.6.13: debug: ReSTIR GI on/off (Ctrl+Numpad 1)
-    bool ToggleCacheOffscreen();  // 0.6.8: debug: the light cache learning off screen on/off (Ctrl+Alt+Numpad 5)
-    bool ToggleFullLampRays();  // 0.84.1 (P42): debug: the old exact lamp shadow ray count (Ctrl+Alt+Numpad *)
-    bool ToggleBounceCache();   // 0.83.0 (P76): debug: flips [RT] bBounceCache (Ctrl+Alt+Numpad /)
-    bool ToggleLampSampling();  // 0.5.286: debug: sampled shadow ray for the other lamps on/off (Ctrl+Alt+Numpad 2)
-    int CycleCharCasters();  // 0.62.3: dev test: 0 normal, 1 other parts 4-20 cm only, 2 no character shadows on characters, 3 on anything
     int PlayerReflectTest();  // 0.62.9: dev test in first person: 0 off, 1 the first-person body in reflections, 2 the third-person one
     int PlayerReflectRaw();  // 0.62.10: the mode, in any view (3 = third-person body with its last pose held)
-    int CyclePlayerReflectTest();
     bool ThirdPersonView();  // 0.62.5: for the TLAS build (the hidden first-person rig)
     void SetThirdPersonView(bool third);  // 0.53.8: third person or photo mode (lamp shadow rules on characters)
     int CycleLampTestView();  // 0.29.0: lamp test views 0 normal, 1 no shadows, 2 no light, 3 overloaded tiles red (Ctrl+Numpad 6)
-    bool ToggleAllLampShadows();  // 0.6.74: shadows for every lamp, the game's fill lamps too (Ctrl+Numpad 2)
-    bool ToggleSkipFlashlight();  // 0.5.254: debug: leave the flashlight out of the RT lamps (Alt+Numpad 2)  // 0.5.206: overlay (0 = off)
-    bool ToggleOffscreenProbeFloor();  // 0.5.32: Ctrl+Numpad 5
+    void SetScreenLearning(bool on);  // 0.107.2: video screens teach their glow from the camera view
+    bool CharDarkOn();        // 0.99.3: that key was pressed (Blas.cpp logs who is near and has a copy)
+    void NoteStrandSource(D3D12_GPU_DESCRIPTOR_HANDLE table, std::uint64_t gameFrame);  // the game's lamp shader's table, from its capture
+    bool SkinBlurOn();
+    void NoteSkinDeepen(float k);  // 0.106.2: the game's skin colour setting, from the root constants of its lamp shader
+    // 0.89.0: called at a SeparableSSS draw with its two input textures (both in shader-resource state). Adds the skin light
+    // the last lamp pass set aside. Returns what happened; "applied" = the caller restores pipeline state.
+    const char* MergeSkinLight(ID3D12Device* device, ID3D12GraphicsCommandList* list, ID3D12Resource* lum, ID3D12Resource* chroma);
+    // 0.102.2: developer (probe key): the middle of every picture the game's skin blur reads, on one frame, as raw files in
+    // `folder` (tools/skin_dump.py turns them into PNGs). For the wall sign on people's faces.
+    void RequestSkinPictures(const std::filesystem::path& folder);
+    bool SkinPicturesWanted(int pass);                     // pass 0 = across, 1 = down
+    void NoteSkinPictureTarget(ID3D12Resource* lum);       // 0.110.2: the direct light the blur will write back
+    ID3D12Resource* FinalPictureTarget();                  // that texture, while the draw that reads it next is still wanted
+    void FinalPicturesTaken();
+    void SkinPicture(ID3D12Device* device, ID3D12GraphicsCommandList* list, const char* name, ID3D12Resource* texture);  // in shader-resource state
+    void SkinPicturesPassDone(int pass);
+    void SkinPicturesTick();                               // once a frame: writes the files when the GPU is done
+    bool ToggleOffscreenProbeFloor();  // 0.5.32: a key until 0.107.2
     // 0.2.62: F8: the next thin-glass pass logs what it hits at the screen centre (instance + material record).
     void RequestGlassDump();
     // 0.2.63: drop the remembered reflection inputs and the light copy (call while the scene loads: the buffers they

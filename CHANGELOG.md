@@ -2,6 +2,777 @@
 
 Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other update bumps the last number.
 
+## 0.116.0 (2026-12-30)
+
+- **New menu switch: Start With Ray Tracing Off** (OSF Settings, General; off by default). Ray tracing stays off when
+  the game starts; F8 turns it on. `bStartAllOff=1` in the ini does the same.
+- **Fixed two faults in the start-off setting:** the first F8 press answered "OFF" again and only the second turned ray
+  tracing on; and with the menu's switch On, the plugin set it Off and then switched ray tracing back on itself.
+- F8 turning ray tracing on now also sets the menu's Ray Tracing switch to On.
+
+Checked in game by the owner with the player zip (2026-12-30), with the cockpit windows, sun shafts and skin glow.
+
+## 0.115.5 (2026-12-30)
+
+- **Cockpit windows bend the view again while you pilot** (P95), now by default (`bRTCockpitRefraction=1`). It had been
+  off since 0.110.13 because the canopy could look broken; the owner checked 0.115.4's fix in space and it looks fine.
+
+## 0.115.4 (2026-12-30)
+
+- **Your own helmet is no longer treated as a window** (P95). The glass pass took the helmet around the camera (0.1-0.2 m
+  away) for a pane, and bent and reflected the view through it in patches. Glass nearer than 0.35 m is now left alone.
+  The owner found it with the free camera: from outside the body the canopy looked right. Check: pilot seat in space with
+  `bRTCockpitRefraction=1`; also walk up close to a window.
+
+## 0.115.3 (2026-12-30)
+
+Cockpit glass (P95).
+
+- **A second glass view for finding the patches:** `[Debug] bRTRefractionView=2` colours why the glass pass stops at each
+  pixel. Blue: the game shows no see-through there. Magenta: see-through, but no pane found. Red: something drawn in front.
+  Yellow or white: a pane was found. Orange: only smoke on that object.
+- **No more smeared pixels at the screen's edge:** the bend through glass now fades out there.
+
+## 0.115.2 (2026-12-30)
+
+- **The crash report lists the last eight scene builds, not four.** The GPU can be five frames behind when it stops, so
+  0.115.1's list could miss the build that hung. Nothing to see in game.
+
+## 0.115.1 (2026-12-30)
+
+From an RTX 5090 player's report and logs (0.87.6): a GPU hang 18 s after ray tracing came back after a load.
+
+- **The hang is not fixed; its cause is still unknown.** The GPU stopped in the pass that builds the ray-tracing object
+  list ("SFRT Blas tlas #6"), after several hundred good frames, with video memory 29% used and Frame Generation off.
+  An OptiScaler build was loaded in that session.
+- **The crash report now says what that build was given** (records, limits, the addresses of the game's buffers for
+  the last four builds), so the next one can show whether a buffer moved or grew just before.
+- **`bStartAllOff=1` now works with a settings menu left On.** Ray tracing stays off at the start and the OSF Settings
+  switch is set to Off. Check: set it to 1 with the menu On, start the game; the game's own look, menu Off; switching it
+  On in the menu turns everything on.
+- **The slow-frame guard no longer fires on a dead GPU.** It used to log that RT Lamps had been switched off for being
+  slow, 3 s after a crash.
+- The log no longer says "page fault at GPU VA 0x0" when the driver reported no address.
+
+## 0.115.0 (2026-12-30)
+
+The four top-rated planned features.
+
+- **Sun shafts in fog are on by default** (P7), one ray per fog cell at strength 3, the setting the owner judged. About
+  0.3 ms of GPU time where measured. `iRTSunShafts=1` is cheaper, `0` turns them off. Check: fog near buildings and
+  plants outdoors, flicker or crawling.
+- **Red glow through skin under RT lamps** (P93): ears, noses and shadow edges get the red the game's own lamp shader
+  adds. Lamps behind the head cost no extra ray. `bRTSkinGlow=0` turns it off. The log says "[skinglow]" when it is
+  added. Check: faces lit from the side or behind.
+- **Cockpit glass view** (P95, a test tool): `[Debug] bRTRefractionView=1` colours glass by how refraction bends it and
+  keeps the bend while piloting. Green = bent, yellow to red = bend reduced toward the pane's edge, blue = held still,
+  magenta = no bend worked out.
+- **Streamline install script** (P39): `dist/Install-Streamline.ps1` downloads NVIDIA's 2.14.16 release, checks it, backs
+  up the old files and copies the new ones; `-Restore` undoes it. Tested with NVIDIA's real zip on a
+  throwaway folder (install and restore); its own download step has not run. Not in the player zip yet.
+
+## 0.114.1 (2026-12-30)
+
+- P98 dropped (owner): marking half or all of the picture in Ray Reconstruction's disocclusion mask made no visible
+  difference. The test, its Ctrl+Alt+Numpad 4 key and `iRTRRDisocclusion` are removed. Nothing to check in game.
+
+## 0.114.0 (2026-12-29)
+
+- A test of Ray Reconstruction's disocclusion mask (P98), off by default: the denoiser can be told to forget earlier frames
+  at chosen pixels. This version only marks test patterns, to see whether it is read at all (the P78 masks were not).
+  `iRTRRDisocclusion` = 0 off, 1 left half, 2 everything; Ctrl+Alt+Numpad 4 steps through them in the developer copy.
+- Found by looking at Resident Evil Requiem, which gives its denoiser such a mask. No code of theirs is used.
+- Result (2026-12-30): tagged and accepted, but no visible difference with half or all of the picture marked.
+- To check in game, with Ray Reconstruction on: move the camera in a dim interior and switch to "left half". If the left
+  half turns noisier than the right, the mask works and the next step is marking only what changed. The log says
+  "[RR] viewport N: disocclusion mask tagged".
+
+## 0.113.3 (2026-12-29)
+
+- P85 dropped (owner): in a crowd rays reached about 72% of the people's copies a frame, so skipping the rest would win at most
+  0.2-0.35 ms. The counting code of 0.113.2 and its `-CountRayHits` switch are removed. Nothing changes in play.
+
+## 0.113.2 (2026-12-29)
+
+- Measuring build for P85 (`tools\build_shaders.ps1 -CountRayHits`, developer copy only): counts how many of the people's copies any
+  ray reaches in a frame ("[rayhits]" in the log, every 600 frames). The normal build does nothing new.
+- To check: play where there are crowds for a few minutes. The game heap grows to a million descriptors in this build only.
+
+## 0.113.1 (2026-12-29)
+
+- Neon bloom is on by default at 0.4 (owner: it works). `fRTNeonBloom=0` turns it off. Ctrl+Alt+Numpad 3 in the developer copy now steps
+  through off, 0.4, 1, 2, 4.
+
+## 0.113.0 (2026-12-29)
+
+- Neon bloom (owner), off by default: a glow around bright, strongly coloured points such as neon signs, added to the upscaled picture.
+  Not ray tracing; needs DLSS. `fRTNeonBloom` = strength, `fRTNeonBloomThreshold` = how far above the picture's average a point must be.
+  In the developer copy Ctrl+Alt+Numpad 3 steps through off, 0.5, 1, 2, 4. In the split view only the ray-traced side has it.
+- To check in game: neon at night glows and white lamps and panels mostly don't; no flicker or crawling around signs; daylight sky and
+  menus unchanged; the frame rate.
+
+## 0.112.1 (2026-12-29)
+
+- Split view: a thin white line between the two sides (owner), drawn on the upscaled picture, under the HUD. In the Showcase mod too.
+  It needs DLSS; with another upscaler there is no line.
+
+## 0.112.0 (2026-12-29)
+
+- Split view (owner: completely RT on and RT off): fog, glass and water now split.
+  - Fog: the game's volume lighting runs twice (with and without its sun shadow maps), our fog shadows and sun shafts go on the second,
+    and the "off" side gets the first back.
+  - Glass and water: each draw is made twice, one for each side, the ray-traced one with a copy of its textures where the reflection
+    cubemaps are black (and the sharper see-through picture, and no extra layer on doors). The "off" side gets the game's cubemaps back.
+- Still one picture for both sides: DLSS Ray Reconstruction (Numpad 5 turns it off) and shadows on steam (both off while comparing).
+- To check in game: split and sweep in front of a window, water and fog: no flicker, no missing or wrong textures on glass, and the two
+  sides clearly differ. A crash here would be the glass copy: note where it happened.
+
+## 0.111.1 (2026-12-29)
+
+- Cockpit glass still refracted (owner): the pilot seat's camera is not one of the ship camera modes, so piloting was never noticed. The ship
+  HUD being open now counts as piloting too.
+- To check in game: the canopy in the pilot seat is clean; on foot, glass still refracts. The log says "[camera] ship HUD open".
+
+## 0.111.0 (2026-12-29)
+
+- The developer copy has the Showcase split view (ray tracing off and on in one picture): Ctrl+Alt+Numpad 1 left and right, 2 sweep, 0 end;
+  Ctrl+Alt+Numpad / swaps sides, * holds, + and - change speed. The Showcase mod's plain numpad keys are unchanged.
+- To check in game: both halves differ as in Showcase; 0 returns to normal; the plain numpad keys still work as before.
+
+## 0.110.15 (2026-12-29)
+
+- Removed the developer test keys Ctrl+Alt+Numpad + (cloth and leaves lighting, P86: dropped by the owner) and Ctrl+Alt+Home (sun shafts
+  modes; use `iRTSunShafts` in the ini). Nothing should look different. Code before: `analysis/keys_before_0.110.15`.
+
+## 0.110.14 (2026-12-29)
+
+- Removed three finished developer test keys: Ctrl+Alt+Insert (helmet faces), Ctrl+Alt+End (sun shaft strength, set with
+  `iRTSunShaftsStrength`) and Ctrl+Alt+Numpad - (soft skin light, which did nothing since 0.110.8). Nothing should look different.
+  Copy of the code before: `analysis/keys_before_0.110.14`.
+
+## 0.110.13 (2026-12-29)
+
+- Cockpits: no glass refraction while piloting (owner: remove it for now, plan it for later). The two failed fixes (0.110.11 smooth normals,
+  0.110.12 shift limit) are taken out, so windows elsewhere warp as they did before. Planned as P95.
+- To check in game: the canopy is clean in the pilot seat; other windows look as they used to.
+
+## 0.110.12 (2026-12-29)
+
+- Cockpit glass still looked cracked with 0.110.11 (owner). Cause found in an offline copy of the edge fade: glass near the camera got a very
+  large shift, so the fade toward the pane's edge spread over the whole window and left sharp creases. The shift is now limited (1/80 of the
+  picture height).
+- To check in game: the canopy while piloting; other windows close up warp less than before, distant ones unchanged.
+
+## 0.110.11 (2026-12-29)
+
+- Fix attempt for jagged, cracked-looking glass in ship cockpits (owner: Numpad 7 cleared it): the refraction now follows the glass's smooth
+  curve (the mesh's vertex normals) instead of each flat triangle. Reflections are unchanged.
+- To check in game (your Dev ini keeps cockpit refraction on): the canopy while piloting and in free cam; windows elsewhere still warp as
+  before; no new flicker on glass. Players still have it off while piloting until this is confirmed.
+
+## 0.110.10 (2026-12-29)
+
+- New ini setting `bRTCockpitRefraction` (default 0): 1 keeps glass refraction while piloting, to reproduce the cockpit window distortion.
+- To check in game (with 1): when a window is messed up, take a screenshot and press Numpad . aimed at it.
+
+## 0.110.9 (2026-12-29)
+
+- No glass refraction while piloting a ship: cockpit windows sometimes got badly distorted (owner). Reflections on them stay, and refraction
+  stays everywhere else. The cause of the distortion was not investigated.
+- To check in game: in the pilot seat the windows are clean; after getting up, refraction is back on glass. The log says "[camera] piloting".
+
+## 0.110.8 (2026-12-29)
+
+- Faces in helmets are lit again (owner picked test A): lamp light on people goes the pre-0.53.10 way. This turns off soft lamp light on skin.
+- Helmet lights 30% -> 50% (owner: a little brighter).
+- To check in game: the face in the helmet; faces and especially eyes without a helmet (that route once left eyes dark); skin looking redder or
+  harder; suit accent lights glowing. Ctrl+Alt+Insert shows the previous route for comparison.
+
+## 0.110.7 (2026-12-29)
+
+- 0.110.6 did not light the face (owner). Found: step 3 of the test key also sent lamp light down the old route while the skin blur added it
+  again, so faces got it twice; it was not proof that shadows were the cause. Fixed, and Ctrl+Alt+Insert now has two tests: A (lamp light on
+  people the old way) and B (lamp shadows on people off).
+- To check in game: at the helmet, which of A or B looks like RT off.
+
+## 0.110.6 (2026-12-29)
+
+- Helmet shadows are off faces (owner: step 3 of the test key lit the face; keep them on clothes and suits). On skin and hair, lamp shadows
+  from helmets, collars and other worn parts within 20 cm are gone, including the short "clothing shadows". Hair still shades skin.
+- To check in game: faces in helmets against RT off, no glowing (helmet lights went up in 0.110.2); the suit and collar still shadowed;
+  hair shadows on foreheads still there.
+
+## 0.110.5 (2026-12-29)
+
+- Faces in helmets are still dark with 0.110.4 (owner), so the visor was not the whole cause. Developer key Ctrl+Alt+Insert now steps through
+  the work on people since 0.53.4, one part off per press (banner names it), then all off, then normal. Diagnostic only.
+- To check in game: at the helmet, press until the face lights up and note the number.
+
+## 0.110.4 (2026-12-29)
+
+- Faces in helmets were much darker with ray tracing on (owner's shots; the old look, Ctrl+Alt+Insert, was fine). The visor's glass was solid
+  to our rays and, since 0.62.2, close enough parts shadow a face. The visor mesh is now left out of the ray tracing scene. Cause inferred from
+  the shots and the 0.41 visor notes, not probed. Only the visor shape seen then (252 indices, 70 vertices) is covered.
+- To check in game: the game launches (a change to this shader once crashed at launch, 0.41.2); faces in helmets against RT off, first and
+  third person and NPCs; the helmet frame still shadows the face; no glowing faces.
+
+## 0.110.3 (2026-12-29)
+
+- Developer copy, probe key: saves more pictures for the bug where another person shows on someone's skin. Added: the skin blur's
+  albedo and ambient shading inputs, and everything the next step (the final assembly) reads, which includes the blur's output.
+  `tools/skin_dump.py` turns them into PNGs. Nothing changes in what you see.
+- Also carries 0.110.2's brighter helmet lights.
+
+## 0.110.2 (2026-12-29)
+
+- The small lights inside helmets are three times brighter under RT lamps (30% of their listed strength, was 10%). Owner: visors and helmets
+  need brighter lights. They were cut in 0.40.x because faces glowed.
+- To check in game: faces in helmets, first and third person and on NPCs, against RT off; no glowing faces.
+
+## 0.110.1 (2026-12-29)
+
+- Sun shafts can now be made strong: the sunlight in the haze the sun reaches is multiplied, 8x to start (owner: start strong, work back).
+  `[RT] iRTSunShaftsStrength` (1 to 16), developer key **Ctrl+Alt+End**: 8x, 4x, 2x, 1x, 16x. 1x is 0.110.0's look. Shafts stay off by default.
+- The banner and the log now say when shafts wait because RT sun shadows are off (Numpad 3). In the first game run they had been switched
+  off, and every later key press did nothing while the banner said "on".
+- The "deg from the RT sun shadows'" check read 90.0 because its value was only filled in with verbose logging; fixed.
+- 0.110.0 in game (RTX 5080): the pass ran, 4-7% of the haze blocked, 0.08-0.09 ms. The look was not judged.
+- Checked outside the game: 4x with nothing blocked gives the game's fog plus three more of its sunlight. To check in game: the strengths
+  (too bright? flicker?), and in the log "[shafts] one frame" (degrees near 0).
+
+## 0.110.0 (2026-12-29)
+
+- New test feature, **off by default**: sun shafts in fog. While RT sun shadows are on, the game's sun shadow maps are left empty, so its fog
+  gets sunlight everywhere, also behind buildings and under roofs. Now a ray per fog cell (or per 4 cells) looks toward the sun, and the
+  game's own sunlight is taken out of the cells that can't see it. Lamps and ambient light in the fog are not touched.
+- Switch: `[RT] iRTSunShafts` in the ini (0 off, 1 one ray per 4 cells, 2 one per cell). Developer key **Ctrl+Alt+Home**: off, per 4 cells,
+  per cell, blocked sunlight shown red.
+- Checked outside the game on the owner's card, against the game's own fog shader with a capture's real camera: with every cell blocked, the
+  sunlight is removed to within 1% (cloud and terrain shadows included; a few cells in millions differ by rounding); with nothing blocked,
+  nothing changes. NOT run in the game, and the cost is not measured.
+- Limits: reaches 200 m, as the game's detailed fog; the far haze beyond keeps the game's sunlight. Leaves and grates let through about
+  half, picked at random, not by their real shape. People block fully.
+- To check in game (outdoors in fog or dust, sun behind buildings or trees): Ctrl+Alt+Home through the four steps. Beams should stand
+  between the shadows and not flicker or crawl; the red step should show red only where the sun is blocked. In the log: "[shafts]" (how many
+  cells were blocked, and how far its sun direction is from the sun shadows': should be near 0 degrees) and "PERF sun shafts".
+
+## 0.109.2 (2026-12-29)
+
+- Showcase: only two comparisons left (owner): Numpad 1 left / right, Numpad 2 sweep across. Numpad 0 ends it; / swaps the sides, * holds the sweep still,
+  + / - faster / slower. Up and down, circle, diagonal, lens, doors, whole picture and clock hand are gone; Numpad 3-9 and . do nothing there.
+- 0.109.1 ran in Neon for two minutes: the keys work, no errors, 51 fps before and 48-51 with a comparison on.
+- To check in game: both comparisons, also in sunlight, and that lamp light on skin still stops at the line (its shader changed).
+
+## 0.109.1 (2026-12-29)
+
+- Showcase: the comparison keys work and are on the plain numpad: 1-9 and . pick a comparison, 0 = back to normal, / swaps the sides, * holds still,
+  + / - faster / slower. F8 is the only other key (owner); the numpad's effect switches, the benchmark and the probe key are off there, also when
+  set in the OSF menu. Dev, Tester and the public version keep their keys.
+- What was wrong in 0.109.0: Ctrl and Alt were only read in the Dev copy, so Ctrl+Alt+Numpad worked as the plain numpad and switched effects off.
+- To check in game: every numpad key; the off side against F8. In the log: "[compare] key".
+
+## 0.109.0 (2026-12-29)
+
+- New mod: **Starlight Showcase**, for recording videos. It is the same plugin with the live comparison keys (ray tracing off and on in one picture,
+  ten ways, see 0.108.0). They are gone from the Dev copy. Enable only one Starlight mod at a time. Build: `py -3 tools/make_dev.py showcase`.
+- No line and no labels any more (owner: they go on in the video). With them went the two hooks at game start that looked for the game's window,
+  and the settings `sCompareLabelOff` / `sCompareLabelOn` and the End key.
+- 0.108.0's first run gave an all-brown picture and a graphics card stop 5 s after ray tracing started. The log shows Streamline had dropped DLSS
+  after the start, so the game's upscaler never ran: a likely reason for the brown. Why it was dropped is NOT known: it is in none of the 13
+  other logs, and 0.108.0's hooks were new, but a test outside the game with the same kind of hook kept DLSS. The Dev copy now starts as 0.107.4 did.
+- If DLSS is dropped again, a warning on screen says to start the game again, and the log says so once instead of 5,500 times.
+- To check in game: Dev loads with a normal picture. Then Showcase: every comparison, the off side against F8. In the log: "[compare]".
+
+## 0.108.0 (2026-12-29)
+
+- New for recording videos (developer copy, off by default): ray tracing off and on side by side in one live picture while playing. Ctrl+Alt+Numpad
+  1 left / right, 2 sweep across, 3 up / down, 4 sweep up and down, 5 circle, 6 diagonal sweep, 7 round lens in the middle, 8 doors opening from the
+  middle, 9 whole picture off and on in turn, Home a turning clock hand, 0 back to normal. Numpad / swaps the sides, * holds the movement still,
+  End hides the labels, Page Up / Page Down makes the movement faster / slower (all with Ctrl+Alt).
+- A thin line and the labels "RAY TRACING OFF" / "RAY TRACING ON" are drawn into the picture itself, so recorders catch them. Own words:
+  `sCompareLabelOff` and `sCompareLabelOn`.
+- The off side is the game's own sun shadows, lamps, bounce light and reflections. On both sides alike: Ray Reconstruction, fog and steam (the
+  game's), glass and water as the game draws them (ray tracing adds its reflection on its side, so glass and water are a little brighter there
+  than in normal play).
+- It costs more than normal play: the game's lamps and sun shadow maps run too.
+- To check in game: every mode; the off side against F8; no flicker at the line; F8, menus and loads end or pause it cleanly. In the log:
+  "[compare]".
+
+## 0.107.4 (2026-12-29)
+
+- One cause of the sudden slowdowns fixed. In the starting mine, right after the character creator, ray tracing went from 19 to 286 ms a frame for
+  3 seconds. The trap from 0.85.0 named the object: a ~32 m, 12,952-triangle stand-in the game never draws (family 0, built-in material 7), 391
+  triangles crossed per camera ray against about 9 there normally. We already leave these out, but an object's kind had to hold for 30 frames
+  before it counted, and at 3 fps that is seconds. Big ones (over 8 m half-size) now go out at once.
+- The log counts them: "[standin] ... left out at once". Other slowdowns had other objects, so this may not be all of them.
+- To check in game: nothing big missing from shadows or reflections; the same spot after the creator stays smooth.
+
+## 0.107.3 (2026-12-29)
+
+- Ray tracing now pauses in the character creator, as it already does in the pause menu, star map, inventory and the like. While it is open the
+  game's own lamps, sun shadows and reflections are used. A Nexus collection dropped the mod because the game crashed on a new game before the
+  creator; there is no log, so this may not be the (only) cause.
+- The log line "full-screen menu opened" now names the menu.
+- To check in game: start a new game and play until the creator opens. No crash, a normal picture in it, and ray tracing back after it.
+
+## 0.107.2 (2026-12-29)
+
+- Skin colour stays at 30% (owner), so its key is gone.
+- Key clean-up (owner: "remove all unnecessary keybinds, we are running out"). About 40 developer keys whose question is settled are gone.
+  Nothing in the picture changes: every feature stays at its default and nearly all have a setting in Starlight.ini. The keys of players
+  (F8, Alt+F11, Numpad 0-9 and /) are as before. A removed combination does nothing.
+- Still there (developer copy): Ctrl+Alt+Insert (people, old / new look), Ctrl+Alt+Numpad - (skin light, for the sign on faces), Ctrl+Alt+Numpad +
+  (cloth and leaves test), the views Ctrl+Numpad 5, Ctrl+Numpad 6 and Alt+Numpad 0, Alt+Numpad 6 (people left out), Numpad . and Alt+Numpad .
+  (probe, mark), Ctrl+F8, F6, F7 / Ctrl+F7, Alt+Page Up / Down.
+- Removed: Numpad *, +, - and their Ctrl and Alt versions, Ctrl+Numpad /, Alt+Numpad /; Ctrl+Alt+Numpad / and *; Ctrl+Alt+Home, End and Page Up;
+  Ctrl+Numpad 0, 1, 2, 3, 4, 8, 9 and .; Alt+Numpad 1, 2, 3, 4, 5, 8 and 9; Ctrl+Alt+Numpad 0 to 9 (all of them).
+- The old slow-frame test (Alt+Numpad 8) is gone; F6 does the same job better.
+- New setting `bScreenLearning` (default 1): video screen learning only had a key. To switch off if load hangs point at it.
+- The key page of the info window (Ctrl+F7) lists exactly the keys that exist.
+- To check in game: F8, Numpad 0-9 and /, Ctrl+Alt+Insert.
+
+## 0.107.1 (2026-12-29)
+
+- Skin colour (`fRTSkinColor`) is 0.3 by default, was 0.2: the owner's pick, between 20 and 40%.
+- The developer key Ctrl+Alt+Page Up now steps 30% (default), 40%, off, 20%.
+- To check in game: faces at 30%, a pale and a dark one; lips and ears should not look orange.
+
+## 0.107.0 (2026-12-29)
+
+- Richer skin colour (owner: "amp up the color a little"). New `fRTSkinColor`, on by default at 0.2: skin's own colour is stronger in lamp
+  light and bounce light, at the same brightness. 0 = the game's own colour. Direct sunlight on skin is the game's and does not change.
+- New key (developer copy only): **Ctrl+Alt+Page Up** steps it: 20% (default), 40%, 60%, off. The camera track keys (Alt+Page Up / Down) now
+  need Ctrl up.
+- 0.106.2 in game (owner): faces have their colour back. The game's skin colour setting was read (0.8). One start, no hang, no errors.
+- To check in game: faces under lamps at each step; lips and ears should not look sunburnt or orange.
+
+## 0.106.2 (2026-12-29)
+
+- Faces keep their colour (owner: "people have lost color in their faces"). Measured on the owner's six pictures: the lit parts of a face
+  were as warm as before, but the shadowed parts had lost their red (red / green 9.0 -> 5.2 in the red Ryujin lobby, 2.5 -> 1.6 at the
+  other spot; with RT off 10.3 and 2.0). The darker shadow side (0.100.0) and clothing shadows took red, green and blue away equally,
+  and in those rooms the light they took was nearly all red.
+- Shaded skin now keeps more of its red, by the rule the game's own skin blur uses. The colourless shine on it goes down with the light.
+  The shadowed side of a face gets about 20-40% lighter by estimate; clothes, hair and eyes are as before.
+- The shine of lamps on skin is now scaled by the same share as their light (50%, fRTSkinSoftness). It stayed at 100% until now, which
+  also made skin look greyer.
+- Skin's colour gets deeper in creases, as in the game's lamp shader. How much is read from the game while it runs; the log says
+  "the game's skin colour setting is ...". Without that line this part does nothing.
+- To check in game: the same two spots, old and new look (Ctrl+Alt+Insert). Faces should be warmer but not brighter where a lamp hits them.
+
+## 0.106.1 (2026-12-28)
+
+- Diagnostics for the graphics card hang right after a load. 0.106.0 hung on its first start (23:48), 5 s after the effects came back by
+  the log, but the driver reported its first error 0.07 s after. RT lamps and bounce light had not run yet and the new key had not been
+  pressed, so the size of the hair lamp shader (0.104.2) is not the cause of this one. The cause is not known.
+- After a hang the log now names the game passes recorded on each unfinished command list and shows more of the steps around the stop.
+- New `bCharacterMemoryBlocks` (default 1, as before): 0 gives people's ray tracing copies one piece of memory each, as before 0.101.3.
+  For a test only: 4 of about 20 starts hung since 0.101.3, against 2 in about 43 benchmark runs before it. It could be chance.
+- Nothing changes in the picture. The compare key of 0.106.0 worked in game, both ways, on the second start.
+
+## 0.106.0 (2026-12-28)
+
+- New comparison key (developer copy only, owner's request): **Ctrl+Alt+Insert** turns all the work on how people look since 0.53.4 off
+  and on. Off by default: the game always starts with the new look.
+- What it switches: skin shading (0.54.0), lamp light on skin and eyes (0.53.10), bounce light on people (0.55.0), ambient occlusion on
+  clothes and hair (0.57.2), helmet and collar shadows (0.62.2), close lamps shadowing people in third person (0.53.8), soft skin light
+  and soft shadows (0.91.0), hair lighting (0.96.0), darker and close shadows (0.100.0), hair and clothing shadows (0.103.0, 0.105.0).
+- What stays on: fixes, such as black eyes, people missing from shadows, exploded shadow copies, ghosting in reflections and the hair
+  flash. So the old look is a little better than 0.53.4 really was.
+- The single character keys (Ctrl+Alt+Home, End, Numpad -) and a benchmark start go back to the new look first.
+- 0.105.1 in game: the hair flash is gone (owner). One start, no hang, no errors, and no frame without hair data in the log, so what
+  set it off is still not known.
+- To check in game: a face under lamps with the key off and on; no flicker or leftover light at the switch.
+
+## 0.105.1 (2026-12-28)
+
+- Fixed: hair flashed bright for a single frame now and then (owner's video, 20 s). The game's hair data was missing for that frame and
+  the hair was lit like a plain shiny surface. The last good data is now kept, up to three frames, as long as the game has not replaced
+  it; and if there is none, hair loses its highlights for that frame instead of flashing.
+- Each time the hair data is late or missing the log says so and why ("[hair] frame ..."); 0.105.0 did not log it, so the trigger is not
+  known yet.
+- Same video at 35 s: no such flash found; the hair smears while the head turns fast. Not changed.
+- 0.105.0: one start, no hang; the owner likes the necks.
+
+## 0.105.0 (2026-12-28)
+
+- Close clothing shadows are on by default (P91, tested in 0.104.x): collars and other clothing next to the skin cast soft shadows on it
+  under RT lamps. `bRTClothingShadows=0` turns them off; they need `bRTHairShadows=1`.
+- They are darker than in the test (owner): the lamp shadow has a deeper edge, and up to 70% of the bounce light in it is taken away.
+  Only light that clothing stops gets darker, not the rest of the skin, and hair shadows are as before.
+- Ctrl+Alt+End: clothing lighter (as in the test), hair only, show what shades skin, off, back to the default.
+- People who bump into the player keep their shadows. In 0.104.3 someone within 0.5 m still counted as the player for a moment (soak
+  log: 0.4 m). In first person the game draws other people but never the player's own body, so a drawn part is somebody else.
+- To check in game: necks in collars, and dark edges at eyelids, lips, wrists and where head and neck meet.
+
+## 0.104.3 (2026-12-28)
+
+- Fixed: a person's shadows went out while the player walked up to them and came back on stopping (owner's video). Upright bodies near
+  the camera count as the player's own body, which casts no shadow, and since 0.99.4 that distance grew with the walking speed (0.6 m to
+  1.2 m), so the person being approached counted as the player. The player's own parts are now recognised once, right at the camera
+  (0.35 m), and remembered while they trail behind at a run; anyone else only counts within 0.5 m, at any speed.
+- To check in game: walk and run up to people; your own head or body must not show up in shadows or reflections while running, sitting
+  or crouching.
+- 0.104.2's start test: 3 starts in the logs, no hang.
+
+## 0.104.2 (2026-12-28)
+
+- Hair shadows start together with the other effects again (owner: 20 seconds is too long).
+- The lamp shader with hair shadows was the largest of all our shaders, because it held a second copy of the shadow ray code. The same
+  rays now go through one copy: 28 ray queries instead of 32, as many as the normal lamp shader. Its size is the suspect for the
+  hangs after a first load; this version tests that.
+- New `iRTHairShadowDelay` (default 0): seconds before hair shadows start after a launch. 20 = as in 0.104.1, which did not hang.
+- The sharp hair shadow step is gone (it was only on the developer key).
+- To check in game: several full restarts, each with one load. Hair shadows on faces should look as before.
+
+## 0.104.1 (2026-12-28)
+
+- For the graphics card hang right after the first load (0.103.0, 22:56, 3 s after the effects started). All three starts that had the hair
+  shadow shader ready before the first load hung (0.102.0 twice, 0.103.0); the four that made it later, on the key, did not. Why is not
+  known: one of the three hung before that shader had run at all. It is now made 20 seconds after RT lamps first come on, so hair
+  shadows appear a little after the first load of each start. Later loads have them from the beginning.
+- After a hang the log now also shows whether the GPU stopped before, in or after DLSS Ray Reconstruction. In 0.103.0's hang all our
+  effects had finished for that frame, and the next frame's first pass had not been reached.
+- Not proven fixed: start the game and load a save several times before sharing this version.
+
+## 0.104.0 (2026-12-28, not installed)
+
+- Developer test, off by default (P91): clothing, collars and gear close to the skin cast soft lamp shadows on it, as hair does since
+  0.103.0. For a neck in a high collar that stayed lit (owner's screenshot). Such parts only counted from about 7 cm away.
+- Ctrl+Alt+End is shorter now: clothing too, show what shades skin, off, back to the default (hair only, soft).
+- Players see no change, and the lamp shaders without hair shadows are unchanged.
+- In game: compare a neck in a collar with the test on and off. Check eyelids, lips, the line between head and neck, and wrists for dark
+  edges.
+
+## 0.103.0 (2026-12-28)
+
+- New, on by default: hair casts soft shadows on the face, head and neck under RT lamps (owner's pick: "soft"). `bRTHairShadows=0`
+  turns it off. Lamps only, not the sun.
+- It works at every quality level: the lamp shader with hair shadows also comes in the 8-shadow form now. Both are made in the background
+  at the start; until they are ready, and with the setting off, the lamp shaders without hair shadows are used (unchanged from 0.101.5).
+- Developer copy: Ctrl+Alt+End now starts from soft. Alt+F11 runs a short benchmark: hair shadows off and on, twice.
+- The log counts hair shadows every 30 seconds ("[hairshadow]"), every 3 while the key is in use.
+- In game: watch for a graphics card hang on the first load after a start. If one comes, try again with bRTHairShadows=0.
+
+## 0.102.4 (2026-12-28)
+
+- Fixed: the soft hair shadow steps of 0.102.3 removed the shadow completely (owner). The short hair rays were not given the lamp's
+  distance, so in first person the rule that people right at a lamp don't block it let all hair through (log: 0% of skin shaded by hair,
+  20% in the colour view). In game: pick a strength, as in 0.102.3.
+
+## 0.102.3 (2026-12-28)
+
+- Softer hair shadows on skin (developer test, off by default; owner: "looks good. Can we blur the hair shadows?"). Hair is only a few
+  cm off the skin, where the 25 cm lamp softness blurs a shadow by 2-3 mm. Hair within 20 cm now gets four short rays per lamp, spread
+  over a cone, so its shadow is crisp at the roots and softer the further the hair is from the skin.
+- Ctrl+Alt+End steps: sharp (as before), a little soft, soft, very soft, show what shades skin, off. "Every body part" is gone: hair
+  was found without it.
+- The 41 normal shaders are still byte for byte those of 0.101.5.
+- In game: pick a strength. Look for grain or crawling in the shadow, and for a step in long hair about 20 cm from the skin.
+
+## 0.102.2 (2026-12-28)
+
+- Diagnostics only, developer copy: the probe key (Numpad .) now also saves the middle of every picture the game's skin blur reads,
+  before and after our lamp light is added, and a screenshot, into "Starlight Logs\Skin <time>". For the wall sign seen on
+  people's faces. `py -3 tools/skin_dump.py` turns them into pictures.
+- Shaders are the same as in 0.102.1, and nothing new runs until the key is pressed.
+
+## 0.102.1 (2026-12-28)
+
+- 0.102.0 hung the graphics card twice in two starts, right after loading the save (Neon Core); 0.101.5 had loaded the same save
+  in the same spot. The hair test had not been switched on, but its code sat inside the normal lamp shader. It is now a shader of
+  its own, made on the first press of Ctrl+Alt+End. The 41 normal shaders are byte for byte those of 0.101.5 again.
+  Whether 0.102.0 caused the hangs is not proven: the first one came before RT lamps had started, and similar hangs came on
+  2026-12-26 (0.83.2, 0.85.0).
+- After a graphics card hang the log now also names the passes recorded after the last one reached, and for each effect the last
+  frame recorded and finished.
+- In game: load the same save a few times first, without the hair key. Then try the hair test.
+
+## 0.102.0 (2026-12-28)
+
+- Developer test (P90), off by default: hair close to the skin casts lamp shadows on the head and face. Until now another part of
+  a person only shaded skin from about 4 cm away, so a fringe or hair by the cheek did nothing. Ctrl+Alt+End steps: on, on with
+  every body part, show what shades skin (green = see-through part such as hair, yellow = another kind of material, red = a solid
+  part up close that is left out, blue = no copy in the ray tracing scene, grey = nothing), off. Lamps only, not the sun.
+- The log counts it every 3 seconds while on ("[hairshadow]") and names the material kind of what blocked, which tells whether
+  eyebrows, eyelashes and beards can be told from hair.
+- Players and testers see no change. The lamp shader is new, so the first start compiles it again.
+- In game, check a person with a fringe under a lamp: shadow under the hair, no dark blotches on brows, eyelids or the neck seam,
+  nothing crawling when they talk or turn.
+
+## 0.101.5 (2026-12-28)
+
+- Every Starlight message now shows in a banner at the top middle of the screen instead of the game's top-left corner, where they
+  left too fast and overlapped the game's own tips (owner's request). Short ones stay about 6 seconds, long ones up to 15,
+  warnings 15 and the DLAA tip 20.
+- Up to five messages stack, one line each. Pressing the same key again changes its line instead of adding one.
+- The time stands still while another window is in front, so a message is not missed.
+- In exclusive full screen or under Linux, where the banner may not be visible, the game's corner message is used as before.
+- `bOnScreenMessages=0` still turns everything but warnings and test messages off. Screenshots and recordings leave the banner out.
+- In game, check: Numpad keys show the banner and changing the same setting updates its line; the game keeps its focus and the
+  picture stays smooth while a banner comes and goes.
+
+## 0.101.4 (2026-12-28, built, not released on its own)
+
+- The DLAA tip stays up for 20 seconds. It was one of the game's own corner messages, which leave after a few seconds; it now
+  uses the same banner at the top of the screen as the benchmark. Still once per game start. The banner takes no mouse or
+  keyboard input, and like the benchmark's it is left out of screenshots and recordings.
+- In game, check: on DLAA, under 30 fps before Frame Generation, the banner comes after about 10 seconds and leaves by itself.
+
+## 0.101.3 (2026-12-28)
+
+- Fixed (confirmed in game: 99.7 -> 7.4 ms at the switch to Ultra): the stutter when many people come into the ray tracing scene at once, such as after a load or
+  at a switch to Ultra. The 0.101.2 timers showed why: the plugin asked the graphics card for three new pieces of memory per
+  person, one call each, 96 ms in one frame for 192 people. They are now cut from 64 MB blocks. In a test outside the game on an
+  RTX 5080, 576 pieces took 80-149 ms the old way and about 5 ms in blocks (19 ms the very first time).
+- The picture should not change. Video memory: up to one part-used 64 MB block more than before.
+- In game, check: the "[skincpu]" line at a first switch to Ultra, and that people's shadows and reflections look as before.
+
+## 0.101.2 (2026-12-28)
+
+- Diagnostics only: when the character step takes 10 ms or more of processor time in a frame, a "[skincpu]" line in the log (and
+  SKINCPU in the soak log) says which part took it: reading back, choosing people, making new buffers (vertex, index, ray
+  tracing structure), or recording the work. For the 60-80 ms stutter when many people enter the scene at once. Nothing about
+  how people are added has changed.
+- To test: start the game fresh, load a crowded place on Medium, wait 10 seconds, then press Numpad 9 until Ultra.
+
+## 0.101.1 (2026-12-28)
+
+- The developer copy's benchmark is the full one again (menu settings and quality levels). Nothing else changed.
+- Measured: darker shadows on people cost 0.18 ms a frame (lamp pass 4.37 ms on, 4.19 off; frame 22.7 against 22.5 ms, under
+  1%). RTX 5080, Ultra, 3440x1440 DLSS Balanced, Neon, people on about a tenth of the screen; a closer crowd costs more.
+
+## 0.101.0 (2026-12-28)
+
+- New: a tip for players on DLAA at high resolutions (P89). DLAA renders every pixel of the screen and the rays are traced for
+  all of them; an RTX 5070 Ti at 4K got 9 fps that way (0.64.2 benchmark). With DLAA at 2560x1440 or more and under 30
+  rendered fps for 10 seconds in play, a top-left message says DLSS Quality or Performance is much faster. Once per game
+  start; not while loading, in a menu, in the benchmark or with ray tracing off. `bOnScreenMessages=0` hides it.
+- The benchmark leaves Insane out when its first row (Ultra) runs under 15 fps: that player's graphics driver was reset about
+  14 seconds into the Insane step. The results panel, the log and info.txt say so, and the run still counts as finished.
+- In game, check: the tip on DLAA. The skip needs a run where Ultra is under 15 fps.
+
+## 0.100.0 (2026-12-28)
+
+- New, on by default: darker shadows on people under ray traced lamps (P87; owner: about right). The side of a person that
+  nearby lamps don't reach loses up to 80% of its bounce light, the lit side none (`bRTCharacterShadowSide`), and chins,
+  collars and arms shade the body from about 5 cm instead of 20 (`bRTCharacterCloseShadows`). 0 in Starlight.ini = off.
+- The lamp pass now asks once per pixel, not twice, whether it is on a person.
+- The developer copy's benchmark is short for now: ray tracing on, then darker shadows off / on / off / on, then on again.
+  Run it with a person filling much of the view, or there is nothing to measure.
+- Ctrl+Alt+Home (developer copy) steps: both (default), off, shadow side alone, close shadows alone, show where.
+- In game, check faces that move for speckles or dark patches (close shadows).
+
+## 0.99.4 (2026-12-28)
+
+- Fixed: a person standing right in front of you could have no ray traced shadow, reflection or lamp shadow on themselves in
+  a crowded place (P88). Anyone within 1.2 m of the camera was taken for the player's own body, and people near you could
+  not take a place in the ray tracing scene from people farther off. Confirmed by the owner's 0.99.3 run, where the fix was
+  part of a test; now on for everyone.
+- Your own body now counts only within 0.6 m while you stand or stroll, growing to the old 1.2 m at a run, where the body
+  trails the camera. The same goes for things people carry. It no longer depends on the soak monitor.
+- Darker shadows on characters (P87, still a developer test, off by default): the owner finds 80% about right; unchanged.
+- In game, check: close to people, and running, turning or sitting in first person, that your own head or body does not
+  show up in reflections or as a shadow.
+
+## 0.99.3 (2026-12-28)
+
+- Darker shadows on characters (P87, developer test, off by default): 0.99.2 still did nothing in the first place tried
+  (owner). The log shows a person filling about 40,000 pixels and not one of them with a copy in the ray tracing scene, which the
+  test needs. Likely why: anyone standing within 1.2 m of the camera is taken for the player's own body and sorted behind
+  everyone else, and on Medium all 48 copies were taken (155 parts near, 58 waiting).
+- Only while Ctrl+Alt+Home is on: standing still, only parts within 0.5 m count as the player's own body (1.2 m when
+  moving, as before); the nearest people take copies from ones 1.25 x + 1 m away (was 1.5 x + 5 m); skin, eyes and hair are
+  darkened by the way they face even without a copy.
+- Show where: blue = a face or hair without a copy. The log lists the parts within 2.5 m and which have a copy ([chardark]).
+- If this holds up, the first two belong on for everyone: such people also have no ray traced shadow or reflection.
+
+## 0.99.2 (2026-12-27)
+
+- Darker shadows on characters (P87, developer test, off by default): 0.99.1 could not be seen (owner; the log shows every
+  key press arrived). Likely cause: the shaded share was taken of every lamp in range, also those behind walls, so in a room
+  full of lamps little was left. Now only lamps that reach the person count, the four strongest, and up to 80% goes.
+- Ctrl+Alt+Home has a fifth step, show where: red = darkened, grey = left alone. The log says every 3 s how much was
+  darkened and how often close shadows blocked a lamp ([chardark]).
+
+## 0.99.1 (2026-12-27)
+
+- Darker shadows on characters (P87, developer test, off by default), second try. 0.99.0 took bounce light away everywhere
+  on a person, so skin went evenly dark (owner). Now only the side in shadow loses it: where a strong lamp reaches the
+  person, but the spot faces away from it or their own body blocks it. The lit side is unchanged.
+- Ctrl+Alt+Home steps: close shadows alone (a body shadows itself from about 5 cm instead of 20), darker shadow side, both,
+  off. In game, check that the lit side looks the same on and off, and look for speckles on faces with close shadows.
+- Seen in the 0.98.0 type view: spacesuits have none of the special surface types, so the game lights them with the plain
+  formula, as Starlight does.
+
+## 0.99.0 (2026-12-27)
+
+- Developer test (P87, owner: darker shadows on clothes, suits and faces). Two things keep them light: bounce light fills
+  the shadows, and a character's own body casts no lamp shadow on itself within 20 cm. Ctrl+Alt+Home steps: 60% of the
+  bounce light on characters, 30%, 30% plus their own shadows from about 5 cm, off. Off by default; players and
+  testers see no change. In game, check faces and suits half in shadow; on the third step also look for speckles or
+  dark patches on faces that move.
+- The shader build runs several compiles at once.
+
+## 0.98.0 (2026-12-27)
+
+- Fixed: hair lighting (0.95.0 on) passed its data in a value the character shadow test mode also reads. No effect in
+  play (that code only reacts to 1, 2 and 3; the hair value was always larger), but the developer key
+  Ctrl+Alt+Numpad 8 did nothing. It has its own slot now.
+- Developer test (P86): the game's lamp lighting for two more surface types: type 5 (likely cloth: light that wraps
+  round the surface) and type 2 (leaves: light from behind shines through). Ctrl+Alt+Numpad + steps: off, on, surface
+  types marked. Off by default; players and testers see no change. In game, check clothes and backlit plants under
+  lamps, and that hair looks as before.
+
+## 0.97.1 (2026-12-27)
+
+- Removed the eye lighting test: it ran (the marker view painted eyes green) but the owner saw no difference. Clothes
+  were not marked, so they never used that model. Hair lighting is unchanged. Players and testers see no change.
+
+## 0.97.0 (2026-12-27)
+
+- Developer test (P84): the game's lighting for eyes under RT lamps. Its shader uses one model for G-buffer type 4,
+  which is both eyes and clothes: a wrapped soft light, a surface highlight, a second inner highlight and a dark ring
+  round the iris. Ctrl+Alt+Numpad + steps: off, eyes, eyes and clothes, marker view (eyes green, clothes blue). Off by
+  default; players and testers see no change. The hair test steps are gone (hair stays on by default).
+
+## 0.96.1 (2026-12-27)
+
+- Measured hair lighting (RTX 5080, Ultra, 3440x1440 DLSS Balanced, Neon Core, hair close up): lamp step 3.20 / 3.24 ms
+  on, 3.27 / 3.17 ms off, so no measurable cost. The developer copy's full benchmark is back. Players and testers see
+  no change.
+
+## 0.96.0 (2026-12-27)
+
+- **Hair under ray traced lamps now looks as the game intends** (P83): highlights follow the strands, using the game's
+  own per-hair settings. On by default; `bRTHairLighting=0` turns it off. Owner, comparing the 0.95.0 test: "looks
+  much better". The developer benchmark measures its cost. In game, check hair of different styles and colours, and
+  that no "[W]" lines appear.
+
+## 0.95.0 (2026-12-27)
+
+- Developer test (P83): hair under RT lamps can be lit the way the game lights it, by strand direction with the game's
+  per-hair settings (the strand view confirmed the direction picture in game). Ctrl+Alt+Numpad + steps: off, hair
+  lighting, strand view. Off by default; players and testers see no change. Not copied: the faint tint of shadowed
+  hair and the light through hair that survives a shadow. In game, compare highlights and backlit hair, on and off.
+
+## 0.94.0 (2026-12-27)
+
+- Developer view (P83, first step of hair lighting): Ctrl+Alt+Numpad + shows which way each hair strand runs, read
+  from the game's own picture of it, and dims everything else. The log says where it was found, and the hair settings
+  table. Players and testers see no change. In game, stand by a character under a lamp: hair should show smooth
+  colours that follow the strands.
+
+## 0.93.3 (2026-12-27)
+
+- Removed the grate and character ray cut-off test. In the Astral Lounge (RTX 5080, Ultra, lamp step 6.33 ms) it
+  saved about 0.1 ms at 10% and 0.2 ms at 20%, under the 0.5 ms mark. The developer copy's full benchmark is back.
+  Players and testers see no change.
+
+## 0.93.2 (2026-12-27)
+
+- The grate and character ray cut-off test is back (owner: it may have been the wrong place). Still off unless chosen
+  with Ctrl+Alt+Numpad +. The developer benchmark runs only its steps, to be run in the Trade Tower's Astral Lounge.
+
+## 0.93.1 (2026-12-27)
+
+- Removed the 0.93.0 test. Limiting the grate and character ray to lamps over 10% / 20% of a pixel's lamp light saved
+  about 0 / 0.1 ms of the lamp step (RTX 5080, Ultra, Neon Core): too little. The developer copy's full benchmark is
+  back. Players and testers see no change.
+
+## 0.93.0 (2026-12-27)
+
+- Developer test (P42): the lamp ray for grates and characters can be limited to lamps giving at least 10% or 20% of a
+  pixel's lamp light (Ctrl+Alt+Numpad +, which replaces the character softness key). The developer benchmark runs
+  only these steps. Players and testers see no change. In game, check grate, fence and character shadows under lamps,
+  including faint ones.
+
+## 0.92.1 (2026-12-27)
+
+- Measured the Ultra lamp step (RTX 5080, 3440x1440 DLSS Balanced, Neon Core, 3.63 ms): grate and character shadow
+  ray 0.82 ms, second soft ray 0.30 ms, one top lamp instead of two 0.28 ms, all lamp shadow rays 1.77 ms; 1.86 ms
+  is left without them. The developer copy's full benchmark is back. Players and testers see no change.
+
+## 0.92.0 (2026-12-26)
+
+- Developer benchmark: a short run that shows where the Ultra lamp step's time goes (plan "P42: cheaper lamp
+  shadows by leaning on reuse" in docs/PLAN.md). Each step runs twice between "everything on": 1 top lamp instead
+  of 2, no second soft shadow ray, no grate and character shadow ray, no lamp shadow rays. Players and testers see
+  no change.
+
+## 0.91.1 (2026-12-26)
+
+- Measured 0.91.0 (RTX 5080, Ultra, 3440x1440 DLSS Balanced, Neon Core): soft character shadows cost about 0.35 ms
+  (1.5% of the frame). Softer skin light costs too little to see.
+- The developer benchmark is back to the full chart run.
+
+## 0.91.0 (2026-12-26)
+
+- **Soft character shadows are on by default** at 25 cm (`[RT] fRTCharacterShadowSoftness`, 0 = off). The owner picked it.
+- **Lamp light on skin now goes through the game's skin softening by default**, at 50% (`[RT] fRTSkinSoftness`, 0 = off).
+- If the skin path cannot work (another command list, unexpected textures, a failed buffer), the lamp pass keeps the
+  light where it was before, so skin never loses it.
+- Developer keys (Ctrl+Alt+Numpad - and +) still step both, starting from the ini values.
+- Developer benchmark: Alt+F11 now runs only the cost rows (soft shadows off, skin off, both on, and each off again).
+  Run it standing where people are lit by lamps. Costs are not measured yet.
+
+## 0.90.3 (2026-12-26)
+
+- Why character shadows stayed sharp: characters are cutout geometry, so their lamp shadows come from the cutout shadow
+  ray, which uses the small grate softness (fRTLampGrateSoftness, 1.2 cm), not the lamp softness (25 cm).
+- **Ctrl+Alt+Numpad +** now steps off, 10 cm, 25 cm, character view. It softens shadows **from** characters on floors,
+  walls, faces and bodies. Grates and leaves keep their sharpness: a lamp that matters at a pixel gets a second,
+  characters-only shadow ray (so it costs some frame rate while on). Not run in game.
+- Unchanged: sun shadows outdoors and the game's own contact shadows.
+
+## 0.90.2 (2026-12-26)
+
+- The owner likes 50% skin light; **Ctrl+Alt+Numpad -** now gives 50% on the first press (then 100, 25, off).
+- Softer character shadows were barely noticeable at 3x and 6x. The width cap (0.35 of the lamp distance) kept 6x close
+  to 3x. **Ctrl+Alt+Numpad +** now steps off, 8x, 16x (cap 0.75), then a view that tints in green every pixel the lamp
+  pass counts as a character. If a face is not green, the softening never reached it.
+
+## 0.90.1 (2026-12-26)
+
+- The owner saw no difference between 85% and 70% skin light. The log shows the key did step (each a few seconds).
+  **Ctrl+Alt+Numpad -** now steps off, 100%, 50%, 25%: if 25% looks like 100%, the strength is not reaching the screen.
+
+## 0.90.0 (2026-12-26)
+
+- New developer test, off by default: **Ctrl+Alt+Numpad +** widens the lamp shadow softness on characters' own pixels
+  (faces, bodies, hair): off, 3x, 6x. Both discs: solid blockers and cutouts such as hair.
+- Not changed: shadows characters cast on floors and walls, sun shadows, and the game's own contact shadows.
+- **Ctrl+Alt+Numpad -** (skin) now steps off, 85%, 70%, 100%, so one press gives the owner's pick.
+- Check: a face under a lamp at off, 3x and 6x. Watch for grain, smearing in motion, or faces getting darker. Not run in game.
+
+## 0.89.1 (2026-12-26)
+
+- First run of 0.89.0 (RTX 5080): the light reached the skin blur, no errors. Faces look better, maybe a touch too bright.
+- **Ctrl+Alt+Numpad -** now steps: off, 100%, 85%, 70%, off. Pick the one that looks right.
+- Log: the line for the second blur draw of each frame no longer repeats.
+
+## 0.89.0 (2026-12-26)
+
+- New developer test (P79), off by default: **Ctrl+Alt+Numpad -** sends the RT lamps' diffuse light on skin through the
+  game's own skin blur. Until now only sun and other direct light was softened; lamp light was added after it on a
+  different target.
+- How: the lamp pass sets skin light aside, and a small new shader adds it into the game's direct diffuse textures at the
+  first skin-blur draw. The maths was checked offline against the game's packing (brightness within 0.14%).
+- Check in game: a face under a lamp, key on and off. Skin should look smoother, about as bright as before. The log should
+  show `[skin] lamp light into the skin blur: applied` and, after a while, a count of skin pixels written. Not yet run in game.
+
+## 0.88.1 - 2026-12-26
+
+**The mirror ray test is done; the development benchmark is the chart list again.** The extra ray for Ray Reconstruction
+costs 0.22 ms of a 27.5 ms frame (RTX 5080, Ultra, 3440x1440 DLSS Balanced; guides 0.30 ms with it, 0.08 without).
+
+## 0.88.0 - 2026-12-26
+
+**A test for what Ray Reconstruction's extra mirror ray costs** (P80, development copy, NVIDIA). The guide images it needs
+include how far away each reflection is, and we trace one more ray per pixel to find that. Alt+F11 now runs a short round:
+everything on, without the ray, with it, without it, everything on. results.csv has a new last column, "RR guides ms".
+Nothing changes in play. Needs Ray Reconstruction on. The public release stays 0.87.6.
+
 ## 0.87.6 - 2026-12-26
 
 **The NVIDIA benchmark is the menu settings and levels only** (owner). Eight test rows are gone from players' and testers'

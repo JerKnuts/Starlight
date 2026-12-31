@@ -13,6 +13,7 @@ namespace rt::osf
     struct Values
     {
         bool rayTracing = true;
+        bool startOff = false;      // 0.116.0: ray tracing stays off at the start until the on/off key or the switch above
         int  quality = 2;           // 1 low .. 5 insane (0.53.4: default Medium)
         int  reflectionAmount = 2;  // 0.46.1: 0..4 = levels 1..5, default level 3
         // reflections, bounce light, RT lamps, sun shadows, glass reflections, Ray Reconstruction, water, ambient occlusion (main.cpp's MenuEffect)
@@ -27,4 +28,6 @@ namespace rt::osf
     bool Read(Values& out);  // false until OSF Settings has delivered Starlight's values
     // 0.64.3: makes the page show what the plugin did to an effect (safe start, slow-frame guard). e indexes Values::effect.
     void SetEffect(int e, bool on);
+    // 0.115.1: the page's Ray Tracing switch (bStartAllOff=1 sets it Off at the start).
+    void SetRayTracing(bool on);
 }

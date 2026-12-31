@@ -10,7 +10,6 @@
 namespace rt
 {
     void SetTerrain(bool on);  // [RT] bTerrain
-    bool ToggleTerrain();      // 0.66.0: Ctrl+Numpad 9; returns the new state
     bool TerrainOn();
 
     // From the DrawInstanced hook, on a 2-vertex draw: `perScene` = graphics root table 3, `perDraw` = table 4. Remembers

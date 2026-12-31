@@ -56,6 +56,9 @@ namespace rt
     // GPU hang report names the plugin pass the GPU stopped in. Our passes record into the game's command lists, which
     // have no names, so without these a hang inside one of them only showed "dispatch".
     bool DredMarksOn();
+    // 0.106.1: which of the game's hooked passes (name, a literal; null = none of them) records on this list; the last few are
+    // printed for each unfinished list after a GPU hang.
+    void NoteListPass(const void* list, const char* pass, std::uint64_t frame);
 
     // 0.5.130: the game's reflection-probe cube array, blanked everywhere. While on, any SRV of `probeArray` written or
     // copied into a shader-visible heap slot is immediately replaced by a view of `black` (a zeroed cube array of the same
@@ -123,6 +126,13 @@ namespace rt
 
     // Index of `handle` inside its shader-visible heap, or UINT32_MAX.
     std::uint32_t HeapIndexOf(D3D12_GPU_DESCRIPTOR_HANDLE handle);
+
+    // 0.108.0 (developer copy): this many descriptors are added at the end of the game's big shader-visible heap when it is
+    // created, for tables of our own that the game's shaders read. Call before the device exists.
+    void SetSpareDescriptors(std::uint32_t count);
+    // 0.112.0: `entries` (<= 64) descriptors from `table` copied to spare slot `at`; returns how many were exact copies, -1 = not possible.
+    int CloneTable(ID3D12Device* device, D3D12_GPU_DESCRIPTOR_HANDLE table, std::uint32_t entries, std::uint32_t at, D3D12_GPU_DESCRIPTOR_HANDLE& out);
+    bool SpareDescriptor(D3D12_GPU_DESCRIPTOR_HANDLE anyHandle, std::uint32_t index, D3D12_CPU_DESCRIPTOR_HANDLE& cpu, D3D12_GPU_DESCRIPTOR_HANDLE& gpu);
 
     // 0.2.39: CPU handle of (shader-visible GPU table base + offset descriptors), for writing one descriptor in place.
     bool GpuTableToCpu(D3D12_GPU_DESCRIPTOR_HANDLE tableBase, std::uint32_t offset, D3D12_CPU_DESCRIPTOR_HANDLE& out);

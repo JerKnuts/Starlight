@@ -6,6 +6,7 @@
 #include "Blas.h"  // 0.5.104: RtFadeIn
 #include "DeviceHooks.h"  // 0.2.60: FindUploadBuffer (local-light copies)
 #include "StreamlineHooks.h"  // 0.5.7: RR raw mode
+#include "Compare.h"  // 0.108.0
 #include "Soak.h"  // 0.5.205
 #include "Blas.h"  // 0.5.208: FrameDone
 #include "generated/RtReflectDebugCS.h"
@@ -36,9 +37,12 @@
 #include "generated/RtDlCullCS.h"        // 0.4.0: RT direct lighting
 #include "generated/RtDlShadeCS.h"
 #include "generated/RtDlShade4CS.h"  // 0.49.11 (P48)
+#include "generated/RtDlShadeHairCS.h"   // 0.102.1 (P90): with hair shadows on skin
+#include "generated/RtDlShadeHair8CS.h"  // 0.103.0: the same with 8 shadow slots
 #include "generated/RtLightCopyCS.h"  // 0.4.3
 #include "generated/RtLampGridCS.h"  // 0.76.0
 #include "generated/RtRrGuidesCS.h"   // 0.5.0
+#include "generated/SkinMergeCS.h"    // 0.89.0
 
 #include <algorithm>
 #include <bit>  // 0.5.236
@@ -47,6 +51,8 @@
 #include <format>
 #include <string>
 #include <atomic>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <thread>  // 0.6.53: pipelines are built off the render thread
 #include <vector>
@@ -166,8 +172,9 @@ namespace rt
         std::atomic<int>            g_roofHits{ -1 };                // of 9 rays up (lamp pass debug tail +944)
         std::atomic<std::uint64_t>  g_roofMs{ 0 };
         ComPtr<ID3D12PipelineState> g_emUpdatePso;  // 0.6.11: screens and signs as lights (EmitterUpdate)
+        std::atomic<bool> g_piloting{ false };  // 0.110.9: no refraction then (owner: cockpit windows get messed up)
         std::atomic<int> g_glassRefraction{ 1 };  // 0.6.137: [RT] iGlassRefraction: 0 off, 1 window pane (0.32.1 default), 2 thick glass
-        std::atomic<int>            g_screenKey{ -1 };  // 0.6.11, 0.6.151: Ctrl+Alt+Numpad 7: -1 = the ini, 0 off, else strength 1, 2, 4
+        std::atomic<int>            g_screenKey{ -1 };  // 0.6.11, 0.6.151: a key until 0.107.2: -1 = the ini, 0 off, else strength 1, 2, 4
         bool ScreenLightsOn() { const int k = g_screenKey.load(); return k < 0 ? g_settings.screenLights : k > 0; }
         float ScreenLightStrength() { const int k = g_screenKey.load(); return k < 0 ? g_settings.screenLightStrength : static_cast<float>(k); }
         std::uint64_t               g_emListMs = 0, g_emDlMs = 0;  // 0.6.11: last GI pass that built the list / lamp pass that used it
@@ -211,20 +218,67 @@ namespace rt
         UINT                        g_dlResW = 0, g_dlResH = 0;
         std::uint64_t               g_dlResMs = 0;
         std::atomic<int>            g_dlMode{ 1 };
-        std::atomic<bool>           g_dlSkipFlashlight{ false };  // 0.5.254: debug, Alt+Numpad 2
-        std::atomic<bool>           g_dlNoTerminator{ false };  // 0.6.5: debug, Ctrl+Alt+Numpad 3
-        std::atomic<bool>           g_dlNoSampling{ false };  // 0.5.286: debug, Ctrl+Alt+Numpad 2
-        std::atomic<bool>           g_dlAllLampsFlip{ false };  // 0.6.74: Ctrl+Numpad 2 flips bRTAllLampShadows
-        std::atomic<int>            g_playerReflTest{ 0 };  // 0.62.9: dev, Ctrl+Alt+Numpad 4
-        std::atomic<int>            g_dlCharCasters{ 0 };  // 0.62.3: dev, Ctrl+Alt+Numpad 8: which character parts shadow characters
+        std::atomic<bool>           g_dlSkipFlashlight{ false };  // 0.5.254: debug, a key until 0.107.2
+        std::atomic<bool>           g_dlNoTerminator{ false };  // 0.6.5: debug, a key until 0.107.2
+        std::atomic<bool>           g_dlNoSampling{ false };  // 0.5.286: debug, a key until 0.107.2
+        std::atomic<std::uint64_t>  g_strandFrame{ 0 };             // 0.96.0: the game frame the strand picture was last bound
+        std::atomic<bool>           g_hairTableFound{ false };
+        std::mutex                  g_strandLock;                   // 0.105.1: with the lines below and g_strandIndex / g_strandFrame
+        D3D12_GPU_DESCRIPTOR_HANDLE g_strandTable{};
+        int                         g_strandAt = -1;
+        const void*                 g_strandTex = nullptr;          // compared only, never used
+        std::uint64_t               g_strandHair = 0, g_strandMisses = 0;
+        std::atomic<int>            g_charDark{ -1 };               // 0.99.0 (P87), developer key: see CharDark; -1 = the ini (0.100.0)
+        std::atomic<int>            g_hairShadow{ -1 };             // 0.102.0 (P90), developer key: -1 = the ini (0.103.0), 0 off, 1 sharp, 2..4 soft (0.102.3), 5 show what, 6 soft with clothing too (0.104.0), 7 its shadows darker (0.105.0)
+        std::atomic<std::uint32_t>  g_strandIndex{ UINT32_MAX };    // heap index of the game's 4th G-buffer (strand direction)
+        std::atomic<int>            g_charSoft{ -2 };         // 0.90.0, developer key: cm, 0 = off, -1 = view, -2 = the ini
+        std::atomic<std::uint64_t>  g_skinBadMs{ 0 };
+        // 0.110.8: off. Lamp light on skin through the game's skin blur left faces in helmets dark (cause unknown), so lamp light on
+        // people goes into RT0 (shader surfTest bit 18). The SkinMerge code stays for when the cause is found.
+        constexpr bool kSkinBlurRoute = false;
+        std::atomic<int>            g_skinColor{ -1 };        // 0.107.0: developer key, percent; -1 = the ini
+        int SkinColor()
+        {
+            const int key = g_skinColor.load();
+            return key >= 0 ? key : static_cast<int>(g_settings.rtSkinColor * 100.0f + 0.5f);
+        }
+        std::atomic<float>          g_skinDeepen{ 0.0f };     // 0.106.2: see NoteSkinDeepen; 0 until read
+        int SkinPercent()  // 0.91.0: the developer key's choice, else fRTSkinSoftness
+        {
+            return static_cast<int>(g_settings.rtSkinSoftness * 100.0f + 0.5f);
+        }
+        int CharDark()  // 0.100.0 (P87): 0 off, 1 = own lamp shadows from close up, 2 = less bounce light on the shadowed side, 3 = both, 4 = show where 2 acts
+        {
+            const int key = g_charDark.load();
+            return key >= 0 ? key : (g_settings.rtCharacterCloseShadows ? 1 : 0) + (g_settings.rtCharacterShadowSide ? 2 : 0);
+        }
+        // 0.105.0 (P91): step 7 = hair and close clothing, clothing's shadows darker (owner's pick); 3 = hair only (bRTClothingShadows=0)
+        int HairShadowIni() { return !g_settings.rtHairShadows ? 0 : g_settings.rtClothingShadows ? 7 : 3; }
+        int HairShadow()  // 0.103.0 (P90): the developer key's choice, else the ini's
+        {
+            const int key = g_hairShadow.load();
+            return key >= 0 ? key : HairShadowIni();
+        }
+        int CharSoftCm()  // 0.91.0: likewise, fRTCharacterShadowSoftness
+        {
+            const int key = g_charSoft.load();
+            return key != -2 ? key : static_cast<int>(g_settings.rtCharacterSoftness * 100.0f + 0.5f);
+        }
+        std::atomic<std::uint64_t>  g_skinSeenMs{ 0 };
+        struct SkinJob { ID3D12GraphicsCommandList* list = nullptr; ID3D12Resource* plane = nullptr; UINT w = 0, h = 0, skinAt = 0, stamp = 0; };
+        std::mutex                  g_skinLock;
+        SkinJob                     g_skinJob;
+        std::atomic<bool>           g_dlAllLampsFlip{ false };  // 0.6.74: a key until 0.107.2 flips bRTAllLampShadows
+        std::atomic<int>            g_playerReflTest{ 0 };  // 0.62.9: dev, a key until 0.107.2
+        std::atomic<int>            g_dlCharCasters{ 0 };  // 0.62.3: dev, a key until 0.107.2: which character parts shadow characters
         std::atomic<bool>           g_thirdPersonView{ false };  // 0.53.8: the camera sees the player from outside
         std::atomic<int>            g_dlTestView{ 0 };  // 0.29.0: Ctrl+Numpad 6: lamp test views
-        std::atomic<bool>           g_giNoSky{ false };  // 0.6.1: debug, Ctrl+Alt+Numpad 1
-        std::atomic<int>            g_giBouncesKey{ 0 };  // 0.6.142: 0 = the settings' value, else 1..3 (Alt+Numpad 5)
-        std::atomic<bool>           g_giNoEmission{ false };  // 0.36.0: debug, Ctrl+Alt+Numpad 6: GI ignores material emission
-        std::atomic<bool>           g_giNoOffscreenLearn{ false };  // 0.6.8: debug, Ctrl+Alt+Numpad 5
+        std::atomic<bool>           g_giNoSky{ false };  // 0.6.1: debug, a key until 0.107.2
+        std::atomic<int>            g_giBouncesKey{ 0 };  // 0.6.142: 0 = the settings' value, else 1..3 (a key until 0.107.2)
+        std::atomic<bool>           g_giNoEmission{ false };  // 0.36.0: debug, a key until 0.107.2: GI ignores material emission
+        std::atomic<bool>           g_giNoOffscreenLearn{ false };  // 0.6.8: debug, a key until 0.107.2
         ComPtr<ID3D12PipelineState> g_giRestirTPso, g_giRestirSPso;  // 0.6.13: ReSTIR GI
-        std::atomic<bool>           g_giNoRestir{ false };  // 0.6.13: debug, Ctrl+Numpad 1
+        std::atomic<bool>           g_giNoRestir{ false };  // 0.6.13: debug, a key until 0.107.2
         bool                        g_giRestirWas = false;  // 0.6.13: on last GI frame (else last frame's reservoirs are stale)
         std::atomic<bool>           g_giCacheRestart{ false };  // 0.6.9: next GI pass starts the cache over (LocalShadowMax bit 7)
         std::uint32_t               g_dlFrame = 0;  // 0.5.79: changes the soft-shadow sample every frame
@@ -339,7 +393,7 @@ namespace rt
                 float score;
                 std::memcpy(&score, &d[7], 4);
                 if (score < 0.0f)
-                    REX::INFO("Starlight: [G3] F8 glass score: filter off (Alt+Numpad 4)");
+                    REX::INFO("Starlight: [G3] F8 glass score: filter off");
                 else
                     REX::INFO("Starlight: [G3] F8 glass score of instance {}: {:.2f} -> {}", d[2], score,
                         score >= 0.9f ? "real glass, full reflection" : score > 0.7f ? "partial reflection (fading in or out)"
@@ -437,6 +491,77 @@ namespace rt
             lastFrame = v[1];
             g_roofHits = static_cast<int>(v[2]);
             g_roofMs = GetTickCount64();
+        }
+
+        void LogCharDark()  // 0.99.2 (P87): what darker shadows on characters do; 0.100.0: every 10 s, every 3 s after the key
+        {
+            if (!g_dlDbgRb || CharDark() == 0) return;
+            static auto lastLog = std::chrono::steady_clock::now();
+            const auto now = std::chrono::steady_clock::now();
+            if (now - lastLog < std::chrono::seconds(g_charDark.load() >= 0 ? 3 : 10)) return;
+            lastLog = now;
+            void* m = nullptr;
+            const D3D12_RANGE r{ 992, 1024 };
+            if (FAILED(g_dlDbgRb->Map(0, &r, &m)) || !m) return;
+            std::uint32_t c[8], d[8];
+            std::memcpy(c, static_cast<const std::uint8_t*>(m) + 992, sizeof(c));
+            const D3D12_RANGE none{ 0, 0 };
+            g_dlDbgRb->Unmap(0, &none);
+            static std::uint32_t lc[8]{};
+            for (int k = 0; k < 8; ++k) d[k] = c[k] - lc[k];  // running totals; wraps by itself
+            std::memcpy(lc, c, sizeof(c));
+            const double n = d[0] ? d[0] : 1.0, lamps = d[6] ? d[6] : 1.0;
+            REX::INFO("Starlight: [chardark] step {}, since the last line (1 pixel in 16): shadow side: {} character pixels, shaded {:.0f}%, "
+                      "without a copy in the RT scene {:.0f}%, darkened {:.0f}% on average ({:.0f}% of pixels by more than half), {:.1f} of 4 lamps reach them; "
+                      "close shadows: {} pixel-lamps, {:.1f}% blocked by the own body within 20 cm",
+                CharDark(), d[0], d[1] / n / 2.55, 100.0 * d[2] / n, d[3] / n / 2.55, 100.0 * d[5] / n, d[4] / n, d[6], 100.0 * d[7] / lamps);
+        }
+
+        void LogSkinGlow()  // 0.115.0 (P93): proof the red light through skin is being added
+        {
+            if (!g_dlDbgRb) return;
+            static auto lastLog = std::chrono::steady_clock::now();
+            const auto now = std::chrono::steady_clock::now();
+            if (now - lastLog < std::chrono::seconds(30)) return;
+            lastLog = now;
+            void* m = nullptr;
+            const D3D12_RANGE r{ 1056, 1060 };
+            if (FAILED(g_dlDbgRb->Map(0, &r, &m)) || !m) return;
+            std::uint32_t c = 0;
+            std::memcpy(&c, static_cast<const std::uint8_t*>(m) + 1056, sizeof(c));
+            const D3D12_RANGE none{ 0, 0 };
+            g_dlDbgRb->Unmap(0, &none);
+            static std::uint32_t last = 0;
+            const std::uint32_t d = c >= last ? c - last : c;
+            last = c;
+            if (d) REX::INFO("Starlight: [skinglow] since the last line: {} skin pixels got light through (1 pixel in 16 counted)", d);
+        }
+
+        void LogHairShadow()  // 0.102.0 (P90): every 3 s while the key has it on; 0.103.0: else every 30 s
+        {
+            if (!g_dlDbgRb || HairShadow() == 0) return;
+            static auto lastLog = std::chrono::steady_clock::now();
+            const auto now = std::chrono::steady_clock::now();
+            if (now - lastLog < std::chrono::seconds(g_hairShadow.load() >= 0 ? 3 : 30)) return;
+            lastLog = now;
+            void* m = nullptr;
+            const D3D12_RANGE r{ 1024, 1056 };
+            if (FAILED(g_dlDbgRb->Map(0, &r, &m)) || !m) return;
+            std::uint32_t c[8], d[5];
+            std::memcpy(c, static_cast<const std::uint8_t*>(m) + 1024, sizeof(c));
+            const D3D12_RANGE none{ 0, 0 };
+            g_dlDbgRb->Unmap(0, &none);
+            static std::uint32_t lc[5]{};
+            bool reset = false;
+            for (int k = 0; k < 5; ++k) reset |= c[k] < lc[k];  // a new buffer starts again
+            for (int k = 0; k < 5; ++k) d[k] = reset ? c[k] : c[k] - lc[k];
+            std::memcpy(lc, c, sizeof(lc));
+            if (!d[0]) return;  // no skin in view
+            const double n = d[0] / 100.0;
+            const auto part = [](std::uint32_t v) { return v ? std::format("family {} material {}", v & 0x1Fu, (v >> 13) & 0x7FFFu) : std::string("-"); };
+            REX::INFO("Starlight: [hairshadow] step {}, since the last line (1 pixel in 16): {} skin pixels, no copy found {:.1f}%, shaded from within 30 cm by a cutout "
+                      "{:.1f}%, by another family {:.1f}%, solid part up close {} {:.1f}%; samples: blocker {}, left out {}, skin {}",
+                HairShadow(), d[0], d[1] / n, d[2] / n, d[3] / n, HairShadow() >= 6 ? "blocks" : "left out", d[4] / n, part(c[5]), part(c[6]), part(c[7]));
         }
 
         void LogLampReuse()
@@ -832,10 +957,40 @@ namespace rt
         std::atomic<bool>           g_lampsReady{ false };
         // 0.49.11 (P48): the lamp shader with 4 shadowed slots
         ComPtr<ID3D12PipelineState> g_dlShade4Pso;
+        // 0.102.1 (P90): the lamp shader with hair shadows on skin. On by default since 0.103.0. The ones without stay in use until these
+        // are ready and whenever hair shadows are off.
+        // 0.104.1: not made before the first load, 0.104.2: made at the start again, now that the shader is no larger than the normal
+        // one (iRTHairShadowDelay=20 = the 0.104.1 way). All 3 starts that had it by then (0.102.0 twice, 0.103.0) hung the GPU right
+        // after that load, one of them before the shader had run once; the 4 starts that made it later, on a key press, did not. Why is
+        // not known.
+        ComPtr<ID3D12PipelineState> g_dlShadeHairPso, g_dlShadeHair8Pso;
+        std::atomic<bool>           g_hair8Ready{ false };
+        std::atomic<int>            g_dlShadeHairState{ 0 };  // 0 not made, 1 being made, 2 ready, 3 failed
         std::atomic<bool>           g_lamps4Ready{ false };
         std::atomic<unsigned>       g_testOld{ 0 };  // benchmark test steps: rt::kOld* paths as before
 
         bool CreatePipeline(ID3D12Device* device);
+        void MakeHairPipelines(ID3D12Device* dev)  // 0.103.0: on a background thread
+        {
+            int none = 0;
+            if (!g_dlShadeHairState.compare_exchange_strong(none, 1)) return;
+            const auto t0 = std::chrono::steady_clock::now();
+            D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
+            d.pRootSignature = g_sig.Get();
+            d.CS = { g_RtDlShadeHairCS, sizeof(g_RtDlShadeHairCS) };
+            ComPtr<ID3D12PipelineState> four, eight;
+            const bool ok = SUCCEEDED(dev->CreateComputePipelineState(&d, IID_PPV_ARGS(&four)));
+            if (ok) g_dlShadeHairPso = std::move(four);
+            g_dlShadeHairState = ok ? 2 : 3;
+            d.CS = { g_RtDlShadeHair8CS, sizeof(g_RtDlShadeHair8CS) };
+            if (ok && SUCCEEDED(dev->CreateComputePipelineState(&d, IID_PPV_ARGS(&eight)))) {
+                g_dlShadeHair8Pso = std::move(eight);
+                g_hair8Ready = true;
+            }
+            REX::INFO("Starlight: [hairshadow] lamp pipelines with hair shadows: 4 slots {}, 8 slots {}, after {} ms", ok ? "ready" : "unavailable",
+                g_hair8Ready.load() ? "ready" : "unavailable",
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+        }
 
         void StartPipelineBuild(ID3D12Device* device)
         {
@@ -1022,6 +1177,7 @@ namespace rt
                         g_dlShade4Pso = std::move(fourPso);
                         g_lamps4Ready.store(true, std::memory_order_release);
                         REX::INFO("Starlight: RT lamp pipeline with 4 shadow slots ready");
+                        if (g_settings.rtHairShadows && g_settings.rtHairShadowDelay == 0) MakeHairPipelines(dev.Get());  // 0.104.2
                     } else if (ok) {
                         REX::WARN("Starlight: RT lamp pipeline with 4 shadow slots failed: the 8-slot one stays in use");
                     }
@@ -2302,7 +2458,8 @@ namespace rt
         list->SetPipelineState(g_rrPso.Get());
         PushConstants(list, c);
         list->SetComputeRootConstantBufferView(1, in.perScene);
-        list->SetComputeRootShaderResourceView(2, in.tlas);
+        // 0.88.0 (P80) measurement: a null acceleration structure makes the mirror ray miss at once, with no shader change
+        list->SetComputeRootShaderResourceView(2, g_settings.rrMirrorRay ? in.tlas : 0);
         list->SetComputeRootDescriptorTable(3, in.gbufferTable);
         list->SetComputeRootUnorderedAccessView(4, g_rrBuf->GetGPUVirtualAddress());
         const D3D12_GPU_VIRTUAL_ADDRESS srvs[7] = { in.instances, in.lods, in.meshes, in.tints, in.indexPool, in.materials, in.textureSets };
@@ -2421,7 +2578,7 @@ namespace rt
         g_settings.glossStrength = (std::clamp)(strength, 0.5f, 10.0f);
     }
 
-    bool ToggleFeatureBit(int bit) { const UINT m = 1u << bit; if (bit >= 5) g_giCacheRestart = true; return (g_featureBits.fetch_xor(m) & m) == 0u; }  // returns: bit now set
+    void SetScreenLearning(bool on) { if (on) g_featureBits |= 0x80u; else g_featureBits &= ~0x80u; }  // 0.107.2: [RT] bScreenLearning (bit 7)
     bool AirShadowsWanted()
     {
         // 0.6.115: on by default. Only while the RT lamps are running (so F8, the menu's Off and loads leave the game's
@@ -2444,25 +2601,12 @@ namespace rt
     void SetCoverCheck(bool on) { g_coverWanted = on; }  // 0.24.13
     int CameraRoofHits() { return GetTickCount64() - g_roofMs.load() < 3000 ? g_roofHits.load() : -1; }
 
+    void SetPiloting(bool piloting) { g_piloting = piloting; }  // 0.110.9
     int GlassRefractionMode() { return g_glassRefraction.load(); }  // 0.44.2
     void SetGlassRefraction(int mode) { g_glassRefraction = (std::clamp)(mode, 0, 2); }  // 0.6.137
 
-    int CycleGiBounces()  // 0.6.142
-    {
-        const int key = g_giBouncesKey.load();
-        const int next = (std::clamp)(key ? key : g_settings.giBounces, 1, 3) % 3 + 1;
-        g_giBouncesKey = next;
-        return next;
-    }
     void ClearGiBouncesKey() { g_giBouncesKey = 0; }
 
-    int CycleAirShadows()
-    {
-        const std::uint32_t bits = g_featureBits.load();
-        const int next = (bits & 0x100u) ? 0 : (bits & 0x200u) ? 1 : 2;  // on (start) -> off -> red -> on
-        g_featureBits = (bits & ~0x300u) | (next == 1 ? 0x100u : next == 2 ? 0x200u : 0u);
-        return next;
-    }
 
     void PassTimerBegin(int ch, ID3D12Device* device, ID3D12GraphicsCommandList* list);
     void PassTimerEnd(int ch, ID3D12GraphicsCommandList* list, bool counted);
@@ -2622,38 +2766,354 @@ namespace rt
     {
         g_featureBits.store((g_featureBits.load() & ~0x50u) | (mode == 1 ? 0x50u : mode == 2 ? 0x40u : 0u));
     }
-    int CycleFillLamps()  // 0.6.100: 0 all on, 1 off except spot lamps, 2 all off
-    {
-        const UINT now = g_featureBits.load();
-        const int next = !(now & 0x40u) ? 1 : (now & 0x10u) ? 2 : 0;
-        g_featureBits.store((now & ~0x50u) | (next == 1 ? 0x50u : next == 2 ? 0x40u : 0u));
-        g_giCacheRestart = true;
-        return next;
-    }
-    bool ToggleGiSky() { const bool off = !g_giNoSky.load(); g_giNoSky = off; g_giCacheRestart = true; return !off && (g_settings.giSkyLight || g_settings.giLightCache); }  // 0.6.3: + the light cache  // 0.6.1
-    int CycleScreenLights()  // 0.6.11; 0.6.151: off -> x1 -> x2 -> x4 -> off. Returns the new strength (0 = off).
-    {
-        const float now = ScreenLightsOn() ? ScreenLightStrength() : 0.0f;
-        g_screenKey = now <= 0.0f ? 1 : now < 1.5f ? 2 : now < 3.0f ? 4 : 0;
-        return g_screenKey.load();
-    }
     void ClearScreenLightsKey() { g_screenKey = -1; }
-    bool ToggleGiRestir() { const bool off = !g_giNoRestir.load(); g_giNoRestir = off; return !off && g_settings.giRestir; }  // 0.6.13
-    bool ToggleGiEmission() { const bool off = !g_giNoEmission.load(); g_giNoEmission = off; g_giCacheRestart = true; return !off; }  // 0.36.0
-    bool ToggleCacheOffscreen() { const bool off = !g_giNoOffscreenLearn.load(); g_giNoOffscreenLearn = off; g_giCacheRestart = true; return !off && g_settings.giLightCache && g_settings.giCacheOffscreen; }  // 0.6.8
-    bool ToggleTerminatorFix() { const bool off = !g_dlNoTerminator.load(); g_dlNoTerminator = off; return !off && g_settings.terminatorFix; }  // 0.6.5
-    bool ToggleFullLampRays() { const bool on = !g_dlFullRays.load(); g_dlFullRays = on; return on; }  // 0.84.1
-    bool ToggleBounceCache() { const bool flip = !g_bounceCacheFlip.load(); g_bounceCacheFlip = flip; return g_settings.giBounceCache != flip; }  // 0.83.0
-    bool ToggleLampSampling() { const bool off = !g_dlNoSampling.load(); g_dlNoSampling = off; return !off && g_settings.rtLampSampling; }  // 0.5.286
     void SetThirdPersonView(bool third) { g_thirdPersonView = third; }
     bool ThirdPersonView() { return g_thirdPersonView.load(); }  // 0.62.5
     int PlayerReflectTest() { return g_thirdPersonView.load() ? 0 : g_playerReflTest.load(); }  // 0.62.9: first person only
     int PlayerReflectRaw() { return g_playerReflTest.load(); }  // 0.62.10: whatever the view
-    int CyclePlayerReflectTest() { const int v = (g_playerReflTest.load() + 1) % 4; g_playerReflTest = v; return v; }
-    int CycleCharCasters() { const int v = (g_dlCharCasters.load() + 1) % 4; g_dlCharCasters = v; return v; }  // 0.62.3
     int CycleLampTestView() { const int v = (g_dlTestView.load() + 1) & 3; g_dlTestView = v; return v; }  // 0.29.0
-    bool ToggleAllLampShadows() { const bool flip = !g_dlAllLampsFlip.load(); g_dlAllLampsFlip = flip; return g_settings.rtAllLampShadows != flip; }  // 0.6.74
-    bool ToggleSkipFlashlight() { const bool v = !g_dlSkipFlashlight.load(); g_dlSkipFlashlight = v; return v; }  // 0.5.254
+    bool CharDarkOn() { return g_charDark.load() >= 0; }  // 0.99.3
+
+    // 0.105.1: is the hair data (strand picture and hair table) good for this frame? Hair flashed for one frame, lit like a plain surface
+    // (owner's video, 23:33): any capture that found nothing, or was 2 frames old (the game records in parallel), switched our hair
+    // lighting off for that frame. Up to 3 frames old is fine as long as the game has not put anything else in those places.
+    static bool StrandReady(std::uint64_t gameFrame)
+    {
+        static std::uint64_t s_lost = 0, s_late = 0;
+        std::lock_guard lock(g_strandLock);
+        if (g_strandIndex.load() == UINT32_MAX) return false;
+        const std::int64_t age = static_cast<std::int64_t>(gameFrame) - static_cast<std::int64_t>(g_strandFrame.load());
+        BufferView a{}, b{};
+        const bool same = LookupGpuTableAny(g_strandTable, static_cast<std::uint32_t>(g_strandAt), a) && a.texture == g_strandTex &&
+                          (!g_strandHair || (LookupGpuTableAny(g_strandTable, static_cast<std::uint32_t>(g_strandAt) + 8u, b) && b.gpuva == g_strandHair));
+        const bool ok = age >= -1 && age <= 3 && same;
+        std::uint64_t& n = ok ? s_late : s_lost;
+        if (!ok || age > 1) {
+            ++n;
+            if ((n & (n - 1)) == 0 || (!ok && n < 40))
+                REX::INFO("Starlight: [hair] frame {}: hair data {} frame(s) old, {}; {} ({} so far; captures without it: {})", gameFrame, age,
+                    same ? "still in place" : "replaced by the game", ok ? "used" : "no strand lighting this frame", n, g_strandMisses);
+        }
+        return ok;
+    }
+
+    // 0.94.0 (P83): the game's lamp shader reads the G-buffer from the same table as its lamp list: the strand direction
+    // (its t9) is the entry after the material type (t8, an integer texture). The hair settings buffer has stride 44.
+    void NoteStrandSource(D3D12_GPU_DESCRIPTOR_HANDLE table, std::uint64_t gameFrame)
+    {
+        constexpr std::uint32_t kScan = 24;
+        BufferView v[kScan]{};
+        bool have[kScan]{};
+        int strandAt = -1, hairAt = -1;
+        for (std::uint32_t k = 0; k < kScan; ++k) {
+            have[k] = LookupGpuTableAny(table, k, v[k]);
+            if (have[k] && !v[k].texture && !v[k].cbv && !v[k].uav && v[k].stride == 44) hairAt = static_cast<int>(k);
+        }
+        for (std::uint32_t k = 0; k + 1 < kScan && strandAt < 0; ++k)
+            if (have[k] && have[k + 1] && v[k].texture && !v[k].uav && (v[k].format == DXGI_FORMAT_R16_UINT || v[k].format == DXGI_FORMAT_R8_UINT) &&
+                v[k + 1].texture && !v[k + 1].uav && v[k + 1].texWidth == v[k].texWidth)
+                strandAt = static_cast<int>(k + 1);
+        const std::uint32_t base = HeapIndexOf(table);
+        if (strandAt >= 0 && base != UINT32_MAX && (hairAt == strandAt + 8 || !g_hairTableFound.load())) {
+            std::lock_guard lock(g_strandLock);
+            g_strandIndex = base + strandAt;
+            g_strandFrame = gameFrame;
+            g_hairTableFound = hairAt == strandAt + 8;  // the shader takes the table from 8 entries on
+            g_strandTable = table;
+            g_strandAt = strandAt;
+            g_strandTex = v[strandAt].texture;
+            g_strandHair = hairAt == strandAt + 8 ? v[hairAt].gpuva : 0;
+        } else {
+            ++g_strandMisses;  // 0.105.1: keeps the last one found (StrandReady decides whether it is still good)
+        }
+        static std::atomic<bool> logged{ false };
+        if (logged.exchange(true)) return;
+        std::string s;
+        for (std::uint32_t k = 0; k < kScan; ++k)
+            if (have[k])
+                s += std::format(" +{}:{}{}", k, v[k].cbv ? "CBV" : v[k].uav ? "UAV" : "SRV",
+                    v[k].texture ? std::format("(tex {}x{}, format {})", v[k].texWidth, v[k].texHeight, static_cast<int>(v[k].format))
+                                 : std::format("({} B, stride {})", v[k].sizeBytes, v[k].stride));
+        REX::INFO("Starlight: [hair] lamp shader's table: strand direction at +{}, hair settings (stride 44) at +{} (-1 = not found):{}",
+            strandAt, hairAt, s);
+    }
+
+    bool SkinBlurOn() { return SkinPercent() != 0; }
+
+    // 0.106.2: the game's lamp shader deepens skin's colour in creases: albedo ^ (1 + k x (1 - AO)). k is its second root constant.
+    void NoteSkinDeepen(float k)
+    {
+        if (!(k >= 0.0f && k <= 4.0f)) return;  // not a sane setting (also NaN): keep what we have
+        if (const float was = g_skinDeepen.exchange(k); was != k) {
+            static std::atomic<int> logged{ 0 };
+            if (logged.fetch_add(1) < 5) REX::INFO("Starlight: [skin] the game's skin colour setting is {:.3f} (was {:.3f})", k, was);
+        }
+    }
+
+    // ---- 0.102.2: pictures of the skin blur's inputs (developer, on the probe key)
+    namespace
+    {
+        struct SkinShot { std::string name; ComPtr<ID3D12Resource> rb; UINT w = 0, h = 0, pitch = 0, bytes = 0, format = 0; };
+        constexpr UINT kShotSize = 1024;            // the middle of the screen only
+        std::mutex               g_shotLock;
+        std::vector<SkinShot>    g_shots;
+        std::filesystem::path    g_shotFolder;
+        std::atomic<int>         g_shotStep{ 0 };   // 0 idle, 1 waits for the across pass, 2 for the down pass, 3.. = frames until the files are written
+        std::atomic<ID3D12Resource*> g_shotLum{ nullptr };  // 0.110.2: the direct light the blur writes back, to find the draw that reads it next
+
+        UINT PixelBytes(DXGI_FORMAT f)
+        {
+            switch (f) {
+            case DXGI_FORMAT_R8_TYPELESS: case DXGI_FORMAT_R8_UNORM: case DXGI_FORMAT_R8_UINT: return 1;
+            case DXGI_FORMAT_R16G16_TYPELESS: case DXGI_FORMAT_R16G16_UNORM: case DXGI_FORMAT_R16G16_FLOAT:
+            case DXGI_FORMAT_R8G8B8A8_TYPELESS: case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+            case DXGI_FORMAT_R11G11B10_FLOAT: case DXGI_FORMAT_R10G10B10A2_TYPELESS: case DXGI_FORMAT_R10G10B10A2_UNORM: return 4;
+            case DXGI_FORMAT_R16G16B16A16_TYPELESS: case DXGI_FORMAT_R16G16B16A16_FLOAT: return 8;
+            default: return 0;
+            }
+        }
+
+        ID3D12Resource* AddShot(ID3D12Device* device, const char* name, UINT w, UINT h, UINT pitch, UINT bytes, UINT format)
+        {
+            SkinShot s;
+            const D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
+            D3D12_RESOURCE_DESC bd{};
+            bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            bd.Width = std::uint64_t(pitch) * h;
+            bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+            bd.SampleDesc.Count = 1;
+            bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&s.rb)))) return nullptr;
+            s.name = name;
+            s.w = w; s.h = h; s.pitch = pitch; s.bytes = bytes; s.format = format;
+            g_shots.push_back(std::move(s));
+            return g_shots.back().rb.Get();
+        }
+
+        // the skin plane, while MergeSkinLight has it in copy-source state
+        void SkinPlanePicture(ID3D12Device* device, ID3D12GraphicsCommandList* list, const SkinJob& job)
+        {
+            const std::lock_guard lock(g_shotLock);
+            const UINT h = (std::min)(job.h, kShotSize), y = (job.h - h) / 2, row = job.w * 8;
+            if (auto* rb = AddShot(device, "5 skin plane (lamp light, stamp)", job.w, h, row, 8, 0))
+                list->CopyBufferRegion(rb, 0, job.plane, std::uint64_t(job.skinAt) + 16 + std::uint64_t(y) * row, std::uint64_t(row) * h);
+            REX::INFO("Starlight: [skinpic] this frame's stamp {}, lamp pass {}x{}, strength {}%", job.stamp, job.w, job.h, SkinPercent());
+        }
+    }
+
+    void RequestSkinPictures(const std::filesystem::path& folder)
+    {
+        const std::lock_guard lock(g_shotLock);
+        if (g_shotStep.load() > 1) return;  // the last ones are still on their way
+        g_shotFolder = folder;
+        g_shots.clear();
+        g_shotLum = nullptr;
+        g_shotStep = 1;
+    }
+
+    bool SkinPicturesWanted(int pass) { return g_shotStep.load() == pass + 1; }
+
+    void SkinPicture(ID3D12Device* device, ID3D12GraphicsCommandList* list, const char* name, ID3D12Resource* texture)
+    {
+        if (!device || !list || !texture) return;
+        const D3D12_RESOURCE_DESC d = texture->GetDesc();
+        const UINT bytes = PixelBytes(d.Format);
+        REX::INFO("Starlight: [skinpic] {}: {:p} {}x{} format {} mips {}", name, static_cast<void*>(texture), d.Width, d.Height, static_cast<int>(d.Format), d.MipLevels);
+        if (d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || !bytes || d.SampleDesc.Count != 1) return;
+        const std::lock_guard lock(g_shotLock);
+        const UINT w = (std::min)(static_cast<UINT>(d.Width), kShotSize), h = (std::min)(d.Height, kShotSize);
+        const UINT x = (static_cast<UINT>(d.Width) - w) / 2, y = (d.Height - h) / 2;
+        const UINT pitch = (w * bytes + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+        auto* rb = AddShot(device, name, w, h, pitch, bytes, static_cast<UINT>(d.Format));
+        if (!rb) return;
+        constexpr auto kSrv = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        D3D12_TEXTURE_COPY_LOCATION from{}, to{};
+        from.pResource = texture;
+        from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        to.pResource = rb;
+        to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        to.PlacedFootprint = { 0, { d.Format, w, h, 1, pitch } };
+        const D3D12_BOX box{ x, y, 0, x + w, y + h, 1 };
+        auto b = Transition(texture, kSrv, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list->ResourceBarrier(1, &b);
+        list->CopyTextureRegion(&to, 0, 0, 0, &from, &box);
+        std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+        list->ResourceBarrier(1, &b);
+    }
+
+    void SkinPicturesPassDone(int pass) { g_shotStep = pass + 2; }
+
+    void NoteSkinPictureTarget(ID3D12Resource* lum) { g_shotLum = lum; }
+    ID3D12Resource* FinalPictureTarget() { return g_shotStep.load() >= 3 ? g_shotLum.load() : nullptr; }
+    void FinalPicturesTaken() { g_shotLum = nullptr; }
+
+    void SkinPicturesTick()
+    {
+        const int step = g_shotStep.load();
+        if (step < 3) return;
+        if (step < 15) { g_shotStep = step + 1; return; }  // 12 frames: far past anything in flight
+        const std::lock_guard lock(g_shotLock);
+        if (g_shotLum.exchange(nullptr)) REX::INFO("Starlight: [skinpic] no draw read the blur's result: no pictures after the blur");
+        std::thread([shots = std::move(g_shots), folder = g_shotFolder] {
+            std::error_code ec;
+            std::filesystem::create_directories(folder, ec);
+            for (const auto& s : shots) {
+                void* p = nullptr;
+                if (FAILED(s.rb->Map(0, nullptr, &p))) continue;
+                std::ofstream out(folder / (s.name + ".raw"), std::ios::binary);
+                const UINT head[6] = { 0x504B5353u, s.w, s.h, s.pitch, s.bytes, s.format };  // "SSKP"
+                out.write(reinterpret_cast<const char*>(head), sizeof(head));
+                out.write(static_cast<const char*>(p), std::streamsize(s.pitch) * s.h);
+                const D3D12_RANGE none{ 0, 0 };
+                s.rb->Unmap(0, &none);
+            }
+            REX::INFO("Starlight: [skinpic] {} pictures written", shots.size());
+        }).detach();
+        g_shots.clear();
+        g_shotStep = 0;
+    }
+
+    const char* MergeSkinLight(ID3D12Device* device, ID3D12GraphicsCommandList* list, ID3D12Resource* lum, ID3D12Resource* chroma)
+    {
+        if (!SkinPercent() || !device || !list || !lum || !chroma) return "off";
+        SkinJob job;
+        {
+            const std::lock_guard lock(g_skinLock);
+            job = g_skinJob;
+            g_skinJob = {};
+        }
+        // 0.91.0: whenever this can't work, the lamp pass keeps skin light for 5 s (g_skinBadMs), so none is lost
+        if (job.list && job.list != list) { g_skinBadMs = GetTickCount64(); return "skipped: the lamp pass was on another command list"; }
+        const D3D12_RESOURCE_DESC dl = lum->GetDesc(), dc = chroma->GetDesc();
+        if (dl.Width < job.w || dl.Height < job.h || dc.Width != dl.Width || dc.Height != dl.Height) { g_skinBadMs = GetTickCount64(); return "skipped: the textures' size differs"; }
+        static ComPtr<ID3D12RootSignature> sig;
+        static ComPtr<ID3D12PipelineState> pso;
+        static ComPtr<ID3D12Resource> buf, rb;
+        static std::uint64_t bufBytes = 0;
+        static bool failed = false;
+        if (failed) return "skipped: pipeline unavailable";  // g_skinSeenMs is never set, so nothing is set aside
+        if (!pso) {
+            D3D12_ROOT_PARAMETER params[3]{};
+            params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+            params[0].Constants = { 0, 0, 10 };
+            for (UINT i = 1; i < 3; ++i) {
+                params[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+                params[i].Descriptor = { i - 1, 0 };
+            }
+            const D3D12_ROOT_SIGNATURE_DESC desc{ 3, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE };
+            ComPtr<ID3DBlob> blob, error;
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
+            if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
+                FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&sig)))) {
+                failed = true;
+                return "skipped: pipeline unavailable";
+            }
+            pd.pRootSignature = sig.Get();
+            pd.CS = { g_SkinMergeCS, sizeof(g_SkinMergeCS) };
+            if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pso)))) {
+                failed = true;
+                return "skipped: pipeline unavailable";
+            }
+        }
+        g_skinSeenMs = GetTickCount64();  // the next lamp pass may set skin light aside
+        if (!job.list) return "no skin light waiting";
+        const UINT tw = static_cast<UINT>(dl.Width), th = dl.Height;
+        const UINT pitch = (tw * 4 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+        const UINT chromaAt = (pitch * th + D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1);
+        const std::uint64_t need = std::uint64_t(chromaAt) + std::uint64_t(pitch) * th;
+        if (need > bufBytes) {
+            Retire(std::move(buf));
+            if (!CreateBuffer(device, need, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, buf)) {
+                buf.Reset();
+                bufBytes = 0;
+                g_skinBadMs = GetTickCount64();
+                return "skipped: buffer allocation failed";
+            }
+            bufBytes = need;
+            REX::INFO("Starlight: [skin] copy buffer for {}x{} textures (lamp pass {}x{})", tw, th, job.w, job.h);
+        }
+        ID3D12Resource* tex[2] = { lum, chroma };
+        D3D12_TEXTURE_COPY_LOCATION at[2]{}, from[2]{};
+        for (int i = 0; i < 2; ++i) {
+            from[i].pResource = tex[i];
+            from[i].Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            at[i].pResource = buf.Get();
+            at[i].Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            at[i].PlacedFootprint = { i ? chromaAt : 0u, { i ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R16G16_UNORM, tw, th, 1, pitch } };
+        }
+        constexpr auto kSrv = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        {
+            const D3D12_RESOURCE_BARRIER b[3] = { Transition(lum, kSrv, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                Transition(chroma, kSrv, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                Transition(buf.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST) };
+            list->ResourceBarrier(3, b);
+        }
+        for (int i = 0; i < 2; ++i) list->CopyTextureRegion(&at[i], 0, 0, 0, &from[i], nullptr);
+        {
+            D3D12_RESOURCE_BARRIER b[2] = { Transition(buf.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS), {} };
+            b[1].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;  // the lamp pass's writes to the skin plane
+            b[1].UAV.pResource = job.plane;
+            list->ResourceBarrier(2, b);
+        }
+        const float strength = static_cast<float>(SkinPercent()) * 0.01f;
+        UINT consts[10] = { job.w, job.h, pitch, chromaAt, job.skinAt, job.stamp, std::bit_cast<UINT>(strength) };
+        {  // 0.108.0: none on the "off" side of a live comparison
+            UINT side[3]{};
+            compare::SideConstants(side);
+            std::memcpy(consts + 7, side, sizeof(side));
+        }
+        list->SetComputeRootSignature(sig.Get());
+        list->SetPipelineState(pso.Get());
+        list->SetComputeRoot32BitConstants(0, 10, consts, 0);
+        list->SetComputeRootUnorderedAccessView(1, buf->GetGPUVirtualAddress());
+        list->SetComputeRootUnorderedAccessView(2, job.plane->GetGPUVirtualAddress());
+        DredMark(list, L"SFRT Reflections skinMerge");
+        list->Dispatch((job.w + 7) / 8, (job.h + 7) / 8, 1);
+        {
+            const D3D12_RESOURCE_BARRIER b[4] = { Transition(buf.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                Transition(lum, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
+                Transition(chroma, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
+                Transition(job.plane, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE) };
+            list->ResourceBarrier(4, b);
+        }
+        for (int i = 0; i < 2; ++i) list->CopyTextureRegion(&from[i], 0, 0, 0, &at[i], nullptr);
+        if (SkinPicturesWanted(0)) SkinPlanePicture(device, list, job);  // 0.102.2
+        // proof it runs: every 600 merges, how many skin pixels got lamp light since the last read
+        if (!rb) {
+            D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
+            D3D12_RESOURCE_DESC bd{};
+            bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            bd.Width = 4;
+            bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+            bd.SampleDesc.Count = 1;
+            bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&rb));
+        }
+        static unsigned merges = 0;
+        static UINT last = 0;
+        const unsigned n = merges++ % 600;
+        if (rb && n == 60) list->CopyBufferRegion(rb.Get(), 0, job.plane, job.skinAt, 4);
+        if (rb && n == 360) {
+            const D3D12_RANGE range{ 0, 4 };
+            void* p = nullptr;
+            if (SUCCEEDED(rb->Map(0, &range, &p))) {
+                const UINT total = *static_cast<const UINT*>(p);
+                REX::INFO("Starlight: [skin] {} skin pixel writes with lamp light so far (+{} since the last line, {} merges, adding {}%)", total, total - last, merges, SkinPercent());
+                last = total;
+                const D3D12_RANGE none{ 0, 0 };
+                rb->Unmap(0, &none);
+            }
+        }
+        {
+            const D3D12_RESOURCE_BARRIER b[4] = { Transition(buf.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+                Transition(lum, D3D12_RESOURCE_STATE_COPY_DEST, kSrv),
+                Transition(chroma, D3D12_RESOURCE_STATE_COPY_DEST, kSrv),
+                Transition(job.plane, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) };
+            list->ResourceBarrier(4, b);
+        }
+        return "applied";
+    }
+
 
     int ToggleDirectLights()
     {
@@ -2701,18 +3161,19 @@ namespace rt
         const std::uint64_t need = std::uint64_t(pitch) * height, tilesNeed = std::uint64_t(tilesX) * tilesY * kDlTileStride + 16;  // 0.5.18: near + far lists per tile
         const std::uint64_t tileStats = tilesNeed - 16;  // 0.77.0: two running totals after the tiles (see DlCull)
         // 0.5.287: + two reservoir planes after the image in the RT1 copy (256 B camera rows + 8 B per pixel each; 0.5.289: 128 -> 256)
-        const std::uint64_t resPlane = 256 + std::uint64_t(width) * height * 8, specNeed = need + 2 * resPlane;
-        if (need + 1024 > g_dlBufBytes || specNeed > g_dlSpecBytes) {  // 0.5.278: 1 KB debug tail (+ character-shadow counters)
+        const std::uint64_t resPlane = 256 + std::uint64_t(width) * height * 8;
+        const std::uint64_t skinAt = need + 2 * resPlane, specNeed = skinAt + 16 + std::uint64_t(width) * height * 8;  // 0.89.0
+        if (need + 1088 > g_dlBufBytes || specNeed > g_dlSpecBytes) {  // 0.5.278: 1 KB debug tail (+ character-shadow counters)
             Retire(std::move(g_dlDiff));
             Retire(std::move(g_dlSpec));
-            if (!CreateBuffer(device, need + 1024, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, g_dlDiff) ||
+            if (!CreateBuffer(device, need + 1088, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, g_dlDiff) ||
                 !CreateBuffer(device, specNeed, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, g_dlSpec)) {
                 g_dlDiff.Reset();
                 g_dlSpec.Reset();
                 g_dlBufBytes = g_dlSpecBytes = 0;
                 return "skipped: buffer allocation failed";
             }
-            g_dlBufBytes = need + 1024;  // 0.5.255: debug tail in g_dlDiff (0.5.278: 1 KB)
+            g_dlBufBytes = need + 1088;  // 0.5.255: debug tail in g_dlDiff (0.5.278: 1 KB)
             g_dlSpecBytes = specNeed;
             g_dlResFrame = 0xFFFFFFFFu;  // new buffer: no reservoirs yet
         }
@@ -2721,7 +3182,7 @@ namespace rt
             D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
             D3D12_RESOURCE_DESC bd{};
             bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-            bd.Width = 1024;  // 0.5.278
+            bd.Width = 1088;  // 0.5.278; 0.102.0: + 32 B
             bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
             bd.SampleDesc.Count = 1;
             bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -2784,14 +3245,14 @@ namespace rt
         if (VerboseLog()) c.flags |= 1u;  // 0.48.15: the lamp shader's log counters (character shadows, reservoir reuse)
         if (g_thirdPersonView.load()) c.flags |= 1u << 9;  // 0.53.8: characters shadow close lamps too
         if (!g_settings.rtLampSkin) c.flags |= 1u << 10;    // 0.54.0: skin shading off
-        if (g_dlSkipFlashlight.load()) c.flags |= 1u << 23;  // 0.5.254: debug: no RT flashlight (Alt+Numpad 2)
+        if (g_dlSkipFlashlight.load()) c.flags |= 1u << 23;  // 0.5.254: debug: no RT flashlight (a key until 0.107.2)
         if (!g_settings.terminatorFix || g_dlNoTerminator.load()) c.flags |= 1u << 19;  // 0.6.5: shadow terminator fix off
         if (g_mode.load() == 5) c.flags |= 1u << 22;  // 0.6.57: RT reflections on: fade lamp highlights on mirror-like surfaces
         if (g_settings.rtAllLampShadows != g_dlAllLampsFlip.load()) c.flags |= 1u << 15;  // 0.6.74: every lamp shadowed
         c.flags |= static_cast<UINT>(g_dlTestView.load()) << 16;  // 0.29.0
         if (g_settings.rtLampSampling && !g_dlNoSampling.load()) {  // 0.5.286: sampled shadow ray for the other lamps
             c.localShadows |= 1u << 13;
-            // 0.5.290: fewer full shadow rays (the preset's count with sampling); Ctrl+Alt+Numpad 2 brings back the old count
+            // 0.5.290: fewer full shadow rays (the preset's count with sampling); a key until 0.107.2 brings back the old count
             if (g_settings.lampShadowsSampled >= 0 && !g_dlFullRays.load()) {
                 const UINT k = (std::min)(c.localShadows & 0xFFu, static_cast<UINT>((std::clamp)(g_settings.lampShadowsSampled, 0, 8)));
                 c.localShadows = (c.localShadows & ~0xFFu) | k;
@@ -2806,6 +3267,12 @@ namespace rt
             g_dlResMs = nowMs;
         } else {
             g_dlResFrame = 0xFFFFFFFFu;
+        }
+        // 0.89.0 (P79): skin light is set aside only while the skin blur is being seen (MergeSkinLight), so it is never lost
+        if (kSkinBlurRoute && SkinPercent() && GetTickCount64() - g_skinSeenMs.load() < 200 && GetTickCount64() - g_skinBadMs.load() > 5000) {
+            c.flags |= 1u << 21;
+            const std::lock_guard lock(g_skinLock);
+            g_skinJob = { list, g_dlSpec.Get(), width, height, static_cast<UINT>(skinAt), c.frame + 1 };
         }
         PushConstants(list, c);
         list->SetComputeRootConstantBufferView(1, in.perScene);
@@ -2833,6 +3300,25 @@ namespace rt
         if (g_testOld.load() & kOldLamps) c.flags |= 1u << 31;  // 0.50.0
         c.fadeStart = static_cast<float>(g_dlCharCasters.load());  // 0.62.3: unused by the lamp shader otherwise
         c.blurPx = static_cast<float>(g_settings.lampCut);        // 0.74.0: likewise
+        c.glassRoughScale = g_skinDeepen.load();                  // 0.106.2: likewise (skin only; flag bit 10 turns it off)
+        c.glassMoments = static_cast<UINT>(SkinColor());          // 0.107.0: likewise (percent)
+        c.glassMinCoverage = SkinPercent() * 0.01f;               // 0.106.2: likewise
+        c.fadeEnd = CharSoftCm() > 0 ? CharSoftCm() * 0.01f : static_cast<float>(CharSoftCm());  // 0.90.3: likewise (metres)
+        // 0.96.0: the heap entry is the game's and only good while fresh: used only if bound this frame or the last one
+        const bool strandFresh = StrandReady(in.gameFrame);  // 0.105.1
+        const bool hairWanted = g_settings.rtHairLighting && g_hairTableFound.load();
+        static constexpr int kCharDarkBits[5] = { 0, 64, 128, 64 | 128, 128 | 256 };  // see CycleCharDark
+        if (strandFresh) c.minWeight = static_cast<float>(g_strandIndex.load() + 1);  // 0.98.0: was fadeStart, which is taken (above)
+        c.blurPx += static_cast<float>((hairWanted ? 0 : 32) + kCharDarkBits[CharDark()] +
+            (g_charDark.load() >= 0 || (c.frame & 63u) == 0u ? 512 : 0));  // 0.100.0: counted on 1 frame in 64 in play
+        static constexpr int kHairShadowBits[8] = { 0, 1024, 1024 | 4096, 1024 | 8192, 1024 | 4096 | 8192, 1024 | 2048 | 8192, 1024 | 8192 | 32768, 1024 | 8192 | 32768 | 65536 };  // 0.102.0: see CycleHairShadow
+        c.blurPx += static_cast<float>(kHairShadowBits[std::clamp(HairShadow(), 0, 7)] + (g_hairShadow.load() >= 0 || (c.frame & 63u) == 0u ? 16384 : 0));
+        if (g_settings.rtSkinGlow && strandFresh) c.blurPx += 524288.0f;  // 0.115.0 (P93): bit 19
+        if (!kSkinBlurRoute) c.blurPx += 262144.0f;  // 0.110.8: bit 18: lamp light on people in RT0 (owner: faces in helmets were dark)
+        if (hairWanted && strandFresh) {
+            static std::atomic<bool> said{ false };
+            if (!said.exchange(true)) REX::INFO("Starlight: [hair] hair lighting in use");
+        }
         PushConstants(list, c);
         { static int last = -1; LogTestBits("lamp", c.flags, last); }
 
@@ -2899,7 +3385,15 @@ namespace rt
                 REX::INFO("Starlight: [lamps] shading with {} shadow slots (preset asks for {})", fourSlots ? 4 : 8, c.localShadows & 0xFFu);
             }
         }
-        list->SetPipelineState(fourSlots ? g_dlShade4Pso.Get() : g_dlShadePso.Get());
+        // 0.104.1: with iRTHairShadowDelay, so many seconds after RT lamps first run, or at once on the developer key (see g_dlShadeHairPso)
+        static const std::uint64_t s_firstLampsMs = GetTickCount64();
+        const bool hairNow = g_hairShadow.load() > 0 || (GetTickCount64() - s_firstLampsMs > g_settings.rtHairShadowDelay * 1000ull && !SceneSettling() && RtFadeIn() >= 1.0f);
+        if (HairShadow() > 0 && hairNow && g_lamps4Ready.load() && g_dlShadeHairState.load() == 0)
+            std::thread([dev = ComPtr<ID3D12Device>(device)] { MakeHairPipelines(dev.Get()); }).detach();
+        ID3D12PipelineState* const hairPso = HairShadow() <= 0 ? nullptr : fourSlots ? (g_dlShadeHairState.load() == 2 ? g_dlShadeHairPso.Get() : nullptr)
+                                                                                     : (g_hair8Ready.load() ? g_dlShadeHair8Pso.Get() : nullptr);
+        if (hairPso) list->SetPipelineState(hairPso);
+        else list->SetPipelineState(fourSlots ? g_dlShade4Pso.Get() : g_dlShadePso.Get());
         rt::DredMark(list, L"SFRT Reflections dlShadePso #12");
         list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
         // 0.24.13: the roof check, every 16th frame, only once RT has fully faded in after a load (the scene is built)
@@ -2921,9 +3415,12 @@ namespace rt
         list->CopyTextureRegion(&t0, 0, 0, 0, &f0, nullptr);
         list->CopyTextureRegion(&t1, 0, 0, 0, &f1, nullptr);
         LogCharacterShadows();  // 0.5.278: reads the copy of an earlier frame
+        LogCharDark();   // 0.99.2
+        LogHairShadow();  // 0.102.0
+        LogSkinGlow();    // 0.115.0
         LogLampReuse();  // 0.5.287
         ReadRoofHits();  // 0.24.13
-        if (g_dlDbgRb) list->CopyBufferRegion(g_dlDbgRb.Get(), 0, g_dlDiff.Get(), g_dlDbgOff, 1024);  // 0.5.255 (0.5.278: 1 KB)
+        if (g_dlDbgRb) list->CopyBufferRegion(g_dlDbgRb.Get(), 0, g_dlDiff.Get(), g_dlDbgOff, 1088);  // 0.5.255 (0.5.278: 1 KB)
         {
             const D3D12_RESOURCE_BARRIER b[4] = {
                 Transition(g_dlDiff.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
@@ -2937,22 +3434,6 @@ namespace rt
         return "applied";
     }
 
-    bool ToggleAo() { const bool flip = !g_aoFlip.load(); g_aoFlip = flip; return g_settings.rtao != flip; }
-    bool ToggleAoView() { const bool v = !g_aoView.load(); g_aoView = v; return v; }
-    float CycleAoStrength()
-    {
-        const float now = g_aoStrengthKey.load() > 0.0f ? g_aoStrengthKey.load() : g_settings.aoStrength;
-        const float next = now < 0.75f ? 1.0f : now < 1.15f ? 1.3f : now < 1.45f ? 1.6f : now < 1.8f ? 2.0f : 0.5f;
-        g_aoStrengthKey = next;
-        return next;
-    }
-    float CycleAoRadius()
-    {
-        const float now = g_aoRadiusKey.load() > 0.0f ? g_aoRadiusKey.load() : g_settings.aoRadius;
-        const float next = now < 0.75f ? 1.0f : now < 1.5f ? 2.0f : 0.5f;
-        g_aoRadiusKey = next;
-        return next;
-    }
     void SetAoMenuOff(bool off) { g_aoMenuOff = off; }
 
     // 0.57.0: ray-traced ambient occlusion. Runs after GI and the RT lamps have written RT0 (still RENDER_TARGET after).
@@ -3025,7 +3506,8 @@ namespace rt
             UINT glassDepth, glassMoments; float glassStrength, glassMinCoverage; float localScale; UINT localShadows;
         } c{ width, height, static_cast<UINT>(prevOff), pitch, g_settings.maxDistance, static_cast<float>((std::clamp)(g_settings.aoRays, 1, 8)),
              in.materialCount,
-             (in.contactData ? 1u : 0u) | (history ? 64u : 0u) | (g_aoView.load() ? 128u : 0u),
+             (in.contactData ? 1u : 0u) | (history ? 64u : 0u) | (g_aoView.load() ? 128u : 0u) |
+                 0u,
              g_settings.sunIntensity, g_settings.ambient,
              (std::clamp)(radius, 0.05f, 10.0f), 16.0f, g_settings.probeAmbient, (std::clamp)(strength, 0.0f, 2.0f),
              g_aoFrame, 0.0f, ts, histWrite, 0.0f,
@@ -3160,12 +3642,12 @@ namespace rt
             double                  sum = 0.0;
             std::uint32_t           n = 0;
         };
-        constexpr int kPassTimers = 13;  // 0.25.8: 10 and 11 split the GI pass; 0.57.0: 12 = RT AO
+        constexpr int kPassTimers = 14;  // 0.25.8: 10 and 11 split the GI pass; 0.57.0: 12 = RT AO; 0.110.0: 13 = sun shafts
         PassTimer g_passTimers[kPassTimers];
         std::mutex g_passTimerLock;
         const char* const kPassTimerNames[kPassTimers] = { "GI", "RT lamps", "thin glass", "last-frame image capture", "RR guide images",
             "steam shadows (8 px puffs)", "steam shadows (16 px)", "steam shadows (32 px)", "steam shadows (64 px)", "fog shadows", 
-            "GI rays only", "GI filters only", "RT AO" };
+            "GI rays only", "GI filters only", "RT AO", "sun shafts" };
     }
 
     void PassTimerBegin(int ch, ID3D12Device* device, ID3D12GraphicsCommandList* list)
@@ -3446,17 +3928,18 @@ namespace rt
             UINT smoothTypes; float glassRoughScale; UINT vegCount, alphaParamsCount;
             UINT glassDepth, glassMoments; float glassStrength, glassMinCoverage; float localScale; UINT localShadows;
         } c{ width, height, 8u, pitch, g_settings.maxDistance, WaterSeconds(), records ? in.materialCount : 0u,
-             (in.contactData ? 1u : 0u) | (g_settings.hitShadows ? 0u : 4u) | (g_settings.thinGlass == 2 ? 8u : 0u) |
+             (in.contactData ? 1u : 0u) | (g_settings.hitShadows ? 0u : 4u) | (g_settings.thinGlass == 2 || g_settings.glassReasons ? 8u : 0u) |
              (g_settings.thinGlassFallback ? 0u : 512u) | (g_settings.thinGlassScoreGate && g_glassScorePso ? 0u : 1024u) |
                  (g_settings.reflectSmoke ? 4096u : 0u) |  // 0.5.71
                   (g_settings.thinGlassStandoffScore && g_glassScorePso ? 0u : 65536u) |  // 0.5.96: per-object standoff
-                  (g_settings.waterReflections ? (1u << 22) : 0u),  // 0.5.236: RT water reflections
+                  (g_settings.waterReflections ? (1u << 22) : 0u) |  // 0.5.236: RT water reflections
+                  (g_settings.refractionView ? (1u << 23) : 0u),  // 0.115.0 (P95)
              g_settings.sunIntensity, g_settings.ambient,
              0.0f, 0.0f, g_settings.probeAmbient, (std::clamp)(g_settings.waterReplace, 0.0f, 1.0f), g_glassFrame++,  // 0.5.236: minWeight = water replace
              // 0.6.82: two half floats: glass blur radius | water blur radius << 16 (GlassComposite)
              std::bit_cast<float>(static_cast<UINT>(DirectX::PackedVector::XMConvertFloatToHalf((std::clamp)(g_settings.thinGlassBlurPx, 0.0f, 64.0f) * static_cast<float>(height) / 1440.0f)) |
                  (static_cast<UINT>(DirectX::PackedVector::XMConvertFloatToHalf((std::clamp)(g_settings.waterBlurPx, 0.0f, 64.0f) * static_cast<float>(height) / 1440.0f)) << 16)),
-             1u + static_cast<UINT>((std::clamp)(g_glassRefraction.load(), 0, 2)),  // 0.6.137: TraceScale = refraction mode here
+             1u + static_cast<UINT>(g_piloting.load() ? 0 : (std::clamp)(g_glassRefraction.load(), 0, 2)),  // 0.6.137: TraceScale = refraction mode here
              static_cast<UINT>(DirectX::PackedVector::XMConvertFloatToHalf((std::clamp)(g_settings.waterStrength, 0.0f, 8.0f))) |
                  (static_cast<UINT>(DirectX::PackedVector::XMConvertFloatToHalf((std::clamp)(g_settings.waterWaves, 0.0f, 1.0f))) << 16),
              std::bit_cast<float>(static_cast<UINT>(DirectX::PackedVector::XMConvertFloatToHalf((std::clamp)(g_settings.waterRough, 0.0f, 1.0f))) |

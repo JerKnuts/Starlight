@@ -42,6 +42,13 @@
         }
       },
       {
+        "key": "startOff",
+        "type": "bool",
+        "label": "Start With Ray Tracing Off",
+        "hint": "Ray tracing stays off when the game starts. Press F8 to turn it on (the key can be changed under Keys). Takes effect the next time the game starts.",
+        "default": false
+      },
+      {
         "key": "quality",
         "type": "enum",
         "label": "Quality",
